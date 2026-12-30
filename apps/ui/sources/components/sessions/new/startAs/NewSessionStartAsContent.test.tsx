@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
@@ -6,12 +7,14 @@ import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '@happier-dev/pro
 
 import { listWaysOfWorking } from '@/components/sessions/new/starters/composerStarters';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
-import { renderHook, renderScreen } from '@/dev/testkit';
+import { applyProjectAccountRowsFixture, renderHook, renderScreen } from '@/dev/testkit';
+import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import { NewSessionStartAsContent } from './NewSessionStartAsContent';
 import { StartAsPicker } from './StartAsPicker';
@@ -80,6 +83,18 @@ describe('Start as in a new Session', () => {
         await screen.unmount();
     });
 
+    it('says who is in a Crew without a description, and whom you talk to', async () => {
+        const serverId = await home({ web: 'Web crew' });
+        const screen = await renderScreen(<NewSessionStartAsContent maxHeight={640} presentation="sheet" requestClose={() => {}} serverId={serverId}
+            profilesListProps={profilesListProps} crewSelection={crewSelection} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('newSession.crewStart.leadWith',
+            { lead: 'Orchestrator', names: joinList(['Planner', 'Builder', 'Helper', 'Scout', 'Reader']) })));
+        await screen.pressByTestIdAsync('start-as-row:crew:web:details');
+        expect(screen.getTextContent(screen.findByTestId('start-as-details:crew:web')!))
+            .toContain(t('newSession.crewStart.talkToLead', { lead: 'Orchestrator' }));
+        await screen.unmount();
+    });
+
     it('shows a way of working\u2019s request, result and needs, and puts only the request into the message', async () => {
         const serverId = await home({});
         const [build, , healthy] = listWaysOfWorking();
@@ -109,13 +124,20 @@ describe('Start as in a new Session', () => {
         await elsewhere.unmount();
     });
 
-    it('says which permission a choice that sets none starts with', async () => {
+    it('says which folder, by its Project\u2019s name, and which permission a choice that sets none starts with', async () => {
         const serverId = await home({});
+        const folder = { path: '/home/dev/code/work', homeDir: '/home/dev', machineId: 'laptop-1' };
         const screen = await renderScreen(<NewSessionStartAsContent maxHeight={640} presentation="sheet" requestClose={() => {}} serverId={serverId}
-            profilesListProps={profilesListProps} machineName="laptop" folderLabel="~/work" permissionLabel="Full access" />);
+            profilesListProps={profilesListProps} machineName="laptop"
+            folder={folder} permissionLabel="Full access" />);
         await screen.pressByTestIdAsync('start-as-row:preset:builtin:code:details');
         const facts = screen.findByTestId('start-as-details.composer');
-        expect(facts ? screen.getTextContent(facts) : '').toMatch(/laptop[\s\S]*~\/work[\s\S]*Full access/);
+        expect(facts ? screen.getTextContent(facts) : '').toMatch(/laptop[\s\S]*Folder\s*work[\s\S]*Full access/);
+        // The path is the name's help text, for a pointer, a keyboard, a long press and a screen reader.
+        expect(screen.findAllByProps({ accessibilityLabel: 'work, ~/code/work' })).not.toHaveLength(0);
+        const project = WorkspaceRefV1Schema.parse({ id: 'web', serverId, machineId: 'laptop-1', rootPath: '/home/dev/code/work', label: 'Web shop', createdAtMs: 1, lastOpenedAtMs: 1 });
+        await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [project] }));
+        expect(screen.getTextContent(screen.findByTestId('start-as-details.composer')!)).toMatch(/Folder\s*Web shop/);
         await screen.unmount();
     });
 

@@ -8984,6 +8984,8 @@ export const ru: TranslationStructure = {
     crewStart: {
       search: "Поиск настроек, ролей и команд",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} запускает: ${names}`,
+      leadWith: ({ lead, names }: { lead: string; names: string }) => `${lead}, а также ${names}`,
+      talkToLead: ({ lead }: { lead: string }) => `Вы говорите с агентом ${lead}. Остальные запускаются, когда нужны.`,
       keepRunningAsBot: "Продолжать работу как бот",
       wholeHomeFolder: ({ count }: { count: number }) => `Агенты (${count}) будут работать во всей вашей домашней папке.`,
       botDescription: "Руководитель останется активным с именем и аватаром",
@@ -9186,6 +9188,7 @@ export const ru: TranslationStructure = {
       fromComposer: 'Из вашего композера',
       startsWith: 'Запускается с',
       startedWith: 'Запущена с',
+      startedWithHint: 'Это действовало при запуске. Изменение в проекте учитывается со следующего запуска.',
       source: {
         yours: 'Ваш выбор',
         yourDefault: 'Ваше значение по умолчанию',

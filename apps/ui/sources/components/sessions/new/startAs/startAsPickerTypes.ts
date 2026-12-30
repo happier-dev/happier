@@ -24,10 +24,15 @@ export type StartAsFact = Readonly<{
     id: string;
     label: string;
     value: string;
+    /** The whole value where the line shows its short name (a folder's path), as the value's help text. */
+    full?: string;
     /** Where the value comes from, in words; absent when nothing recorded it. */
     source?: string;
     glyph?: React.ReactNode;
 }>;
+
+/** The folder a start works in, as its owner holds it; the lines show its Project's name. */
+export type StartAsFolder = Readonly<{ path: string; homeDir?: string; machineId: string | null }>;
 
 /** What the composer starts with now and where each value comes from, as the start's own owner decides it. */
 export type NewSessionStartSetup = Readonly<{

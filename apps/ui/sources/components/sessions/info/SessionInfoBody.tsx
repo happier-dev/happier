@@ -159,6 +159,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 
 import { SessionInfoAboutSection } from './SessionInfoAboutSection';
+import { SessionInfoStartedWithSection } from './SessionInfoStartedWithSection';
 import { SessionInfoDeveloperSection } from './SessionInfoDeveloperSection';
 import {
   SessionInfoIdentity,
@@ -1215,9 +1216,12 @@ function SessionInfoContent({
         />
       ) : null}
 
-      {/* Setup: how the agent works here. Habits: what starts from it and what writes into it. */}
+      {/* Setup: how the agent works here. Started with: what it began with. Habits: what starts from it and what writes into it. */}
       {!contentUnavailable ? (
         <SessionSetupSections session={session} serverId={sessionServerId} />
+      ) : null}
+      {!contentUnavailable ? (
+        <SessionInfoStartedWithSection metadata={metadata} serverId={sessionServerId} agentId={agentId} agentTitle={aiProviderTitle} />
       ) : null}
       {!contentUnavailable && showAutomations ? (
         <SessionHabitsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />

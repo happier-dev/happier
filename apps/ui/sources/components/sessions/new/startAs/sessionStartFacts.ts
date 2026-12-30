@@ -54,7 +54,7 @@ function describeSessionStartSource(source: SessionStartProvenanceV1['target'] |
  * where that came from. A start without recorded sources keeps its values and says nothing more.
  */
 export function buildSessionStartFacts(
-    values: Readonly<Partial<Record<'agent' | 'model' | 'permission' | 'machine' | 'folder', string | null>>>,
+    values: Readonly<Partial<Record<'agent' | 'model' | 'permission' | 'machine', string | null>> & { folder?: Pick<StartAsFact, 'value' | 'full'> | null }>,
     provenance: SessionStartProvenanceV1 | null | undefined,
     presetName: string | null,
 ): StartAsFact[] {
@@ -65,6 +65,7 @@ export function buildSessionStartFacts(
         ...fact('model', t('newSession.startAs.model'), values.model, provenance?.model),
         ...fact('permission', t('newSession.startAs.permission'), values.permission, provenance?.permission),
         ...fact('machine', t('newSession.startAs.machine'), values.machine, provenance?.placement),
-        ...fact('folder', t('newSession.wizardSection.folder'), values.folder, provenance?.directory),
+        ...fact('folder', t('newSession.wizardSection.folder'), values.folder?.value, provenance?.directory)
+            .map((line) => ({ ...line, full: values.folder?.full })),
     ];
 }

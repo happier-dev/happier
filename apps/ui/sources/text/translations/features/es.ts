@@ -8092,7 +8092,7 @@ const homeComposerTranslations = { es: {
         chip: { changes: "Cambios del proyecto", explain: "Estructura del proyecto", fixTest: "Prueba fallida", automation: "Revisión del espacio" },
         ways: {
             title: 'Formas de trabajar',
-            description: 'Una primera petición que puedes cambiar antes de enviarla',
+            description: 'Peticiones listas que puedes cambiar',
             request: 'Tu primera petición',
             result: 'Lo que obtienes',
             needs: 'Funciona con',

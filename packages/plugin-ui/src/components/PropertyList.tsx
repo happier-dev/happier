@@ -8,6 +8,7 @@ import {
   type HappierInputFieldDescriptor,
 } from '../presentation/form/InputField.js';
 import { HappierFormActions } from '../presentation/form/Fields.js';
+import { HAPPIER_FACT_LABEL_WIDTH_PX } from '../presentation/content/Foundation.js';
 import { Button, IconButton, useButtonFace } from './Button.js';
 import type { HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import { Row, Stack } from './Layout.js';
@@ -204,8 +205,6 @@ export type PropertyListProps = Readonly<{
   testID?: string;
 }>;
 
-/** The label column: wide enough for the common property names ("Due date", "Blocked by"), so values share one edge. */
-const PROPERTY_LABEL_WIDTH_PX = 96;
 const CLEAR_ID = '\u0000clear';
 const MORE_ACTION_ID = '\u0000action';
 const DIRECTORY_STATUS_ID = '\u0000directory';
@@ -337,7 +336,7 @@ export function PropertyListRow(props: Readonly<{
       gap: props.valueBelow ? spacing.xsmall : spacing.medium,
       minHeight: spacing.xlarge + spacing.small,
     }}>
-      <View style={props.valueBelow ? undefined : { width: PROPERTY_LABEL_WIDTH_PX, flexShrink: 0 }}>
+      <View style={props.valueBelow ? undefined : { width: HAPPIER_FACT_LABEL_WIDTH_PX, flexShrink: 0 }}>
         <Text variant={props.typeLabel === undefined ? 'meta' : 'label'} tone={props.typeLabel === undefined ? 'secondary' : 'neutral'}
           value={props.label} numberOfLines={props.valueBelow ? undefined : 1} />
         {props.typeLabel === undefined ? null : <Text variant="code" tone="secondary" value={props.typeLabel} />}

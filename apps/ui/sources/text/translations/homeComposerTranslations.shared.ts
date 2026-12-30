@@ -38,7 +38,7 @@ export const homeComposerTranslationsEnglish = { en: {
         chip: { changes: "Project changes", explain: "Project structure", fixTest: "Failing test", automation: "Storage review" },
         ways: {
             title: 'Ways of working',
-            description: 'A first request you can change before you send it',
+            description: 'Ready requests you can change first',
             request: 'Your first request',
             result: 'What you get',
             needs: 'Works with',

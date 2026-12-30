@@ -19,10 +19,11 @@ import { t } from '@/text';
 import { StartAsPicker } from './StartAsPicker';
 import { readLastUsedCrewId } from './readLastUsedCrewId';
 import { buildSessionStartFacts } from './sessionStartFacts';
-import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type NewSessionStartSetup, type StartAsChoice, type StartAsFact, type StartAsListRow, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
+import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type NewSessionStartSetup, type StartAsChoice, type StartAsFact, type StartAsFolder, type StartAsListRow, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
 import { useStartAsCrewSource } from './useStartAsCrewSource';
 import { useStartAsPresetSource } from './useStartAsPresetSource';
 import { useStartAsRoleSource } from './useStartAsRoleSource';
+import { useStartFolderName } from './useStartFolderName';
 import { useWaysOfWorkingSection } from './useWaysOfWorkingSection';
 
 type Props = Readonly<{
@@ -35,7 +36,8 @@ type Props = Readonly<{
   profilesListProps: ProfilesListProps;
   serverId?: string | null;
   machineName?: string | null;
-  folderLabel?: string | null;
+  /** Null: this start has no folder of the person's. Absent where the composer has none to choose. */
+  folder?: StartAsFolder | null;
   /** What this start may do without asking, as the composer says it; absent while the chosen setup decides it. */
   permissionLabel?: string | null;
   /** Read only here, while the picker is open: what this start applies and where each value comes from. */
@@ -123,20 +125,22 @@ export function NewSessionStartAsContent(props: Props) {
     return [selected, ...used.filter((choice) => startAsChoiceKey(choice) !== startAsChoiceKey(selected))];
   });
 
+  const folderName = useStartFolderName(props.serverId, props.folder ?? null);
+  const folder = props.folder === undefined ? null : folderName;
   const composerFacts = React.useMemo((): StartAsFact[] => [
     ...(props.machineName ? [{ id: 'machine', label: t('newSession.startAs.machine'), value: props.machineName }] : []),
-    ...(props.folderLabel ? [{ id: 'folder', label: t('newSession.wizardSection.folder'), value: props.folderLabel }] : []),
+    ...(folder ? [{ id: 'folder', label: t('newSession.wizardSection.folder'), ...folder }] : []),
     ...(props.permissionLabel ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: props.permissionLabel }] : []),
-  ], [props.folderLabel, props.machineName, props.permissionLabel]);
+  ], [folder, props.machineName, props.permissionLabel]);
 
-  const { readStartSetup, machineName, folderLabel } = props;
+  const { readStartSetup, machineName } = props;
   const startFacts = React.useMemo(() => {
     const start = readStartSetup?.();
     if (!start) return undefined;
     const preset = start.provenance?.profileId ? presets.profileById.get(start.provenance.profileId) : undefined;
-    return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder: folderLabel },
+    return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder },
       start.provenance, preset ? getProfileDisplayName(preset) : null);
-  }, [folderLabel, machineName, presets.profileById, readStartSetup]);
+  }, [folder, machineName, presets.profileById, readStartSetup]);
 
   const onChoose = useEventCallback((row: StartAsListRow) => {
     if (row.kind === 'way') ways?.use(row.id);

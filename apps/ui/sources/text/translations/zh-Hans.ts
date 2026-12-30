@@ -8965,6 +8965,8 @@ export const zhHans: TranslationStructure = {
     crewStart: {
       search: "搜索预设、角色和小队",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 启动 ${names}`,
+      leadWith: ({ lead, names }: { lead: string; names: string }) => `${lead} 和 ${names}`,
+      talkToLead: ({ lead }: { lead: string }) => `你与 ${lead} 对话。它会在需要时启动其他智能体。`,
       keepRunningAsBot: "以机器人身份继续运行",
       wholeHomeFolder: ({ count }: { count: number }) => `${count} 个代理将在你的整个主文件夹中工作。`,
       botDescription: "领队将以有名字和头像的机器人身份保持运行",
@@ -9167,6 +9169,7 @@ export const zhHans: TranslationStructure = {
       fromComposer: '来自你的编辑器',
       startsWith: '启动设置',
       startedWith: '启动时的设置',
+      startedWithHint: '这些是启动时生效的设置。项目中的更改从下次启动开始生效。',
       source: {
         yours: '你的选择',
         yourDefault: '你的默认值',

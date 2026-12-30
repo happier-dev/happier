@@ -32,6 +32,9 @@ import {
 import { HAPPIER_FRESHNESS_LINE_METRICS } from '../state/InfoState.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
+/** The label column of facts and properties: wide enough for the common names ("Due date", "Permission"), so values share one edge. */
+export const HAPPIER_FACT_LABEL_WIDTH_PX = 96;
+
 export type HappierMetadataEntry = Readonly<{
   label: string;
   value: string;
@@ -52,7 +55,7 @@ export type HappierMetadataEntry = Readonly<{
   nextValue?: string;
   /** `prices`: the price's quiet unit ("/mo"). */
   unit?: string;
-  /** `prices`: one quiet line under the label. `plain`: one quiet line under the value ("From the project"). */
+  /** `prices`: one quiet line under the label. `plain` and `columns`: one quiet line under the value ("From the project"). */
   description?: string;
 }>;
 
@@ -248,7 +251,7 @@ export function HappierBadge(
 }
 
 /**
- * Presents facts in plain, leaders, compare, or prices form. Plain facts stack a quiet label above
+ * Presents facts in plain, columns, leaders, compare, or prices form. Plain facts stack a quiet label above
  * the value, which carries the weight and wraps when long.
  */
 export function HappierMetadata(
@@ -259,12 +262,13 @@ export function HappierMetadata(
     theme: HappierUiTheme;
     testID?: string;
     /**
-     * `plain` (default): label above value, the record's facts. `leaders`: glyph · key · dotted leader · mono value,
+     * `plain` (default): label above value, the record's facts. `columns`: a label column, the value beside it, for a
+     * run of short facts read down one edge. `leaders`: glyph · key · dotted leader · mono value,
      * reserved for purchase, receipt and plan facts, closed by `total` as the sum row. `compare`: the same leaders run
      * to two value columns (`columns`, Now | With), values that change marked. `prices`: plain price lines, label left
      * and price right with a quiet sub-line, a hairline only above `total`.
      */
-    presentation?: 'plain' | 'leaders' | 'compare' | 'prices';
+    presentation?: 'plain' | 'columns' | 'leaders' | 'compare' | 'prices';
     /** `leaders` and `prices`: the closing row (a sum, the total due). */
     total?: HappierMetadataTotal;
     /** `compare`: the two value columns' headings. */
@@ -290,7 +294,7 @@ export function HappierMetadata(
   if (props.presentation === 'prices') {
     return <HappierMetadataPrices entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;
   }
-  return <HappierPlainMetadata {...props} />;
+  return <HappierPlainMetadata {...props} columns={props.presentation === 'columns'} />;
 }
 
 function optionalMetadataProps(props: Readonly<{ title?: string; testID?: string; total?: HappierMetadataTotal }>) {
@@ -301,6 +305,8 @@ function optionalMetadataProps(props: Readonly<{ title?: string; testID?: string
   };
 }
 
+const VALUE_COLUMN = Object.freeze({ flex: 1, minWidth: 0 });
+
 function HappierPlainMetadata(
   props: Readonly<{
     title?: string;
@@ -308,6 +314,7 @@ function HappierPlainMetadata(
     entries: readonly HappierMetadataEntry[];
     theme: HappierUiTheme;
     testID?: string;
+    columns: boolean;
   }>,
 ) {
   const typography = useOptionalHappierUiTypography();
@@ -337,45 +344,50 @@ function HappierPlainMetadata(
       role="group"
       accessibilityLabel={props.title}
       testID={props.testID}
-      // A label stands on its value; the next pair starts clearly further down.
-      style={{ gap: props.theme.spacing.medium }}
+      // A label stands on its value; the next pair starts clearly further down. In columns the edge already parts them.
+      style={{ gap: props.columns ? props.theme.spacing.small : props.theme.spacing.medium }}
     >
       {props.title ? (
         <HappierLabel theme={props.theme}>
           {props.titleContent ?? props.title}
         </HappierLabel>
       ) : null}
-      {props.entries.map((entry, index) => (
-        <View
-          key={`${entry.label}\u0000${index}`}
-          testID={entry.testID}
-          accessibilityLabel={entry.accessibilityLabel}
-          style={{
-            flexDirection: 'column',
-          }}
-        >
-          <HappierText style={labelStyle}>
-            {entry.labelContent ?? entry.label}
-          </HappierText>
-          <View style={valueCellStyle}>
-            {entry.leading}
-            {entry.value === '' && entry.valueContent === undefined ? null : (
-              <HappierText
-                selectable
-                style={{
-                  ...valueStyle,
-                  color: resolveHappierToneTextColor(props.theme, entry.tone ?? 'neutral'),
-                }}
-              >
-                {entry.valueContent ?? entry.value}
-              </HappierText>
-            )}
+      {props.entries.map((entry, index) => {
+        const value = (
+          <>
+            <View style={valueCellStyle}>
+              {entry.leading}
+              {entry.value === '' && entry.valueContent === undefined ? null : (
+                <HappierText
+                  selectable
+                  style={{
+                    ...valueStyle,
+                    color: resolveHappierToneTextColor(props.theme, entry.tone ?? 'neutral'),
+                  }}
+                >
+                  {entry.valueContent ?? entry.value}
+                </HappierText>
+              )}
+            </View>
+            {entry.description ? (
+              <HappierText style={descriptionStyle}>{entry.description}</HappierText>
+            ) : null}
+          </>
+        );
+        return (
+          <View
+            key={`${entry.label}\u0000${index}`}
+            testID={entry.testID}
+            accessibilityLabel={entry.accessibilityLabel}
+            style={props.columns ? { flexDirection: 'row', alignItems: 'flex-start', gap: props.theme.spacing.small } : { flexDirection: 'column' }}
+          >
+            <HappierText style={props.columns ? { ...labelStyle, width: HAPPIER_FACT_LABEL_WIDTH_PX, flexShrink: 0 } : labelStyle}>
+              {entry.labelContent ?? entry.label}
+            </HappierText>
+            {props.columns ? <View style={VALUE_COLUMN}>{value}</View> : value}
           </View>
-          {entry.description ? (
-            <HappierText style={descriptionStyle}>{entry.description}</HappierText>
-          ) : null}
-        </View>
-      ))}
+        );
+      })}
     </View>
   );
 }

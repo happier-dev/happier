@@ -1,8 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { TextInput } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
+import { createPhoneSheetPushStack, PhoneSheetPushContext } from '@/components/ui/popover/phoneSheetPush';
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 
 import { buildSessionStartFacts } from './sessionStartFacts';
 import { StartAsFacts } from './StartAsDetails';
@@ -138,8 +141,9 @@ describe('StartAsPicker', () => {
       startFacts: [{ id: 'permission', label: 'Permission', value: 'Full access', source: 'Your choice' }],
     })} />);
     await pressRow(other, 'start-as-row:preset:release:details');
-    expect(other.getTextContent()).toContain('Plan');
-    expect(other.getTextContent()).not.toContain('Your choice');
+    const otherDetails = other.getTextContent(other.findByTestId('start-as-details:preset:release')!);
+    expect(otherDetails).toContain('Plan');
+    expect(otherDetails).not.toContain('Your choice');
     await other.unmount();
   });
 
@@ -278,6 +282,32 @@ describe('StartAsPicker', () => {
     await screen.unmount();
   });
 
+  it('on a phone sheet ends the list with what the chosen row starts with, and who is in a chosen Crew under its row', async () => {
+    const crew = { ...releaseCrew, details: { sections: [{ id: 'who', title: 'Who’s in it', content: <StartAsFacts facts={[{ id: 'lead', label: 'Lead', value: 'Orchestrator' }]} /> }] } };
+    const own = { ...work, details: { sections: [], setsFactIds: ['permission'] } };
+    const p = props({
+      presentation: 'sheet', recent: [], selected: { kind: 'crew', id: 'release' },
+      sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [own] } },
+        { id: 'crews', title: 'Crews', source: { status: 'ready', rows: [crew] } }],
+      startFacts: [{ id: 'permission', label: 'Permission', value: 'Full access', source: 'From the project' }],
+    });
+    const screen = await renderScreen(<StartAsPicker {...p} />);
+    const text = screen.getTextContent();
+    expect(text.indexOf('Orchestrator')).toBeGreaterThan(text.indexOf('Release crew'));
+    expect(text.indexOf(t('newSession.startAs.fromComposer'))).toBeGreaterThan(text.indexOf('Orchestrator'));
+    expect(screen.getTextContent(screen.findByTestId('start-as-chosen.facts')!)).toMatch(/Full access[\s\S]*From the project/);
+
+    // A Preset of your own names what it starts with; nobody is listed under a Crew that isn't chosen.
+    await screen.update(<StartAsPicker {...p} selected={{ kind: 'preset', id: 'work' }} />);
+    expect(screen.getTextContent()).toContain(t('newSession.startAs.startsWith'));
+    expect(screen.getTextContent()).not.toContain('Orchestrator');
+
+    // A search shows its matches alone.
+    await act(async () => { screen.findAllByType(TextInput)[0]!.props.onChangeText('crew'); });
+    await vi.waitFor(() => expect(screen.findByTestId('start-as-chosen.facts')).toBeNull());
+    await screen.unmount();
+  });
+
   it('on a phone sheet opens a row’s details as a step and uses it from there', async () => {
     const p = props({ presentation: 'sheet' });
     const screen = await renderScreen(<StartAsPicker {...p} />);
@@ -286,6 +316,24 @@ describe('StartAsPicker', () => {
     expect(p.onChoose).not.toHaveBeenCalled();
     await pressRow(screen, 'start-as-details.use');
     expect(p.onChoose).toHaveBeenCalledWith(releaseCrew);
+  });
+
+  it('names a pushed row once: the sheet’s band has the title, the body starts with what it does', async () => {
+    const stack = createPhoneSheetPushStack();
+    const described = row('crew', 'release', 'Release crew', { details: { description: 'Ships a version', sections: [] } });
+    const screen = await renderScreen(
+      <PhoneSheetPushContext.Provider value={stack}>
+        <StartAsPicker {...props({ presentation: 'sheet', recent: [], sections: sections({ status: 'ready', rows: [described] }) })} />
+      </PhoneSheetPushContext.Provider>,
+    );
+    await pressRow(screen, 'start-as-row:crew:release:details');
+    const [entry] = stack.getEntries();
+    expect(entry?.title).toBe('Release crew');
+    const body = await renderScreen(<>{entry?.render({} as Parameters<NonNullable<typeof entry>['render']>[0])}</>);
+    expect(body.getTextContent()).toContain('Ships a version');
+    expect(body.getTextContent()).not.toContain('Release crew');
+    await body.unmount();
+    await screen.unmount();
   });
 
   it('leads with the Project’s own rows and lists each of them once, even a recent one', async () => {

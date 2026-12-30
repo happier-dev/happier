@@ -9560,6 +9560,8 @@ localTailscale: {
     crewStart: {
       search: "プリセット、ロール、クルーを検索",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} が ${names} を開始`,
+      leadWith: ({ lead, names }: { lead: string; names: string }) => `${lead} と ${names}`,
+      talkToLead: ({ lead }: { lead: string }) => `話す相手は ${lead} です。必要になるとほかのエージェントを開始します。`,
       keepRunningAsBot: "ボットとして稼働を続ける",
       wholeHomeFolder: ({ count }: { count: number }) => `${count} 個のエージェントがホームフォルダ全体で作業します。`,
       botDescription: "リードが名前と顔を持つボットとして稼働を続けます",
@@ -9762,6 +9764,7 @@ localTailscale: {
       fromComposer: 'コンポーザーから',
       startsWith: '開始時の設定',
       startedWith: '開始時の設定',
+      startedWithHint: '開始時に適用された設定です。プロジェクトの変更は次回の開始から適用されます。',
       source: {
         yours: '自分で選択',
         yourDefault: '自分の既定',

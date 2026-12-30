@@ -15,8 +15,9 @@ import { useHomeAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { t } from '@/text';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
 
-type EditorDraft = Readonly<{ status: 'ready'; profile: AiLaunchProfile; secretBindings?: ProfileRecordV1['secretBindings']; legacyCloneSource?: ProfileLegacyCloneSourceV1; folderChanged?: boolean; sourcePresetName?: string; removed?: readonly PortableStartOmissionV1[] }>
+type EditorDraft = Readonly<{ status: 'ready'; profile: AiLaunchProfile; secretBindings?: ProfileRecordV1['secretBindings']; legacyCloneSource?: ProfileLegacyCloneSourceV1; folderChanged?: boolean; sourcePresetName?: string; removed?: readonly PortableStartOmissionV1[]; fromSession?: Readonly<{ sessionId: string; name: string }> }>
     | Readonly<{ status: 'migration'; profile: Exclude<AiLaunchProfile, { v: typeof import('@happier-dev/protocol/profiles/v2/schema').SESSION_PRESET_BODY_VERSION }>; sourceRevision?: number }>
     | Readonly<{ status: 'loading' | 'idle' | 'discarded' }>
     | Readonly<{ status: 'unavailable'; reason: string }>;
@@ -51,7 +52,8 @@ export function useLaunchProfileEditorDraft(options: Readonly<{
         if (!scope) return { status: 'loading' };
         if (options.fromSessionId) {
             const result = projectSessionStartPresetEditorSetup(session, scope.serverId);
-            if (result.status === 'ready') return { status: 'ready', profile: { ...createEmptyCustomProfile(), ...result.setup }, removed: result.removed };
+            if (result.status === 'ready') return { status: 'ready', profile: { ...createEmptyCustomProfile(), ...result.setup }, removed: result.removed,
+                fromSession: session ? { sessionId: options.fromSessionId, name: getSessionName(session, scope.serverId) } : undefined };
             if (hydration.kind === 'missing') return { status: 'unavailable', reason: 'session-unavailable' };
             return hydration.kind === 'available' ? result : { status: 'loading' };
         }

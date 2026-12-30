@@ -10,6 +10,7 @@ import { preparePortableCrewDraft } from '@/components/settings/crews/preparePor
 import { useBundledCrewStarters } from '@/components/settings/crews/useCrewBrowse';
 import { useOpenCrewDraft } from '@/components/settings/crews/useOpenCrewDraft';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -88,8 +89,9 @@ export function useWaysOfWorkingSection(input: Readonly<{
                     { id: 'request', title: t('homeComposer.ways.request'),
                         content: <View style={styles.request}><Text testID="start-as-way.request" style={styles.requestText}>{way.request}</Text></View> },
                     { id: 'result', title: t('homeComposer.ways.result'), content: <Text style={styles.body}>{way.result}</Text> },
-                    ...(way.needs ? [{ id: 'needs', content: <CrewSetupNeeds needs={way.needs} scope={scope} connect
-                        title={t('homeComposer.ways.needs')} testID="start-as-way.needs" /> }] : []),
+                    ...(way.needs ? [{ id: 'needs', title: t('homeComposer.ways.needs'), content: <SidePaneInspectorSections insets="contained">
+                        <CrewSetupNeeds needs={way.needs} scope={scope} connect testID="start-as-way.needs" />
+                    </SidePaneInspectorSections> }] : []),
                     ...(way.crewStarterId && withCrews && scope ? [{ id: 'crew', title: t('homeComposer.ways.crew'),
                         content: <WayCrew starterId={way.crewStarterId} scope={scope} onOpen={() => openCrew(way.id)} /> }] : []),
                 ],

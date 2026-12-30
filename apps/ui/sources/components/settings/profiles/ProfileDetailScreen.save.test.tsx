@@ -625,6 +625,11 @@ describe('Profile editor acknowledged save', () => {
         expect(draftProfile).toMatchObject(setup);
         expect(screen.findByTestId('settings.profiles.draft.staysBehind')).not.toBeNull();
         for (const removed of ['placement', 'model'] as const) expect(screen.getTextContent()).toContain(portableSetupOmissionLabel(removed));
+        // The page names the Session it was made from and leads back to it.
+        const link = screen.find(node => node.props.testID === 'settings.profiles.detail.fromSession'
+            && node.findAll(child => typeof child.props.onPress === 'function').length > 0);
+        await act(async () => { link!.findAll(child => typeof child.props.onPress === 'function')[0]!.props.onPress(); });
+        expect(navigation.push.mock.lastCall?.[0]).toContain(`/session/${session.id}`);
         expect(save.writtenRecord()).toBeNull();
 
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release work'); });

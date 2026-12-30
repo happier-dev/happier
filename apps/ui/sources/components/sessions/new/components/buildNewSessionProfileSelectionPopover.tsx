@@ -84,7 +84,7 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                 useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
                 serverId={params.serverId}
                 machineName={params.machineName}
-                folderLabel={params.profilesProps.startAsFolderLabel}
+                folder={params.profilesProps.startAsFolder}
                 permissionLabel={params.profilesProps.startAsPermissionLabel}
                 readStartSetup={params.profilesProps.readStartSetup}
             />

@@ -4077,7 +4077,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(readProfiles().startAsLabel).toBe('Code');
             // The composer's own permission and folder, for the details of a choice that sets neither.
             expect(readProfiles().startAsPermissionLabel).toEqual(expect.any(String));
-            expect(readProfiles().startAsFolderLabel).toEqual(expect.any(String));
+            expect(readProfiles().startAsFolder).toEqual({ path: expect.any(String), homeDir: expect.any(String), machineId: expect.any(String) });
             // Nobody chose this permission, so nothing claims it.
             expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: readProfiles().startAsPermissionLabel, provenance: { permission: 'none' } });
             // What the details say before Send is what the start submits.

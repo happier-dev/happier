@@ -8221,7 +8221,7 @@ const homeComposerTranslations = { pl: {
         chip: { changes: "Zmiany w projekcie", explain: "Struktura projektu", fixTest: "Nieudany test", automation: "Przegląd pamięci" },
         ways: {
             title: 'Sposoby pracy',
-            description: 'Pierwsza prośba, którą możesz zmienić przed wysłaniem',
+            description: 'Gotowe prośby, które możesz zmienić',
             request: 'Twoja pierwsza prośba',
             result: 'Co otrzymasz',
             needs: 'Współpracuje z',

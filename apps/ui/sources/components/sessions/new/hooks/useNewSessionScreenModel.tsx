@@ -6067,6 +6067,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         modelMode, modelOptions, modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, poolMaySupplyLaunchRoute,
         preset, projectFilesPlacement.localSessionPlacement, routingByKey, selectedBackendTargetKey, selectedMachineId, selectedUiAgentType, sessionStartComposerSources, startRole, targetServerId, toStartRouting]);
 
+    const startAsFolder = React.useMemo(() => directoryKind === 'path' && selectedPath.trim()
+        ? { path: selectedPath, homeDir: displayedMachineHomeDir ?? undefined, machineId: selectedMachineId } : null,
+    [directoryKind, displayedMachineHomeDir, selectedMachineId, selectedPath]);
     const {
         layout: wizardLayoutProps,
         useColumnLayout: wizardUseColumnLayout,
@@ -6095,9 +6098,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             setFavoriteProfileIds,
             selectedProfileId,
             startAsLabel,
-            startAsFolderLabel: directoryKind === 'path' && selectedPath.trim()
-                ? formatPathRelativeToHome(selectedPath, displayedMachineHomeDir ?? undefined, { homeLabel: t('workspacePresentation.homeFolder') })
-                : t('newSession.folder.noFolder'),
+            startAsFolder,
             // A permission the chosen setup brings is not the composer's; another choice wouldn't start with it.
             startAsPermissionLabel: inheritedPermissionMode !== undefined && !permissionModeExplicit ? undefined
                 : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),

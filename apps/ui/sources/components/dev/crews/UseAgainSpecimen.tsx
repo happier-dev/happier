@@ -63,9 +63,10 @@ function MenuFrame({ started }: Readonly<{ started: boolean }>) {
 
 function PresetFrame() {
     const [profile] = React.useState(() => ({ ...createEmptyCustomProfile(), preferredAgentTargetKey: buildBackendTargetKeyV2(claude) }));
-    return <LaunchProfileEditForm profile={profile} machineId={null} onSave={() => true} onCancel={() => {}}
+    return <LaunchProfileEditForm profile={profile} scope={null} machineId={null} onSave={() => true} onCancel={() => {}}
         renderHeader={identity => <>
-            <PageHeader alwaysShowTitle markSpan="title" title={t('profilesPage.newProfileTitle')} meta={[{ key: 'draft', text: t('crews.notSavedYet') }]}
+            <PageHeader alwaysShowTitle markSpan="title" title={t('profilesPage.newProfileTitle')} meta={[{ key: 'draft', text: t('crews.notSavedYet') },
+                { key: 'fromSession', text: t('crews.fromNamedSession', { name: 'Release 3.0' }), onPress: () => {} }]}
                 titleEditor={identity ? { testID: 'name', accessibilityLabel: t('common.name'), placeholder: t('profilesPage.namePlaceholder'),
                     value: identity.name, onChangeText: identity.onChangeName } : undefined}
                 primaryAction={{ title: t('common.save'), onPress: () => {} }} cancelAction={{ title: t('common.cancel'), onPress: () => {} }} />

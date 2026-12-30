@@ -7954,6 +7954,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       permission: '權限',
       startsWith: '啟動設定',
       startedWith: '啟動時的設定',
+      startedWithHint: '這些是啟動時生效的設定。專案中的變更從下次啟動開始生效。',
       source: {
         yours: '你的選擇',
         yourDefault: '你的預設值',
@@ -7989,6 +7990,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     crewStart: {
       search: "搜尋預設、角色和小隊",
       leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} 啟動 ${names}`,
+      leadWith: ({ lead, names }: { lead: string; names: string }) => `${lead} 和 ${names}`,
+      talkToLead: ({ lead }: { lead: string }) => `你與 ${lead} 對話。它會在需要時啟動其他代理程式。`,
       keepRunningAsBot: "以機器人身分繼續執行",
       wholeHomeFolder: ({ count }: { count: number }) => `${count} 個代理程式將在你的整個主資料夾中工作。`,
       botDescription: "領隊將以有名字和頭像的機器人身分保持執行",

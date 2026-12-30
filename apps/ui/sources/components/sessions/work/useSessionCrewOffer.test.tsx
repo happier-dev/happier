@@ -184,7 +184,7 @@ describe('Use again in the Session menu', () => {
         const { serverId } = await serveCrew();
         const menu = await openUseAgain(finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder)), serverId);
         await vi.waitFor(() => expect(menu.choices().map(row => [row.title, row.disabled]).slice(0, 2)).toEqual([
-            [t('crews.saveAsPreset'), false], [t('crews.saveFromSession'), false],
+            [t('crews.useAgainPreset'), false], [t('crews.useAgainCrew'), false],
         ]));
         await menu.select('header.useAgain.preset');
         expect(navigation.push.mock.calls.at(-1)?.[0]).toContain('fromSession=lead-session');
@@ -270,10 +270,11 @@ describe('Use again in the Session menu', () => {
         }
         const text = (screen: Awaited<ReturnType<typeof renderScreen>>) => JSON.stringify(screen.tree.toJSON());
         const screen = await renderScreen(<Host session={finished(null, false)} loading />);
-        expect(text(screen)).toContain(`[${t('crews.saveAsPreset')}: ${t('common.loading')}]`);
+        expect(text(screen)).toContain(`[${t('crews.useAgainPreset')}: ${t('common.loading')}]`);
         await screen.update(<Host session={finished(startedRoles())} loading={false} />);
-        await vi.waitFor(() => expect(text(screen)).toContain(`[${t('crews.saveAsPreset')}: ${t('crews.useAgainPreset')}]`));
-        expect(text(screen)).toContain(t('crews.saveFromSessionHint'));
+        await vi.waitFor(() => expect(text(screen)).toContain(`[${t('crews.useAgainPreset')}: ${t('crews.useAgainPresetHint')}]`));
+        // It started from this Crew and nothing changed: the row brings the team back by opening it.
+        expect(text(screen)).toContain(`[${t('crews.useAgainCrew')}: ${t('crews.openNamed', { name: 'Release crew' })}]`);
     });
 
     it('opens the Crew the Session started from, or its Work when the Session changed it', async () => {

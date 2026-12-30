@@ -8230,7 +8230,7 @@ const homeComposerTranslations = { fr: {
         chip: { changes: "Changements récents", explain: "Structure du projet", fixTest: "Test en échec", automation: "Bilan du stockage" },
         ways: {
             title: 'Façons de travailler',
-            description: 'Une première demande, à modifier avant de l’envoyer',
+            description: 'Des demandes prêtes, à adapter',
             request: 'Votre première demande',
             result: 'Ce que vous obtenez',
             needs: 'Fonctionne avec',

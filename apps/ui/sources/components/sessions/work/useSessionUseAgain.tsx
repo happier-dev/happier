@@ -81,11 +81,12 @@ export function useSessionUseAgain(input: Readonly<{
         });
         const presetReady = own && serverId !== null && projectSessionStartPresetEditorSetup(session, serverId).status === 'ready';
         return [
-            ...(own ? [row(PRESET_ID, 'sliders-horizontal', t('crews.saveAsPreset'),
-                t(presetReady ? 'crews.useAgainPreset' : loading ? 'common.loading' : 'crews.useAgainPresetUnavailable'), !presetReady)] : []),
-            ...(hasTeam ? [row(CREW_ID, 'users', startedFrom
-                ? t(changed > 0 ? 'crews.updateNamed' : 'crews.openNamed', { name: startedFrom.crewName }) : t('crews.saveFromSession'),
-                changed > 0 ? t('crews.changesSinceStart', { count: changed }) : t('crews.saveFromSessionHint'))] : []),
+            ...(own ? [row(PRESET_ID, 'sliders-horizontal', t('crews.useAgainPreset'),
+                t(presetReady ? 'crews.useAgainPresetHint' : loading ? 'common.loading' : 'crews.useAgainPresetUnavailable'), !presetReady)] : []),
+            ...(hasTeam ? [row(CREW_ID, 'users', startedFrom && changed > 0
+                ? t('crews.updateNamed', { name: startedFrom.crewName }) : t('crews.useAgainCrew'),
+                !startedFrom ? t('crews.useAgainCrewHint') : changed > 0 ? t('crews.changesSinceStart', { count: changed })
+                    : t('crews.openNamed', { name: startedFrom.crewName }))] : []),
             ...(workflowOffered ? [row(WORKFLOW_ID, 'tree-structure', t('crews.useAgainWorkflow'), t('crews.useAgainWorkflowHint'))] : []),
         ];
     });

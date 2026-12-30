@@ -8229,7 +8229,7 @@ const homeComposerTranslations = { ru: {
         chip: { changes: "Изменения в проекте", explain: "Структура проекта", fixTest: "Сбой теста", automation: "Проверка хранилища" },
         ways: {
             title: 'Способы работы',
-            description: 'Первый запрос, который можно изменить перед отправкой',
+            description: 'Готовые запросы, их можно изменить',
             request: 'Ваш первый запрос',
             result: 'Что вы получите',
             needs: 'Работает с',

@@ -9641,8 +9641,9 @@ const enNewSession = {
     recent: 'Recent',
     noMatches: 'No matches',
     fromComposer: 'From your composer',
-    startsWith: 'Starts with',
+    startsWith: 'It starts with',
     startedWith: 'Started with',
+    startedWithHint: 'These counted when it started. A change in the project counts from the next start.',
     source: {
       yours: 'Your choice',
       yourDefault: 'Your default',
@@ -9851,6 +9852,8 @@ const enNewSession = {
   crewStart: {
     search: "Search presets, roles and crews",
     leadStarts: ({ lead, names }: { lead: string; names: string }) => `${lead} starts ${names}`,
+    leadWith: ({ lead, names }: { lead: string; names: string }) => `${lead} with ${names}`,
+    talkToLead: ({ lead }: { lead: string }) => `You talk to ${lead}. It starts the others when it needs them.`,
     keepRunningAsBot: "Keep running as a Bot",
     wholeHomeFolder: ({ count }: { count: number }) => `${count} agents will work in your whole home folder.`,
     botDescription: "The lead stays on with a name and a face",

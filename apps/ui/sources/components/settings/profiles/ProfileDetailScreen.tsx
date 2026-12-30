@@ -71,6 +71,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { publishLaunchProfileForShare } from './publishLaunchProfileForShare';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -233,6 +234,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
         folderChanged={draft.status === 'ready' && draft.folderChanged}
         sourcePresetName={draft.status === 'ready' ? draft.sourcePresetName : undefined}
         staysBehind={draft.status === 'ready' ? draft.removed : undefined}
+        fromSession={draft.status === 'ready' ? draft.fromSession : undefined}
         legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
         collection={collection} onDiscardDraft={discard} fromDraftId={fromDraftId} credentialLifetime={credentialLifetime}
         fromTeamId={fromTeam?.teamId} teamReturnHref={teamReturnHref}
@@ -299,6 +301,8 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     sourcePresetName?: string;
     /** What a draft made from a Session left with it. */
     staysBehind?: readonly PortableStartOmissionV1[];
+    /** The Session a draft was made from. */
+    fromSession?: Readonly<{ sessionId: string; name: string }>;
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     collection: ProfilesCollection;
     onDiscardDraft(): void;
@@ -654,6 +658,8 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         <ProfileDetailHeader
             identity={offline || viewOnly ? null : identity}
             sourcePresetName={props.sourcePresetName}
+            fromSession={props.fromSession}
+            onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: accountScope?.serverId }) as never)}
             onCancel={isDraft ? cancel : undefined}
             profile={profile}
             isDraft={isDraft}
@@ -726,6 +732,8 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     isDraft: boolean;
     builtIn: boolean;
     sourcePresetName?: string;
+    fromSession?: Readonly<{ sessionId: string; name: string }>;
+    onOpenSession: (sessionId: string) => void;
     nameStore: HappierCollectionDraftTitleStore;
     collection: ProfilesCollection;
     dirty: boolean;
@@ -738,7 +746,7 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     crewUsage: string | null;
     lastUsed: boolean;
 }>) {
-    const { profile, collection, identity } = props;
+    const { profile, collection, identity, fromSession } = props;
     const typedName = props.nameStore.useTitle().trim();
     const legacy = profile as AIBackendProfile;
     const title = typedName
@@ -748,6 +756,8 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
         { key: 'draft', text: t('crews.notSavedYet') },
         ...(props.sourcePresetName ? [{ key: 'source', text: t('profilesPage.fromInNewSession', { name: props.sourcePresetName }),
             testID: 'settings.profiles.detail.source' }] : []),
+        ...(fromSession ? [{ key: 'fromSession', text: t('crews.fromNamedSession', { name: fromSession.name }),
+            testID: 'settings.profiles.detail.fromSession', onPress: () => props.onOpenSession(fromSession.sessionId) }] : []),
     ] : [
         { key: 'summary', text: props.profileFacts, testID: 'settings.profiles.detail.summary' },
         ...(status ? [{ key: 'status', text: status }] : []),

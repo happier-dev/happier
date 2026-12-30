@@ -45,7 +45,8 @@ function CrewSoftwareInstallRow({ receipt, renderRow }: Readonly<{
 export function CrewSetupNeeds({ needs, scope, title, description, connect = false, agentIds, missing, onLater, testID }: Readonly<{
     needs: SetupNeedsV1;
     scope: ServerAccountScope | null;
-    title: string;
+    /** Left out where the place around it already names this section. */
+    title?: string;
     description?: string;
     /** Offers Connect on an account that is not connected yet. */
     connect?: boolean;
@@ -79,7 +80,7 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
         return !missing || readiness === 'missing' || (kind === 'software' && readiness === 'unknown');
     });
     if (rows.length === 0) return null;
-    return <ItemGroup title={title} description={description} action={onLater
+    return <ItemGroup title={title} header={title ? undefined : 'none'} description={description} action={onLater
         ? <SectionActionButton testID={`${testID}.later`} title={t('crews.setUpLater')} onPress={onLater} /> : undefined}>
         {rows.map(({ key, kind, icon, need, service, connected }) => {
             const offer = connect && connected === false;

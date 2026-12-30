@@ -9,7 +9,7 @@ import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import type { CrewEditorActions, CrewSummary } from '@/components/settings/crews/crewEditorActions';
 import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
 import { CrewRosterList } from '@/components/settings/crews/CrewRosterList';
-import { crewRowSetupLabel } from '@/components/settings/crews/crewRowPresentation';
+import { crewRowSetupLabel, crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
 import { useCrewLeadProblem } from '@/components/settings/crews/useCrewLeadProblem';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
@@ -24,6 +24,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import type { NewSessionCrewSelection, StartAsRow, StartAsSource } from './startAsPickerTypes';
 
@@ -65,17 +66,21 @@ export function useStartAsCrewSource(
   const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks' | 'startable'> & Partial<Pick<CrewSummary, 'owner' | 'ownerDisplayName'>>): StartAsRow => {
     const problem = crew.startable ? leadProblem(crew) : t('projects.sessionDefaults.referenceUnavailable');
     const team = describeArtifactTeam(crew);
+    const [lead, ...others] = crew.marks.map((mark) => crewRowTitle(mark, roles.entries.find((entry) => entry.roleId === mark.roleId), roles.status));
+    // A Crew's own words lead; without them the row says who is in it and the details whom you talk to.
+    const summary = crew.description ?? (lead && others.length > 0 ? t('newSession.crewStart.leadWith', { lead, names: joinList(others) }) : lead ?? '');
+    const description = crew.description ?? (lead && others.length > 0 ? t('newSession.crewStart.talkToLead', { lead }) : undefined);
     return {
     ...(problem ? { unavailable: { reason: problem } } : {}),
     kind: 'crew',
     id: crew.crewId,
     title: crew.name,
     ...(team ? { tag: team } : {}),
-    summary: crew.description ?? '',
+    summary,
     mark: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds(crew, markId)} size={ICON_SIZE.sm} />,
     keepsOpen: true,
     details: {
-      ...(crew.description ? { description: crew.description } : {}),
+      ...(description ? { description } : {}),
       sections: [{
         id: 'who',
         title: t('newSession.crewStart.who'),
@@ -84,7 +89,7 @@ export function useStartAsCrewSource(
       }],
     },
     };
-  }, [api, leadProblem, markId, ready, roleNames, selection, serverId]);
+  }, [api, leadProblem, markId, ready, roleNames, roles.entries, roles.status, selection, serverId]);
 
   const { failure, items, pending, refresh } = crews;
   // One failure is one source object: the picker's Retry asks again only for a failure it has already shown.

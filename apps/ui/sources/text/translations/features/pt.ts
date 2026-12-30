@@ -8191,7 +8191,7 @@ const homeComposerTranslations = { pt: {
         chip: { changes: "Alterações no projeto", explain: "Estrutura do projeto", fixTest: "Teste com falha", automation: "Revisão do espaço" },
         ways: {
             title: 'Formas de trabalhar',
-            description: 'Um primeiro pedido que pode alterar antes de enviar',
+            description: 'Pedidos prontos que pode alterar',
             request: 'O seu primeiro pedido',
             result: 'O que recebe',
             needs: 'Funciona com',

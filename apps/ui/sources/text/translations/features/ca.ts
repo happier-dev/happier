@@ -8197,7 +8197,7 @@ const homeComposerTranslations = { ca: {
         chip: { changes: "Canvis del projecte", explain: "Estructura del projecte", fixTest: "Prova fallida", automation: "Revisió de l’espai" },
         ways: {
             title: 'Maneres de treballar',
-            description: 'Una primera petició que pots canviar abans d’enviar-la',
+            description: 'Peticions a punt que pots canviar',
             request: 'La teva primera petició',
             result: 'El que obtens',
             needs: 'Funciona amb',
