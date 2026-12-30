@@ -55,9 +55,8 @@ export function projectWorkflowSentenceLines(
     let emitted = false;
     const list = (steps: readonly WorkflowBlock[], lead: string, name: string) => {
       emitted = true;
-      const line = open(depth + 1, { blockId: block.id, list: name });
+      open(depth + 1, { blockId: block.id, list: name });
       sequence(steps, depth + 1, lead);
-      return line;
     };
     if (block.kind === 'loop') {
       list(block.body, loopLead(block.repetition.kind), 'body');
@@ -75,8 +74,12 @@ export function projectWorkflowSentenceLines(
       }
     }
     if ('onFailure' in block && block.onFailure !== undefined) {
-      const failure = list(block.onFailure.steps ?? [], t('workflows.sentence.ifItFails'), 'onFailure');
-      failure.parts.push({
+      const steps = block.onFailure.steps ?? [];
+      const lead = t('workflows.sentence.ifItFails');
+      list(steps, lead, 'onFailure');
+      // Without steps of its own the handler still says when it applies; how it ends closes its last line.
+      if (steps.length === 0) current.parts.push({ kind: 'word', key: 'lead', text: lead });
+      current.parts.push({
         kind: 'word',
         key: 'then',
         text: block.onFailure.then === 'continue'

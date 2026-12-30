@@ -136,6 +136,22 @@ describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
     expect(lines).toEqual([[0, 'outer'], [1, 'ask'], [1, 'inner'], [2, 'tell'], [2, 'mark'], [1, 'stop'], [0, 'last']]);
   });
 
+  it('says when a failure handler applies without steps of its own, and how it ends after all of its steps', () => {
+    const { blocks, inputs } = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [
+      { ...step('ship'), onFailure: { then: 'continue' } },
+      { ...step('deploy'), onFailure: { then: 'stop', steps: [{ kind: 'group', id: 'undo', body: [wait('restore')] }, wait('tell')] } },
+      { ...step('report'), onFailure: { then: 'stop', steps: [{ kind: 'group', id: 'tidy', body: [wait('sweep')] }] } },
+    ] });
+    const lines = projectWorkflowSentenceLines(blocks, { blocks, inputs })
+      .map(line => [line.depth, ...line.parts.map(part => part.kind === 'word' ? part.text : part.block.id)]);
+    const [fails, goesOn, stops] = [t('workflows.sentence.ifItFails'), t('workflows.sentence.thenContinue'), t('workflows.sentence.thenStopRun')];
+    expect(lines).toEqual([
+      [0, 'ship'], [1, fails, goesOn],
+      [0, 'deploy'], [1, 'undo'], [2, 'restore'], [1, 'tell', stops],
+      [0, 'report'], [1, 'tidy'], [2, 'sweep'], [1, stops],
+    ]);
+  });
+
   it('says when a loop ends and its round limit, beside the loop', async () => {
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
       kind: 'loop', id: 'rounds', body: [step('work')],
