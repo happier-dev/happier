@@ -104,6 +104,7 @@ import {
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { HostAuthorizedPluginExecLaunch, ResolvedPluginExecutable } from './exec';
 import {
+    isSpawnManagedServiceSpec,
     normalizeManagedServiceHealthyWaitTimeout,
     normalizeManagedServiceSpec,
     MANAGED_SERVICE_NUMERIC_CONTRACT,
@@ -3803,7 +3804,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     const directory = input.sharedGatewayAccessDirectory;
                     if (!physicalOperationId || !isPhysicalOccurrenceCurrent
                         || input.processSupervisorHost.custodyOwner !== 'daemon'
-                        || normalizedSpec.mode.kind !== 'spawn'
+                        || !isSpawnManagedServiceSpec(normalizedSpec)
                         || (wrapper
                             ? !context.requestAuth?.qualifiedRequestAuthUses?.length || !directory || normalizedSpec.clientAccess?.kind !== 'hostBearer'
                             : auth !== undefined || context.requestAuth !== null

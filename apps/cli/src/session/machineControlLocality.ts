@@ -122,7 +122,7 @@ export async function resolveMachineControlLocalityProof(
  */
 export async function resolveReplacedMachineAttachIdentityPolicy(input: Readonly<{
   recordedMachineId: unknown;
-  currentMachineId: string;
+  currentMachineId?: string;
   credentials: Readonly<{ token: string }>;
 }>): Promise<SessionAttachMetadataIdentityPolicy | undefined> {
   return await resolveMachineControlLocalityProof({ sessionMachineId: input.recordedMachineId,

@@ -35,11 +35,12 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
  * P03 R3: read-only consumers borrow the held Account encryption observation.
  * HTTP is the only boundary; the real observation, socket channel and readers run.
  */
-async function heldObservationFixture() {
+async function heldObservationFixture(opaqueToken = false) {
     const channel = await createRequesterCurrentnessSocketHarness();
     const secret = new Uint8Array(32).fill(9);
     const accountId = 'r3-read-consumer-account';
-    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const token = opaqueToken ? 'opaque-observation-token'
+        : `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
     let currentness: AccountEncryptionCurrentnessResponse = { mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-current',
@@ -130,14 +131,16 @@ it('peeks the held Account encryption mode for its exact bearer without making a
     expect(peekObservedAccountEncryptionCurrentness(scope)).toBeNull();
 });
 
-it('keeps the accepted mode for offline birth until the Home withdraws it', async () => {
-    const fixture = await heldObservationFixture();
+it.each([false, true])('keeps the accepted mode for offline birth until Home withdraws it (opaque bearer: %s)', async opaqueToken => {
+    const fixture = await heldObservationFixture(opaqueToken);
     close = fixture.close;
     const scope = { token: fixture.credentials.token, serverBaseUrl: fixture.base };
     const before = fixture.modeReads();
 
     await fixture.channel.disconnect();
     expect(peekObservedAccountEncryptionCurrentness(scope)).toBeNull();
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, accountId: null })).toBe('e2ee');
+    expect(readLastAcceptedAccountEncryptionMode({ ...scope, accountId: 'another-account' })).toBeNull();
     expect(readLastAcceptedAccountEncryptionMode(scope)).toBe('e2ee');
     expect(readLastAcceptedAccountEncryptionMode({ ...scope, token: `${scope.token}-different-credential` })).toBeNull();
     expect(readLastAcceptedAccountEncryptionMode({ ...scope, serverBaseUrl: 'https://other-home.invalid' })).toBeNull();

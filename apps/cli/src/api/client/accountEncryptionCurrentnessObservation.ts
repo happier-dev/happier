@@ -238,9 +238,9 @@ export function peekObservedAccountEncryptionCurrentness(scope: Readonly<{
 
 /** Last accepted preparation facts from this exact sign-in, even while disconnected. */
 export function readLastAcceptedAccountEncryptionCurrentness(scope: Readonly<{
-    token: string; serverBaseUrl: string; accountId?: string;
+    token: string; serverBaseUrl: string; accountId?: string | null;
 }>): AccountEncryptionCurrentnessResponse | null {
-    return admittedObservation(scope)?.readLastAcceptedWitness() ?? null;
+    return admittedObservation({ ...scope, accountId: scope.accountId ?? undefined })?.readLastAcceptedWitness() ?? null;
 }
 
 export function readLastAcceptedAccountEncryptionMode(

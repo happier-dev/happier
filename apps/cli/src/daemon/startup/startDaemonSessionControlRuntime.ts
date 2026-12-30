@@ -7883,7 +7883,7 @@ export async function startDaemonSessionControlRuntime(
           });
           // A cold daemon joins its existing feature read. A ready retained snapshot stays usable during an outage.
           const featureRead = acceptedCurrentness ? params.resolveServerFeaturesSnapshot?.() : undefined;
-          const acceptedHomeFeatures = featureRead ? await waitForObservation(featureRead, signal) : undefined;
+          const acceptedHomeFeatures = featureRead ? await waitForObservation(Promise.resolve(featureRead), signal) : undefined;
           signal.throwIfAborted();
           const firstBirthNeedsHome = () => ({ ok: false as const, error: {
             kind: 'launch_error' as const, code: 'account_encryption_mode_unavailable',

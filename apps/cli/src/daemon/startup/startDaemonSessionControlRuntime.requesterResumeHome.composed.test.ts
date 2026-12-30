@@ -208,6 +208,7 @@ it('aborts a disconnected foreground Resume Home read and admits the next attemp
 
 it.each([
   'ready', 'changed while waiting', 'accepted then away', 'signed out after acceptance', 'withdrawn Account mode',
+  'synchronous Home feature failure',
   'first observation delayed', 'first observation withdrawn', 'first observation unreachable',
   'first observation sign-in refused', 'first observation sign-in changed', 'first observation cancelled', 'unsupported observer',
 ] as const)(
@@ -247,6 +248,9 @@ it.each([
     let births = 0;
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
       ordinaryAccountSession: true, externalActionAccountId: cold ? installedAccountId : 'requester', homeServerIdentityId: home,
+      ...(state === 'synchronous Home feature failure' ? {
+        resolveServerFeaturesSnapshot: () => ({ status: 'error', reason: 'network' }),
+      } : {}),
       ...(cold ? {
         additionalAccountCredentials: [{ token: installedToken, encryption: null }],
         installedSignIn: async () => {
@@ -396,6 +400,11 @@ it.each([
       }
 
       const admitted = await admission;
+      if (state === 'synchronous Home feature failure') {
+        expect(admitted).toMatchObject({ ok: false, error: { code: 'account_encryption_mode_unavailable' } });
+        expect(births).toBe(0);
+        return;
+      }
       if (offlineBirth) {
         expect(profileReads).toEqual([]);
         if (state === 'withdrawn Account mode') {
