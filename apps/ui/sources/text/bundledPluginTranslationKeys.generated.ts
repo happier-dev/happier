@@ -5688,6 +5688,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.kept'
     | 'plugins.documentPreviews.typing.leaveIt'
     | 'plugins.documentPreviews.typing.makeIt'
+    | 'plugins.documentPreviews.typing.notKept'
     | 'plugins.documentPreviews.typing.notSaved'
     | 'plugins.documentPreviews.typing.nowOriginal'
     | 'plugins.documentPreviews.typing.nowUnknown'
@@ -12116,6 +12117,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.flowHint'
     | 'plugins.triage.tasks.job.heldBy.one'
     | 'plugins.triage.tasks.job.heldBy.other'
+    | 'plugins.triage.tasks.job.insideFailed'
+    | 'plugins.triage.tasks.job.insideReading'
     | 'plugins.triage.tasks.job.isDirect'
     | 'plugins.triage.tasks.job.isIn'
     | 'plugins.triage.tasks.job.missing.another'
@@ -18318,6 +18321,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.kept",
   "plugins.documentPreviews.typing.leaveIt",
   "plugins.documentPreviews.typing.makeIt",
+  "plugins.documentPreviews.typing.notKept",
   "plugins.documentPreviews.typing.notSaved",
   "plugins.documentPreviews.typing.nowOriginal",
   "plugins.documentPreviews.typing.nowUnknown",
@@ -24746,6 +24750,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.flowHint",
   "plugins.triage.tasks.job.heldBy.one",
   "plugins.triage.tasks.job.heldBy.other",
+  "plugins.triage.tasks.job.insideFailed",
+  "plugins.triage.tasks.job.insideReading",
   "plugins.triage.tasks.job.isDirect",
   "plugins.triage.tasks.job.isIn",
   "plugins.triage.tasks.job.missing.another",

@@ -411,6 +411,9 @@ export type DiscussionActionResultById = {
             executionTarget: ActionDtoShape_453f80457e2b9e28;
             organizationPlacement: ActionDtoShape_d6d1feecc7cf869d;
             initialInput: ActionDtoShape_474ff4d44d175f88;
+            waiting?: undefined | {
+                machineId: string;
+            };
             attestedContext?: ActionDtoShape_fc379d57973b412c;
             filesNotCopied?: ActionDtoShape_829af50c2f0c9311;
             worktreeInclude?: ActionDtoShape_6d1ff831058125d6;

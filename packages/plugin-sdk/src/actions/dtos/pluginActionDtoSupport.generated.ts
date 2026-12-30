@@ -66,6 +66,7 @@ export type SessionSpawnNewInputV2 = {
             skillMentions?: ActionDtoShape_0740d593ab133c2f;
             workflowImageInputCount?: number | undefined;
             browserContext?: ActionDtoShape_d57c525d46f8b3ff;
+            pageEditorDraft?: unknown;
             executionRunCompletion?: ActionDtoShape_0abd41569e68a993;
             discussionSelectionSourceV1?: ActionDtoShape_063bb42d6a12b7a4;
             composerAttachments?: undefined | {
@@ -8081,12 +8082,14 @@ export type FollowPolicyV1<Input extends boolean = false> = Input extends true ?
 } | {
     preset: "everything" | "important" | "quiet";
     voice?: boolean | undefined;
+    suppressRoutineStepReports?: true | undefined;
 } : {
     preset: "custom";
     events: FollowEventMapV1;
 } | {
     preset: "everything" | "important" | "quiet";
     voice?: boolean | undefined;
+    suppressRoutineStepReports?: true | undefined;
 };
 export type UpdatedSelectionV1<Input extends boolean = false> = Input extends true ? Readonly<{
     op: "after" | "before";
