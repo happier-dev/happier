@@ -652,6 +652,8 @@ describe('pendingQueueV2 error handling', () => {
         }).catch((error: unknown) => error);
         expect(unknownOutcome).toBe(transportFailure);
         expect(resolveListReorderFailure(unknownOutcome, true)).toEqual({ status: 'unknown', reason: 'reorder_failed' });
+        // Before anything was sent, a Home out of reach is named, so the person reads that and not "not available".
+        expect(resolveListReorderFailure(new TypeError('Failed to fetch'), false)).toEqual({ status: 'refused', reason: 'server_unreachable' });
         expect(storage.getState().sessionPending[sessionId]).toBe(prior);
 
         // A 5xx can be emitted after a successful mutation, so it is not a definitive refusal.

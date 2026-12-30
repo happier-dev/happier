@@ -150,12 +150,21 @@ describe('Action confirmations', () => {
             const actionId = 'tasks.internal.delete';
             const spec = getActionSpec(actionId);
             const input = spec.inputSchema.parse({ taskId, expected });
-            await expect(present({ actionId, input, preview: { summary: buildApprovalPreviewSummary(spec, input) },
-                context: { surface: 'ui', serverId } })).resolves.toBe(true);
-            const [title, body, buttons] = vi.mocked(Modal.confirm).mock.calls.at(-1)!;
-            expect(title).toBe(readable ? 'Delete Legal check?' : 'Delete this phase?');
+            const answered = present({ actionId, input, preview: { summary: buildApprovalPreviewSummary(spec, input) },
+                context: { surface: 'ui', serverId } });
+            await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalled());
+            const asked = vi.mocked(Modal.show).mock.calls.at(-1)![0] as unknown as Readonly<{
+                chrome: Readonly<{ title: string; header: string }>;
+                props: Readonly<{ description: string; confirmLabel: string; destructive: boolean; onConfirm(): void }>;
+            }>;
+            asked.props.onConfirm();
+            await expect(answered).resolves.toBe(true);
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(asked.chrome.header).toBe('question');
+            const { description: body, ...buttons } = asked.props;
+            expect(asked.chrome.title).toBe(readable ? 'Delete Legal check?' : 'Delete this phase?');
             expect(body).toBe(readable ? 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.' : `Its Task stays in Release the contract, directly under the job. What waits for what stays the same.\n\nTask: ${taskId}`);
-            expect(buttons).toMatchObject({ confirmText: 'Delete the phase', destructive: false });
+            expect(buttons).toMatchObject({ confirmLabel: 'Delete the phase', destructive: false });
             expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
         } finally { account.dispose(); }
     });
@@ -174,7 +183,7 @@ describe('Action confirmations', () => {
         });
         expect(await preparePluginActionConfirmation({ isCurrent: () => true, accountScope: { serverId, accountId: 'reviewer' } },
             { action, input: { v: 1, taskId, ownerAccountId, expected } })).toEqual({
-            title: 'Delete Legal check?', message: 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.', confirmLabel: 'Delete the phase', destructive: false,
+            title: 'Delete Legal check?', message: 'Its Task stays in Release the contract, directly under the job. What waits for what stays the same.', confirmLabel: 'Delete the phase', destructive: false, question: true,
         });
         expect(homes.requestsFor(path).map(request => request.serverId)).toEqual([serverId]);
     });

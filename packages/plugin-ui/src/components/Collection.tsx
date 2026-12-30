@@ -553,11 +553,13 @@ export type CollectionRowActions = Readonly<{
   | Readonly<{
       secondaryActions: CollectionRowActionItems;
       secondaryActionAccessibilityLabel?: string;
+      secondaryActionsSheet?: ItemProps['secondaryActionsSheet'];
       onSecondaryAction: (id: string, selection?: PluginUiMenuSelection) => void;
     }>
   | Readonly<{
       secondaryActions?: undefined;
       secondaryActionAccessibilityLabel?: never;
+      secondaryActionsSheet?: never;
       onSecondaryAction?: undefined;
     }>
 );
@@ -2588,6 +2590,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
       {...(actions.secondaryActionAccessibilityLabel === undefined
         ? {}
         : { secondaryActionAccessibilityLabel: actions.secondaryActionAccessibilityLabel })}
+      {...(actions.secondaryActionsSheet === undefined ? {} : { secondaryActionsSheet: actions.secondaryActionsSheet })}
     >
       {rowContents}
     </List.Item>

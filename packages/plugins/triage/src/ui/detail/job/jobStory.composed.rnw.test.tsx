@@ -15,6 +15,7 @@ import { INTERNAL_TASK_SOURCE_V1 } from '../../../internalTasks/identity.js';
 import { editInternalTask, getInternalTask, INTERNAL_TASK_DRAFT_V1, internalTaskRef, transitionInternalTask, type TaskList } from '../../../internalTasks/source.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../../composer/openEntryDetails.js';
 import { TriageTaskStory } from '../taskStory.js';
+import { TriageJobNoticeSeat } from './JobNotice.js';
 import { TriageJobPath } from './JobPath.js';
 import { useTriageJob } from './useTriageJob.js';
 import { useTriageTaskInventory } from './useTriageTaskInventory.js';
@@ -75,14 +76,14 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu}
+    return <TriageJobNoticeSeat foot={null}><TriageJobPath path={job.path} /><TriageTaskStory narrow={narrow} entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
           : { title: 'Sub-tasks', list: () => <Text value="Task relations" /> } } }}
       notes={<Text value="Source notes" />} renderAgentStep={() => null} onApplied={async () => {
         listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]);
-      }} /></>;
+      }} /></TriageJobNoticeSeat>;
   });
   const dataClient = { async watchAccountData(selection, next) {
     expect(selection).toEqual({ kind: 'internalTasks' });
@@ -107,6 +108,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       }
       if (action === 'tasks.internal.reorder') {
         const request = TodoReorderInputV1Schema.parse(input);
+        if (offline) return { status: 'refused', reason: 'server_unreachable' };
         reorders.push(request);
         if (!('anchorId' in request.position)) throw new Error('Expected a move relative to a phase');
         const next = undoneOrder.filter(id => id !== request.sourceId);
@@ -118,6 +120,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       }
       if (action === 'tasks.internal.delete' || action === 'tasks.internal.read' || action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1) {
         deletions.push({ action, input });
+        if (offline) return { status: 'failed', reason: 'server_unreachable' };
         if (action === 'tasks.internal.delete') return { kind: 'approval_request_created', artifactId: 'review', actionId: action };
         if (action === 'tasks.internal.read') return { status: 'applied', scope, todo: build, preview: expected };
         // The App answers a declined question with a plain refusal and names the decline in its diagnostics.
@@ -180,7 +183,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     } },
   }); });
   return { listReads: () => lists, opens, edits, accepts, creates, deletions, expected, notifications, reorders, getMenu: () => jobMenu,
-    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; },
+    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, refuseAccept: (refuse: boolean) => { refuseAccept = refuse; }, goOffline: () => { offline = true; }, comeBack: () => { offline = false; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
 
@@ -400,9 +403,72 @@ it.each([true, false])('asks to delete a phase from its job row and leaves a dec
     } else {
       expect(ui.listReads()).toBeGreaterThan(before);
       expect(section('triage-job-sub-tasks').textContent).not.toContain(build.title);
-      expect(ui.notifications).toEqual([`“${build.title}” is deleted
-Its Task stands directly in the job.`]);
+      expect(section('triage-job-notice').textContent).toContain(`“${build.title}” is deleted`);
+      expect(section('triage-job-notice').textContent).toContain('Its Task stands directly in the job.');
+      // The job's own page says it; the App's notice for a page that closes would say it twice.
+      expect(ui.notifications).toEqual([]);
     }
+  } finally { await ui.dispose(); }
+});
+
+async function deletePhase(title: string) {
+  await pressLabel(`More for ${title}`);
+  const item = menuItems().find(node => /Delete the phase/.test(node.textContent ?? ''))!;
+  await act(async () => { item.click(); });
+}
+
+it('says that a phase is still there when its Home is out of reach, and offers the press again', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  const notice = () => document.querySelector<HTMLElement>('[data-testid="triage-job-notice"]');
+  try {
+    ui.goOffline();
+    await deletePhase(build.title);
+    expect(notice()?.textContent).toContain(`“${build.title}” is still there`);
+    expect(notice()?.textContent).toContain('Can’t reach this Home');
+    expect(notice()?.textContent).not.toContain('Details');
+    expect(notice()?.closest('[role="alert"]')).not.toBeNull();
+    ui.comeBack();
+    await pressLabel('Try again');
+    expect(notice()?.textContent).toContain(`“${build.title}” is deleted`);
+    expect(section('triage-job-sub-tasks').textContent).not.toContain(build.title);
+  } finally { await ui.dispose(); }
+});
+
+it('says that a phase didn’t move when its Home is out of reach, and moves it on the next press', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    ui.goOffline();
+    await pressLabel(`More for ${empty.title}`);
+    await pressMenuItem(`Move before ${build.title}`);
+    expect(section('triage-job-notice').textContent).toContain(`“${empty.title}” didn’t move`);
+    expect(section('triage-job-notice').textContent).toContain('Can’t reach this Home');
+    ui.comeBack();
+    await pressLabel('Try again');
+    expect(section('triage-job-notice').textContent).toContain(`“${empty.title}” moved`);
+  } finally { await ui.dispose(); }
+});
+
+it('lets go of an unreachable Home once its Tasks arrive again', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  try {
+    ui.goOffline();
+    await deletePhase(build.title);
+    expect(section('triage-job-notice').textContent).toContain('Can’t reach this Home');
+    await ui.recoverHome();
+    expect(document.querySelector('[data-testid="triage-job-notice"]')).toBeNull();
+    expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
+  } finally { await ui.dispose(); }
+});
+
+it('claims nothing about the order when the new phase itself waits', async () => {
+  const ui = await openStory(build, [job, build, { ...review, version: 3 }, { ...empty, blockedBy: [build.id] }]);
+  try {
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Move to another phase');
+    const to = [...section('triage-job-move').querySelectorAll<HTMLElement>('[role="button"], button')].find(node => node.textContent?.startsWith(empty.title))!;
+    await act(async () => { to.click(); });
+    expect(section('triage-job-notice').textContent).toContain(`“${review.title}” is in ${empty.title} now`);
+    expect(section('triage-job-notice').textContent).not.toContain('What waits for what');
   } finally { await ui.dispose(); }
 });
 
@@ -465,7 +531,7 @@ it('draws dependency edges, edits only the chosen blocker, and explains refused 
     ui.refuseEdits();
     await connect(serverBlocker, draft);
     expect(ui.edits).toHaveLength(3);
-    expect(section('triage-job-sub-tasks').textContent).toMatch(/changed while you were editing/i);
+    expect(section('triage-job-notice').textContent).toMatch(/changed while you were editing/i);
   } finally { await ui.dispose(); }
 });
 
@@ -526,10 +592,13 @@ it('marks the current phase and undoes a move after the Task version changes', a
     const choices = [...window.querySelectorAll<HTMLElement>('[role="button"], button')]
       .filter(node => [build.title, empty.title, 'No phase'].some(title => node.textContent?.startsWith(title)));
     expect(choices.map(node => node.textContent)).toEqual([build.title, empty.title, expect.stringMatching(/^No phase/)]);
-    expect(choices[0].matches('[aria-selected="true"], [aria-pressed="true"], [aria-current="true"]')).toBe(true);
+    expect(choices[0].getAttribute('aria-label')).toBe(`${build.title}, it stands here now`);
     await act(async () => { choices[1].click(); });
     expect(ui.edits[0]).toMatchObject({ entryRef: ref(review), expectedVersion: 3, fields: { parent: ref(empty) } });
-    expect(document.body.textContent).toContain(`“${review.title}” is in ${empty.title} now`);
+    const notice = section('triage-job-notice');
+    expect(notice.textContent).toContain(`“${review.title}” is in ${empty.title} now`);
+    expect(notice.textContent).toContain('What waits for what stays the same.');
+    expect(notice.closest('[role="status"]')).not.toBeNull();
     expect(section('triage-job-sub-tasks').querySelector(`[aria-label^="${review.title},"]`)).toBeNull();
     await pressLabel('Undo');
     expect(ui.edits[1]).toMatchObject({ entryRef: ref(review), fields: { parent: ref(build) } });

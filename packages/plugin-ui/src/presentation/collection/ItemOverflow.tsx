@@ -6,6 +6,8 @@ export type HappierItemOverflowAction = Readonly<{
   label: string;
   disabled?: boolean;
   destructive?: boolean;
+  /** Stands in a group of its own at the menu's end, behind a line: what takes something away. */
+  apart?: boolean;
   icon?: ReactNode;
   /** A quiet second line: what choosing it does. A function is read when the menu opens, never for a closed row. */
   subtitle?: string | (() => string | undefined);

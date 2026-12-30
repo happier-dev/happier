@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { Button, Form, Row, Stack, usePluginHostApi } from '@happier-dev/plugin-ui';
+import { Button, Form, Row, Stack } from '@happier-dev/plugin-ui';
 import { triageTaskWriteInvocationFailureV1 } from '../../../actions/taskWriteFailure.js';
 import { internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
-import type { TaskWritePresentationResult } from '../../taskWriteMessage.js';
-import { sayTriageTaskDeleted } from '../taskGraphActions.js';
+import { isHomeUnreachable, taskWriteMessage, type TaskWritePresentationResult } from '../../taskWriteMessage.js';
+import { triageTaskDeletedDetail } from '../taskGraphActions.js';
 import { TaskWriteNotice } from '../TaskWriteNotice.js';
-import { canMoveTriageJobPiece, TriageJobChangeNotice, TriageJobMoveWindow, type TriageJobMoveSelection } from './JobMove.js';
+import { canMoveTriageJobPiece, TriageJobMoveWindow, type TriageJobMoveSelection } from './JobMove.js';
+import { TriageJobNoticeCard, useTriageJobNoticeSeat, type TriageJobNotice } from './JobNotice.js';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import type { useTriageJobEdits } from './useTriageJobEdits.js';
 import type { TriageJobWords } from './jobWords.js';
@@ -14,8 +15,7 @@ import type { TriageJobWords } from './jobWords.js';
 type Edits = ReturnType<typeof useTriageJobEdits>;
 /** What is being named: a new phase, a new Task in one, or something that has a name already. */
 type Naming = Readonly<{ kind: 'phase' }> | Readonly<{ kind: 'task'; into: TriageJobTask }> | Readonly<{ kind: 'rename'; task: TriageJobTask }>;
-/** A move or a new place that landed, and what puts it back. */
-type Change = Readonly<{ key: string; title: string; detail: string; undo: () => Promise<unknown> }>;
+type Stopped = Exclude<TaskWritePresentationResult, { kind: 'applied' }>;
 
 export type TriageJobEditing = Readonly<{
   addPhase: (() => void) | null;
@@ -32,22 +32,21 @@ export type TriageJobEditing = Readonly<{
   connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean) => void;
   /** The name field of something new is open, in place of the rows that add. */
   adding: boolean;
-  /** What stands at one row: its name field in the row's place, or beneath it what a change did. */
-  at: Readonly<{ key: string; instead: boolean; content: React.ReactNode }> | null;
+  /** A row's own name field, in the row's place. */
+  at: Readonly<{ key: string; content: React.ReactNode }> | null;
   /** The name field of something new, and what a write said, where the person is looking. */
   foot: React.ReactNode;
   window: React.ReactNode;
 }>;
 
 /** Shaping a job from its page. A deletion asks through its own Action, so nothing here asks a second time. */
-export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: TriageJobModel): TriageJobEditing {
+export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: TriageJobModel, lastRead?: unknown): TriageJobEditing {
   const { text, count } = words;
-  const host = usePluginHostApi();
   const [naming, setNaming] = React.useState<Naming | null>(null);
   const [moving, setMoving] = React.useState<TriageJobMoveSelection | null>(null);
-  const [change, setChange] = React.useState<Change | null>(null);
+  const [notice, setNotice] = React.useState<TriageJobNotice | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const [failure, setFailure] = React.useState<TaskWritePresentationResult | null>(null);
+  const [failure, setFailure] = React.useState<Stopped | null>(null);
   const [accepting, setAccepting] = React.useState(false);
   const run = <Result,>(write: () => Promise<Result>, then?: (result: Result) => void, accept = false) => {
     setBusy(true); setFailure(null); setAccepting(accept);
@@ -56,7 +55,27 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
       if (stopped === null) then?.(result); else setFailure(stopped);
     }, error => setFailure(triageTaskWriteInvocationFailureV1(error))).finally(() => setBusy(false));
   };
-  const start = (next: Naming) => { setChange(null); setFailure(null); setNaming(next); };
+  /** One press on a row: the card says what it did, or what did not happen and why. */
+  const press = <Result,>(write: () => Promise<Result>, unchanged: string, done?: (result: Result) => TriageJobNotice | null) => {
+    setBusy(true); setFailure(null); setAccepting(false);
+    const stop = (stopped: Stopped) => setNotice(stopped.kind === 'uncertain'
+      // Nobody knows whether it landed, so nothing is claimed and nothing is sent twice.
+      ? { title: taskWriteMessage(text, { ...stopped, message: undefined }, { sourceName: 'Happier', operation: 'edit' }) }
+      : { title: unchanged, stopped, ...(stopped.kind === 'failed' ? { press: { kind: 'again', run: () => press(write, unchanged, done) } } : {}) });
+    void write().then(result => {
+      const stopped = readJobWriteFailure(result);
+      if (stopped === null) setNotice(done?.(result) ?? null); else stop(stopped);
+    }, error => stop(triageTaskWriteInvocationFailureV1(error))).finally(() => setBusy(false));
+  };
+  // The Tasks were read again, so the Home answers: that it could not be reached is no longer true.
+  React.useEffect(() => {
+    setNotice(shown => shown?.stopped !== undefined && isHomeUnreachable(shown.stopped) ? null : shown);
+  }, [lastRead]);
+  const card = React.useMemo(() => notice === null ? null
+    : <TriageJobNoticeCard text={text} notice={notice} busy={busy} onClose={() => setNotice(null)} />, [busy, notice, text]);
+  useTriageJobNoticeSeat(card);
+  const notMoved = (name: string) => text('plugins.triage.tasks.job.notMoved', '“{name}” didn’t move', { name });
+  const start = (next: Naming) => { setNotice(null); setFailure(null); setNaming(next); };
   const field = naming === null ? null : (
     <NameField key={naming.kind === 'rename' ? naming.task.key : naming.kind} busy={busy}
       label={naming.kind === 'phase' ? text('plugins.triage.tasks.job.phaseName', 'Name of the phase')
@@ -72,22 +91,23 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
     addTask: into => start({ kind: 'task', into }),
     rename: task => start({ kind: 'rename', task }),
     move: (piece, destinations = job) => canMoveTriageJobPiece(destinations, piece)
-      ? () => { setChange(null); setMoving({ job: destinations, piece }); } : null,
-    place: placePhase === null ? null : (phase, beside, placement) => { setChange(null); run(() => placePhase(phase, beside, placement), () => setChange({
-      key: phase.key, title: text('plugins.triage.tasks.job.placed', '“{name}” moved', { name: phase.title }),
+      ? () => { setNotice(null); setMoving({ job: destinations, piece }); } : null,
+    place: placePhase === null ? null : (phase, beside, placement) => { setNotice(null); press(() => placePhase(phase, beside, placement), notMoved(phase.title), result => isPluginActionApprovalRequestCreated(result) ? null : {
+      title: text('plugins.triage.tasks.job.placed', '“{name}” moved', { name: phase.title }),
       detail: text('plugins.triage.tasks.job.onlyPlace', 'Only its place. What waits for what stays the same.'),
-      undo: () => placePhase(phase, beside, placement === 'before' ? 'after' : 'before'),
-    })); },
-    connect: (task, blocker, wait) => run(() => edits.connect(task, blocker, wait)),
-    remove: task => { setChange(null); run(() => edits.remove(task), result => {
-      if (result.kind === 'deleted') sayTriageTaskDeleted(host, text, count, task.title, result);
+      press: { kind: 'undo', run: () => press(() => placePhase(phase, beside, placement === 'before' ? 'after' : 'before'), notMoved(phase.title)) },
     }); },
-    accept: { press: task => { setChange(null); run(() => edits.accept(task), undefined, true); }, busy: accepting && busy,
+    connect: (task, blocker, wait) => press(() => edits.connect(task, blocker, wait),
+      text('plugins.triage.tasks.job.nothingChanged', 'Nothing changed for “{name}”', { name: task.title })),
+    remove: task => { setNotice(null); press(() => edits.remove(task), text('plugins.triage.tasks.job.stillThere', '“{name}” is still there', { name: task.title }), result => {
+      if (result.kind !== 'deleted') return null;
+      const detail = triageTaskDeletedDetail(text, count, result);
+      return { title: text('plugins.triage.tasks.job.deleted', '“{name}” is deleted', { name: task.title }), ...(detail === '' ? {} : { detail }) };
+    }); },
+    accept: { press: task => { setNotice(null); run(() => edits.accept(task), undefined, true); }, busy: accepting && busy,
       notice: accepting && failure !== null ? <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} /> : null },
     adding: naming !== null && naming.kind !== 'rename',
-    at: naming?.kind === 'rename' ? { key: naming.task.key, instead: true, content: field }
-      : change === null ? null : { key: change.key, instead: false, content: <TriageJobChangeNotice text={text} title={change.title} detail={change.detail} undoing={busy}
-        onUndo={() => run(change.undo, () => setChange(null))} onClose={() => setChange(null)} /> },
+    at: naming?.kind === 'rename' ? { key: naming.task.key, content: field } : null,
     foot: (naming === null || naming.kind === 'rename') && (failure === null || accepting) ? null : <Stack gap="small">
       {naming?.kind === 'rename' ? null : field}
       <TaskWriteNotice result={accepting ? null : failure} context={{ sourceName: 'Happier', operation: 'edit' }} />
@@ -97,25 +117,27 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
       const from = job.phases.find(phase => phase.key === piece.phaseKey)?.task ?? job.root;
       // The move gave the Task a new version, so the way back names none.
       const { version: _version, ...moved } = piece;
-      run(() => edits.movePiece(piece, to), () => setChange({
-        key: piece.key, title: to.key === job.root.key
+      const waits = (key: string) => job.phases.some(phase => phase.key === key && phase.after.length + phase.waitsFor.length > 0);
+      press(() => edits.movePiece(piece, to), notMoved(piece.title), () => ({
+        title: to.key === job.root.key
           ? text('plugins.triage.tasks.job.isDirect', '“{name}” stands directly in the job now', { name: piece.title })
           : text('plugins.triage.tasks.job.isIn', '“{name}” is in {place} now', { name: piece.title, place }),
-        detail: text('plugins.triage.tasks.job.orderStays', 'What waits for what stays the same.'),
-        undo: () => edits.movePiece(moved, from),
+        // A phase that waits holds its Tasks back too, so moving in or out of it does change what this one waits for.
+        ...(waits(to.key) || waits(from.key) ? {} : { detail: text('plugins.triage.tasks.job.orderStays', 'What waits for what stays the same.') }),
+        press: { kind: 'undo', run: () => press(() => edits.movePiece(moved, from), notMoved(piece.title)) },
       }));
     }} />,
   };
 }
 
 /** `null` when the write landed or the person declined its confirmation; otherwise what stopped it. */
-function readJobWriteFailure(result: unknown): TaskWritePresentationResult | null {
+function readJobWriteFailure(result: unknown): Stopped | null {
   if (result === null || typeof result !== 'object') return null;
   // Its review waits for the person; nothing has been refused.
   if (isPluginActionApprovalRequestCreated(result)) return null;
   if ('kind' in result) {
     const { kind } = result as Readonly<{ kind: string }>;
-    return kind === 'applied' || kind === 'deleted' || kind === 'cancelled' ? null : result as TaskWritePresentationResult;
+    return kind === 'applied' || kind === 'deleted' || kind === 'cancelled' ? null : result as Stopped;
   }
   const { status } = result as Readonly<{ status?: unknown }>;
   if (status === 'applied' || status === 'deleted' || status === 'cancelled') return null;

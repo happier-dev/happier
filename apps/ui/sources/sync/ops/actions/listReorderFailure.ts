@@ -1,6 +1,7 @@
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ListReorderOutputV1 } from '@happier-dev/protocol/actions/listReorderAction';
 import { TodoReorderError } from '@/sync/domains/todos/todoOps';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 /** Only canonical owner refusals are definitive after a request may have been issued. */
 export function resolveListReorderFailure(error: unknown, dispatched: boolean): ListReorderOutputV1 {
@@ -14,5 +15,6 @@ export function resolveListReorderFailure(error: unknown, dispatched: boolean): 
     }
     const refusal = parseActionExecuteFailure(error);
     if (refusal?.effectAttempted === false) return { status: 'refused', reason: refusal.errorCode };
-    return { status: dispatched ? 'unknown' : 'refused', reason: code ?? 'reorder_failed' };
+    if (dispatched) return { status: 'unknown', reason: code ?? 'reorder_failed' };
+    return { status: 'refused', reason: readServerUnreachableFetchCode(error) ?? code ?? 'reorder_failed' };
 }

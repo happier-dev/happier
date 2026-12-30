@@ -42,5 +42,6 @@ export function readTaskDeletionQuestion(preview: TaskDeletionPreview, task: Rea
       : preview.parent === undefined ? t('taskDeletion.confirmJob') : t('taskDeletion.confirmPhase'),
     // A phase or job only held its Tasks together, and they stay; an ordinary Task's own notes are gone.
     destructive: preview.group !== true,
+    question: true as const,
   };
 }

@@ -153,6 +153,7 @@ import { TriageJobPath } from './job/JobPath.js';
 import { TriageJobLead, TriageJobStartScope } from './job/JobStart.js';
 import { useTriageJob } from './job/useTriageJob.js';
 import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
+import { TriageJobNoticeSeat } from './job/JobNotice.js';
 import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
 import { useHostTaskOwnWork, useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
@@ -1942,6 +1943,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     </Stack>
   ) : (
     <Stack style={DETAIL_FILL_STYLE_V1}>
+    <TriageJobNoticeSeat foot={pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={DETAIL_FILL_STYLE_V1}>
       {headerInStory || headerInTask ? null : (
@@ -1963,7 +1965,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         </ScrollArea>
       )}
     </Stack>
-    {pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}
+    </TriageJobNoticeSeat>
     </Stack>
   );
   };
@@ -2045,7 +2047,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
                 onPress: () => { void taskPause.apply({ hold: null }); } } } : {})}
           jobMenu={jobMenu}
           {...(ownsTask ? { deleteTask: { ...(job.model?.root.groupTask === true || job.parent?.phases.some(phase => phase.task !== null && phase.key === job.key)
-            ? { label: text('plugins.triage.tasks.job.deletePhase', 'Delete the phase'), subtitle: text('plugins.triage.tasks.job.tasksStay', 'Its Tasks stay') }
+            ? { label: job.path.length > 0 ? text('plugins.triage.tasks.job.deletePhase', 'Delete the phase') : text('plugins.triage.tasks.job.deleteJob', 'Delete the job'), subtitle: text('plugins.triage.tasks.job.tasksStay', 'Its Tasks stay') }
             : { label: taskLifecycleLabel(text, TASK_DELETE_ACTION) }), disabled: taskDeletion.busy,
             onPress: () => { void taskDeletion.remove(); } } } : {})}
           onAgentEntry={setAgentEntry}

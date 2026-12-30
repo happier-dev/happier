@@ -249,6 +249,7 @@ type _AuthorItemPropKeysAreCurated = Assert<IsEqual<keyof ItemProps,
   | 'style'
   | 'secondaryActions'
   | 'secondaryActionAccessibilityLabel'
+  | 'secondaryActionsSheet'
   | 'onSecondaryAction'
 >>;
 

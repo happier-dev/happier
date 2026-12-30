@@ -1370,6 +1370,6 @@ export function DropdownTriggerInternal(props: MenuProps & TriggerControl): Reac
 }
 
 /** Context menus use the same selection owner, opened by click, right-click, or native long press. */
-export function ContextMenu(props: MenuProps): ReactElement {
+export function ContextMenu(props: MenuProps & Pick<MenuSheetProps, 'sheet'>): ReactElement {
   return <MenuPresentation {...props} kind="context" />;
 }

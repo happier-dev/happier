@@ -392,6 +392,7 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
                 title,
                 ...(confirmLabel === undefined ? {} : { confirmLabel }),
                 ...(destructive ? { destructive: true } : {}),
+                ...('question' in presentation && presentation.question ? { question: true } : {}),
             },
         });
         if (!input.isCurrent()) {

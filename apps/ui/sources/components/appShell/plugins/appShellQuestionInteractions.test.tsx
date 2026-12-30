@@ -615,6 +615,16 @@ describe('app-shell transient interaction presenter', () => {
         expect(untitled.props.description).toBe('Creates an agent.');
     });
 
+    it('asks a Task’s deletion in the large question head and keeps a bordered Cancel on a phone', async () => {
+        const asked = presentConfirmation(confirmationRequest(), { title: 'Delete Photos?', confirmLabel: 'Delete the phase', question: true });
+        expect(asked.chrome).toMatchObject({ header: 'question', title: 'Delete Photos?' });
+        const { footer } = await renderConfirmation({ question: true });
+        const cancel = footer.root.findAll((node) => node.props.testID === 'app-shell-confirmation-decline' && node.props.display !== undefined)[0]!;
+        expect(cancel.props.display).toBe('secondary');
+        expect(footer.root.findAll((node) => node.props.phoneCancel === true).length).toBeGreaterThan(0);
+        expect(presentConfirmation(confirmationRequest()).chrome.header).toBeUndefined();
+    });
+
     it('scrolls a question longer than the window so its answers stay reachable', () => {
         expect(presentConfirmation({ ...confirmationRequest(), message: 'One more line.\n'.repeat(200) }).chrome)
             .toMatchObject({ scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { maxHeightRatio: 0.7 } });

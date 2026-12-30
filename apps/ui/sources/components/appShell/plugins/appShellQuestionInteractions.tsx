@@ -17,6 +17,7 @@ import type {
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { TransientQuestionForm } from './TransientQuestionForm';
 import { Modal, type CustomModalInjectedProps, type IModal } from '@/modal';
 import { t } from '@/text';
@@ -57,6 +58,8 @@ type AppShellTransientConfirmationPresentation = Readonly<{
     title?: string | null;
     /** The producer's decision that the confirmed Action destroys something (its danger level or irreversibility). */
     destructive?: true;
+    /** The large question head with a bordered Cancel, as a flow sheet asks (a Task's deletion). */
+    question?: true;
 }>;
 
 function readConfirmationPresentation(
@@ -68,13 +71,15 @@ function readConfirmationPresentation(
     const title = record.title;
     const hasTitle = title === null || (typeof title === 'string' && title.trim().length > 0);
     const destructive = record.destructive === true;
+    const question = record.question === true;
     return (
-        (typeof confirmLabel === 'string' && confirmLabel.trim().length > 0) || hasTitle || destructive
+        (typeof confirmLabel === 'string' && confirmLabel.trim().length > 0) || hasTitle || destructive || question
     )
         ? Object.freeze({
             ...(typeof confirmLabel === 'string' && confirmLabel.trim().length > 0 ? { confirmLabel } : {}),
             ...(hasTitle ? { title: title as string | null } : {}),
             ...(destructive ? { destructive: true as const } : {}),
+            ...(question ? { question: true as const } : {}),
         })
         : null;
 }
@@ -99,18 +104,21 @@ type ConfirmationDialogProps = CustomModalInjectedProps & Readonly<{
      */
     negative: 'cancel' | 'decline';
     destructive: boolean;
+    question?: boolean;
     onConfirm(): void;
     onCancel(): void;
 }>;
 
 /** The shared confirmation card: title in the chrome, the consequence once, then Cancel and the Action's verb. */
 export function AppShellConfirmationDialog(props: ConfirmationDialogProps): React.ReactElement | null {
-    const { onCancel, onConfirm, onClose, setChrome, negative, confirmLabel, destructive } = props;
+    const { onCancel, onConfirm, onClose, setChrome, negative, confirmLabel, destructive, question = false } = props;
+    const gutter = useFlowSheetGutterPx();
     React.useEffect(() => {
         setChrome?.({
             kind: 'card',
             footer: (
-                <ModalCardFooterActions cancel={{
+                <ModalCardFooterActions phoneCancel={question} cancel={{
+                    ...(question ? { display: 'secondary' as const } : {}),
                     testID: 'app-shell-confirmation-decline',
                     title: negative === 'decline' ? t('common.decline') : t('common.cancel'),
                     onPress: () => { onCancel(); onClose(); },
@@ -125,10 +133,10 @@ export function AppShellConfirmationDialog(props: ConfirmationDialogProps): Reac
                 </ModalCardFooterActions>
             ),
         });
-    }, [confirmLabel, destructive, negative, onCancel, onClose, onConfirm, setChrome]);
+    }, [confirmLabel, destructive, negative, onCancel, onClose, onConfirm, question, setChrome]);
     if (props.description === null) return null;
     return (
-        <View style={styles.confirmationBody}>
+        <View style={question ? { paddingHorizontal: gutter } : styles.confirmationBody}>
             <Text testID="app-shell-confirmation-body" variant="body" style={styles.prompt}>{props.description}</Text>
         </View>
     );
@@ -223,6 +231,7 @@ export async function presentAppShellTransientInteraction(input: Readonly<{
                     confirmLabel: presentation?.confirmLabel ?? t('common.ok'),
                     negative: request.kind === 'approval' ? 'decline' : 'cancel',
                     destructive: presentation?.destructive === true,
+                    question: presentation?.question === true,
                     onConfirm: () => complete(request.kind === 'approval'
                         ? { requestId: request.requestId, kind: 'approval', status: 'approved' }
                         : { requestId: request.requestId, kind: 'confirmation', status: 'approved' }),
@@ -241,13 +250,24 @@ export async function presentAppShellTransientInteraction(input: Readonly<{
                     // A long question scrolls in the body; its answers stay in view.
                     scrollHost: 'bounded',
                     bodyScroll: 'auto',
-                    dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, maxHeightRatio: 0.7, size: 'dialog' },
+                    ...(presentation?.question === true ? { header: 'question' as const, dimensions: { size: 'md' as const } }
+                        : { dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, maxHeightRatio: 0.7, size: 'dialog' as const } }),
                 },
+                ...(presentation?.question === true ? { webPlacement: 'top' as const } : {}),
                 closeOnBackdrop: true,
             });
         }
         if (!modalId) complete(unavailableCandidate(input.request));
     });
+}
+
+/** One question in the large question head, answered before anything happens. Dismissing it is a no. */
+export function askAppShellQuestion(question: Readonly<{ title: string; message: string; confirmLabel: string; destructive: boolean; signal?: AbortSignal }>): Promise<boolean> {
+    const signal = question.signal ?? new AbortController().signal;
+    return presentAppShellTransientInteraction({ signal,
+        request: { requestId: 'app-shell-question', kind: 'confirmation', title: question.title, message: question.message } as InteractionTransientRequestV1,
+        presentationContext: { title: question.title, confirmLabel: question.confirmLabel, question: true, ...(question.destructive ? { destructive: true } : {}) },
+    }).then((result) => result.status === 'approved');
 }
 
 /**

@@ -57,6 +57,11 @@ export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresent
   return result.kind === 'applied' || result.message === undefined ? headline : `${headline} ${result.message}`;
 }
 
+/** The Home did not answer: nothing was sent, and nothing about it needs details. */
+export function isHomeUnreachable(result: Exclude<TaskWritePresentationResult, { kind: 'applied' }>): boolean {
+  return result.kind === 'failed' && (result.failure?.code === 'server_unreachable' || result.failure?.code === 'home_unreachable');
+}
+
 /** Use the same host failure presentation as the Task page and pause form. */
 export async function taskWriteNoticeMessage(host: PluginUiHostApi, text: PluginTranslate,
   result: Exclude<TaskWritePresentationResult, { kind: 'applied' }>, context: TaskWriteMessageContext): Promise<string> {

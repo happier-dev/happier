@@ -52,13 +52,20 @@ export async function prepareTriageTaskMove(host: Pick<PluginUiHostApi, 'execute
 /** The row is gone, so the App says what went, where its Tasks are and what can begin. */
 export function sayTriageTaskDeleted(host: Pick<PluginUiHostApi, 'notify'>, text: PluginTranslate, count: TriagePluralCountV1, title: string,
   deleted: Pick<Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>, 'children' | 'group' | 'released'>): void {
-  void host.notify([
-    text('plugins.triage.tasks.job.deleted', '“{name}” is deleted', { name: title }),
+  const detail = triageTaskDeletedDetail(text, count, deleted);
+  void host.notify([text('plugins.triage.tasks.job.deleted', '“{name}” is deleted', { name: title }), ...(detail === '' ? [] : [detail])]
+    .join('\n')).catch(() => undefined);
+}
+
+/** Where the Tasks inside stand now, and what can begin. */
+export function triageTaskDeletedDetail(text: PluginTranslate, count: TriagePluralCountV1,
+  deleted: Pick<Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>, 'children' | 'group' | 'released'>): string {
+  return [
     ...(deleted.group && deleted.children > 0 ? [count('tasks.job.deletedTasks', deleted.children,
       { one: 'Its Task stands directly in the job.', other: 'Its {count} Tasks stand directly in the job.' })] : []),
     ...(deleted.released.length === 0 ? [] : [text('plugins.triage.tasks.move.canStart', 'Can start now: {names}',
       { names: deleted.released.map(task => task.title).join(', ') })]),
-  ].join('\n')).catch(() => undefined);
+  ].join('\n');
 }
 
 /** Each attempt reviews the current consequence. An outdated confirmation cannot authorize a different graph. */

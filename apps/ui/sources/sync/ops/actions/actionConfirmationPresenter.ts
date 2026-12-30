@@ -128,9 +128,8 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       const question = readTaskDeletionQuestion(taskDeletion, reading);
       const message = context.contentFromAnotherPerson
         ? [t('actionConfirmations.buttonFromAnotherPerson'), question.message].join('\n\n') : question.message;
-      const confirmed = await Modal.confirm(question.title, message, {
-        confirmText: question.confirmLabel, destructive: question.destructive, signal: context.signal,
-      });
+      const { askAppShellQuestion } = await import('@/components/appShell/plugins/appShellQuestionInteractions');
+      const confirmed = await askAppShellQuestion({ ...question, message, ...(context.signal ? { signal: context.signal } : {}) });
       if (context.signal?.aborted) return false;
       accountContext.assertCurrent();
       return confirmed;

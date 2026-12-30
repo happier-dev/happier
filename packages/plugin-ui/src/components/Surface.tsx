@@ -1,5 +1,6 @@
 import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui';
 import type { ReactElement, ReactNode } from 'react';
+import { View } from 'react-native';
 
 import { HappierSurface, type HappierFloatingRole } from '../presentation/layout/Surface.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
@@ -22,14 +23,17 @@ export type SurfaceProps = Readonly<{
   /** Read only by a `floating` material: `panel` takes the heavy coat of a dialog or large panel, `menu` (the default) a menu's hair. */
   floatingRole?: HappierFloatingRole;
   testID?: string;
+  /** Read out when it appears: `alert` at once, `status` when the person's own words are through. */
+  announce?: 'status' | 'alert';
   onPress?: () => unknown;
   disabled?: boolean;
   /** Required for an actionable surface whose visible content is not its name. */
   accessibilityLabel?: string;
 }>;
 
-export type CardProps = SurfaceProps;
+export type CardProps = Omit<SurfaceProps, 'announce'>;
 
+const ANNOUNCED_STYLE = { width: '100%', minWidth: 0 } as const;
 const boundedHeightStyle: HappierPortableStyle = { flexShrink: 1 };
 
 export function SurfaceChrome({
@@ -81,8 +85,10 @@ export function SurfaceChrome({
 }
 
 /** A semantic content surface with no implicit interior spacing. */
-export function Surface(props: SurfaceProps): ReactElement {
-  return <SurfaceChrome {...props} />;
+export function Surface({ announce, ...props }: SurfaceProps): ReactElement {
+  const surface = <SurfaceChrome {...props} />;
+  return announce === undefined ? surface
+    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={ANNOUNCED_STYLE}>{surface}</View>;
 }
 
 /** An in-flow card surface with the standard inset. */

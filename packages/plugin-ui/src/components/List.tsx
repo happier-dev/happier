@@ -574,10 +574,13 @@ type ItemSecondaryActionsProps =
   | Readonly<{
       secondaryActions: readonly ItemSecondaryAction[];
       secondaryActionAccessibilityLabel?: string;
+      /** On a phone the row's menu comes up as the host's bottom sheet under this title; without it, it stays at the row. */
+      secondaryActionsSheet?: Readonly<{ title: string }>;
       onSecondaryAction: (id: string, selection?: PluginUiMenuSelection) => void;
     }>
   | Readonly<{
       secondaryActions?: undefined;
+      secondaryActionsSheet?: never;
       secondaryActionAccessibilityLabel?: never;
       onSecondaryAction?: undefined;
     }>;
@@ -2613,6 +2616,7 @@ function renderListItem(
   const {
     secondaryActions,
     secondaryActionAccessibilityLabel,
+    secondaryActionsSheet,
     onSecondaryAction,
     accessory,
     accessoryOutsidePressable,
@@ -2653,8 +2657,16 @@ function renderListItem(
             onOpenChange: secondaryActionsControl.onOpenChange,
             focusReturnRef: secondaryActionsControl.focusReturnRef,
           })}
-      renderMenu={(input) => (
-        <ContextMenu
+      renderMenu={(input) => {
+        const row = (action: ItemSecondaryAction) => ({
+          id: action.id,
+          label: action.label,
+          disabled: action.disabled,
+          destructive: action.destructive,
+          subtitle: typeof action.subtitle !== 'function' ? action.subtitle : input.open ? action.subtitle() : undefined,
+        });
+        const apart = input.actions.filter((action) => action.apart === true);
+        return <ContextMenu
           open={input.open}
           onOpenChange={input.onOpenChange}
           trigger={input.trigger}
@@ -2668,16 +2680,12 @@ function renderListItem(
           disabled={input.disabled}
           triggerTabIndex={input.triggerTabIndex}
           focusReturnRef={input.focusReturnRef}
-          items={input.actions.map((action) => ({
-            id: action.id,
-            label: action.label,
-            disabled: action.disabled,
-            destructive: action.destructive,
-            subtitle: typeof action.subtitle !== 'function' ? action.subtitle : input.open ? action.subtitle() : undefined,
-          }))}
+          {...(secondaryActionsSheet === undefined ? {} : { sheet: secondaryActionsSheet })}
+          items={input.actions.filter((action) => action.apart !== true).map(row)}
+          {...(apart.length === 0 ? {} : { groups: [{ id: 'apart', accessibilityLabel: apart[0]!.label, showLabel: false, items: apart.map(row) }] })}
           onSelect={input.onSelect}
-        />
-      )}
+        />;
+      }}
     />
     </HappierRowActionsReveal>
   ) : null;

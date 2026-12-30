@@ -117,7 +117,7 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
   ];
   const at = editing?.at ?? null;
   const rows: readonly Readonly<{ key: string }>[] = view !== 'list' ? [] : phasesShown ? model.phases : pieces;
-  // A row that isn't on the screen can't hold its own field or notice, so they stand under the list.
+  // A row that isn't on the screen can't hold its own field, so it stands under the list.
   const below = at === null || at.key === model.root.key || rows.some(row => row.key === at.key) ? null : at.content;
   const findLabel = text('plugins.triage.tasks.job.find', 'Find a Task');
   return (
@@ -152,11 +152,10 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
   );
 }
 
-/** A row's own field takes the row's place beside its mark; what a change did stands right under the row. */
+/** A row's own field takes the row's place beside its mark. */
 function wrapJobRow(at: TriageJobEditing['at'], key: string, mark: React.ReactNode, content: React.ReactNode): React.ReactNode {
   if (at === null || at.key !== key) return content;
-  return at.instead ? <Row gap="small" align="center" style={ROW_FIELD_STYLE}>{mark}<Stack grow>{at.content}</Stack></Row>
-    : <Stack gap="xsmall">{content}{at.content}</Stack>;
+  return <Row gap="small" align="center" style={ROW_FIELD_STYLE}>{mark}<Stack grow>{at.content}</Stack></Row>;
 }
 /** The first control stands clear of the section's name and of the view switch beside it. */
 const UNDER_HEAD_STYLE = Object.freeze({ paddingTop: 8 });
@@ -207,13 +206,14 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
     const { place } = editing;
     return {
       secondaryActionAccessibilityLabel: text('plugins.triage.tasks.job.moreFor', 'More for {name}', { name: task.title }),
+      secondaryActionsSheet: { title: task.title },
       secondaryActions: [
         { id: 'rename', label: text('plugins.triage.tasks.job.rename', 'Rename') },
         ...(place === null || before?.task == null ? []
           : [{ id: 'before', label: text('plugins.triage.tasks.job.moveBefore', 'Move before {name}', { name: before.task.title }) }]),
         ...(place === null || after?.task == null ? []
           : [{ id: 'after', label: text('plugins.triage.tasks.job.moveAfter', 'Move after {name}', { name: after.task.title }) }]),
-        { id: 'delete', label: text('plugins.triage.tasks.job.deletePhase', 'Delete the phase'),
+        { id: 'delete', apart: true, label: text('plugins.triage.tasks.job.deletePhase', 'Delete the phase'),
           subtitle: text('plugins.triage.tasks.job.tasksStay', 'Its Tasks stay') },
       ],
       onSecondaryAction: id => {
@@ -304,10 +304,11 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     return {
       ...step,
       secondaryActionAccessibilityLabel: text('plugins.triage.tasks.job.moreFor', 'More for {name}', { name: piece.title }),
+      secondaryActionsSheet: { title: piece.title },
       secondaryActions: [
         { id: 'rename', label: text('plugins.triage.tasks.job.rename', 'Rename') },
         ...(move === null ? [] : [{ id: 'move', label: text('plugins.triage.tasks.job.moveTitle', 'Move to another phase') }]),
-        { id: 'delete', label: text('plugins.triage.tasks.job.delete', 'Delete') },
+        { id: 'delete', apart: true, label: text('plugins.triage.tasks.job.delete', 'Delete') },
       ],
       onSecondaryAction: id => { if (id === 'move') move?.(); else if (id === 'rename') editing.rename(piece); else editing.remove(piece); },
     };

@@ -480,8 +480,9 @@ type HostWriteFailure = Exclude<HostWriteResult | PluginActionResultById['tasks.
 export function internalTaskWriteFailureV1(result: HostWriteFailure): Exclude<TriageTaskWriteResultV1, { kind: 'applied' }> {
   if (result.status === 'uncertain') return { kind: 'uncertain', failure: UNAVAILABLE };
   if (result.status === 'unknown') return { kind: 'uncertain', failure: { class: 'transient', code: result.reason } };
-  if (result.status === 'refused') return { kind: 'refused', reason: result.reason };
-  return { kind: 'failed', failure: result.status === 'failed' ? { class: 'transient', code: result.reason } : UNAVAILABLE };
+  // The reorder's result has no failed arm: an unreachable Home comes as a refusal, yet the same press can work later.
+  if (result.status === 'refused' && result.reason !== 'server_unreachable') return { kind: 'refused', reason: result.reason };
+  return { kind: 'failed', failure: result.status === 'failed' || result.status === 'refused' ? { class: 'transient', code: result.reason } : UNAVAILABLE };
 }
 
 export async function createInternalTask(input: TriageTaskCreateInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {

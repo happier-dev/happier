@@ -9,6 +9,8 @@ import type { TriageTaskInventory } from './useTriageTaskInventory.js';
 
 export type TriageJobRead = TriageJobContext & Readonly<{
   pending: boolean;
+  /** Changes with every list that arrived, also when nothing in this job did. */
+  lastRead: unknown;
   activity: ReadonlyMap<string, TriageJobPieceActivity>;
 }>;
 
@@ -41,5 +43,5 @@ export function useTriageJob(input: Readonly<{
     });
   }, [activity, authority, entry, inventory, raw]);
   useLayoutEffect(() => { previous.current = { authority, raw, context }; }, [authority, raw, context]);
-  return { ...context, activity, pending: input.inventory?.pending ?? false };
+  return { ...context, activity, pending: input.inventory?.pending ?? false, lastRead: inventory };
 }

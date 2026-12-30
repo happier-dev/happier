@@ -24,7 +24,7 @@ const FOLLOWERS_SHOWN = 5;
 export type TriageJobStoryParts = Readonly<{
   top: React.ReactNode;
   subTasks: React.ReactNode;
-  /** The opened Task's own name field, or what a change of its place did. */
+  /** The opened Task's own name field. */
   notice: React.ReactNode;
   /** List, Board and Flow, beside the Sub-tasks' name; a phone draws them with the Tasks, on a line of their own. */
   subTasksView: React.ReactNode;
@@ -107,7 +107,7 @@ function JobStory(props: StoryProps & Readonly<{
 
   const whole = around ?? props.read.job ?? shown;
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
-  const editing = useTriageJobEditing(edits, words, around ?? shown);
+  const editing = useTriageJobEditing(edits, words, around ?? shown, props.read.lastRead);
   const openedPhase = whole.phases.find(candidate => candidate.key === entryKey)?.task ?? null;
   const neighbour = openedPhase === null ? null : phaseNeighbours(whole, entryKey).before?.task ?? null;
   const openedPiece = whole.pieces.find(candidate => candidate.key === entryKey);
