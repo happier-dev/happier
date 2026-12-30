@@ -565,7 +565,9 @@ export const ProviderBrokerActionRouteGrantPayloadV3Schema = lazyZodSchema(() =>
   target: z.strictObject({ custodianAccountId: IdentitySchema, machineId: IdentitySchema, endpointId: IrohEndpointIdV1Schema }),
 }).check(z.superRefine((payload, context) => {
   if (payload.expiresAt <= payload.issuedAt) context.addIssue({ code: 'custom', path: ['expiresAt'], message: 'Expiry must follow issue time' });
-  if (payload.initiator.accountId === payload.target.custodianAccountId) context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct' });
+  if (payload.teamId === null && payload.initiator.accountId === payload.target.custodianAccountId) {
+    context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct for personal shares' });
+  }
   if ((payload.initiator.machineId === payload.target.machineId) !== (payload.initiator.endpointId === payload.target.endpointId)) {
     context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Machine and endpoint identities must agree' });
   }

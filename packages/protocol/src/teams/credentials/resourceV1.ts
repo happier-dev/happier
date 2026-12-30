@@ -400,6 +400,8 @@ export const TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 = '/v1/teams/credential-
 export const TeamCredentialResourceDiscoverInputV1Schema = lazyZodSchema(() => z.strictObject({
   teamIds: z.array(z.string().check(z.minLength(1))),
   includeAccountShares: z.optional(z.literal(true)),
+  /** Finite Action forms may list a brokered Team share that includes its own custodian. */
+  includeOwnBrokeredTeamShares: z.optional(z.literal(true)),
   /** Exact selection. An empty Team set lets the Home resolve the selected resources' Teams. */
   resourceIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   executionMachineId: z.optional(z.string().check(z.minLength(1))),

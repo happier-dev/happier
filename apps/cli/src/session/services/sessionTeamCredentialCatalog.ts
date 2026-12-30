@@ -181,7 +181,7 @@ type CatalogInput = Readonly<{
   applications: readonly TeamCredentialProviderApplicationQueryV1[];
   executionMachineId?: string;
   signal?: AbortSignal;
-}> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel' | 'sessionId'>;
+}> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel' | 'sessionId' | 'includeOwnBrokeredTeamShares'>;
 
 async function readDiscoveredSessionTeamCredentialResources(
   input: CatalogInput, teamIds: readonly string[], resourceIds?: readonly string[],
@@ -190,12 +190,14 @@ async function readDiscoveredSessionTeamCredentialResources(
   const selectedIds = resourceIds ? new Set(resourceIds) : null;
   const legacyDiscovery = Symbol('legacy_team_discovery');
   let includeAccountShares = !resourceIds || teamIds.length === 0;
+  let includeOwnBrokeredTeamShares = input.includeOwnBrokeredTeamShares;
   let cursor: string | null = null;
   do {
     input.signal?.throwIfAborted();
     const read = (): Promise<unknown> => readCatalogPage({ ...input, phase: 'resource_catalog', request: {
       actionId: 'teams.credentials.entitled.list', input: {
         teamIds, ...(resourceIds ? { resourceIds } : {}), ...(includeAccountShares ? { includeAccountShares: true } : {}),
+        ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares } : {}),
         ...(input.applications.length === 1 ? { application: input.applications[0] }
           : input.applications.length > 1 ? { applications: input.applications } : {}),
         ...(input.brokerModel && input.applications.length ? { brokerModel: input.brokerModel } : {}),
@@ -204,7 +206,11 @@ async function readDiscoveredSessionTeamCredentialResources(
         ...(cursor ? { cursor } : {}),
       },
       context: { surface: 'cli' }, ...(input.signal ? { signal: input.signal } : {}),
-    }, ...(!cursor && includeAccountShares && !input.requireAccountShares ? { onUnsupported: async () => {
+    }, ...(!cursor && (includeOwnBrokeredTeamShares || includeAccountShares && !input.requireAccountShares) ? { onUnsupported: async () => {
+      if (includeOwnBrokeredTeamShares) {
+        includeOwnBrokeredTeamShares = undefined;
+        return await read();
+      }
       if (!resourceIds) return legacyDiscovery;
       // Preserve the exact batch and its typed refusals on a Home predating this opt-in.
       includeAccountShares = false;

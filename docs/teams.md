@@ -178,11 +178,13 @@ Admin grant or create a separate execution grant. Presence and endpoint facts
 come from that Machine's actual custodian, while the signed initiator Account
 remains the recipient. Open, refresh, model disclosure and request admission
 recheck current authority; a retained AccessKey cannot preserve a revoked grant.
-The broker still requires distinct initiator and target Machine/endpoint
-identities, including for co-hosted daemons, and refuses self-custodian Team use.
-Recipient catalogs exclude resources held by the viewing Account before pagination;
-that person uses their own connection instead. Custodian administration still lists
-the resources they share with other members.
+Provider Session broker admission requires distinct initiator and target Machine
+and endpoint identities, including for co-hosted daemons. Session and generic
+recipient catalogs exclude resources held by the viewing Account before pagination.
+Finite Action forms can also list the person's own Through Happier Team share when
+the Team audience includes them and the broker route is available. The personal
+connection remains a separate choice. Custodian administration lists the resources
+the person shares with other members.
 
 The development New Session catalog qualifies entitled model reads with the selected
 Agent's admitted Provider applications. Generic resource discovery and each application
@@ -726,9 +728,8 @@ consumes that typed result and rejects an unavailable mode with
 from connection rows locally. The producer's presence does not certify the remaining mounted
 consumer and loaded-runtime journeys.
 
-Brokered Provider admission refuses the resource custodian's own Account with
-`resource_unavailable`; owners use their personal connection. Non-exportable
-Connected services can remain brokered: Muse sharing uses the Meta route in a
+Brokered Provider Session admission refuses the resource custodian's own Account
+with `resource_unavailable`. Non-exportable Connected services can remain brokered: Muse sharing uses the Meta route in a
 compatible Agent, while the Muse Agent itself requires a personal login.
 
 ### Personal Browser extension

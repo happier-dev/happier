@@ -1830,7 +1830,7 @@ async function readAdmittedDeploymentBrokerEntitlementInTx(
     }>,
 ): Promise<Extract<TeamCredentialEntitlementDecision, { ok: true }> | null> {
     const { resource, acceptedDeployment } = input;
-    if (resource.teamId === null || !resource.enabled || resource.custodianAccountId === input.actorAccountId) return null;
+    if (resource.teamId === null || !resource.enabled) return null;
     const delivery = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
     if (!delivery.success || !delivery.data.policy.preferredAllowedModes.includes('brokered')) return null;
     const admittedTeamId = await fetchRepeatKey(

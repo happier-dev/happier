@@ -1030,8 +1030,10 @@ export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<Creden
     teamIds: readonly string[];
     resourceIds?: readonly string[];
     includeAccountShares?: true;
+    includeOwnBrokeredTeamShares?: true;
     applications?: readonly TeamCredentialProviderApplicationQueryV1[];
 }>) {
+    const includeOwnBrokeredTeamShares = input.application || input.applications ? undefined : input.includeOwnBrokeredTeamShares;
     const requestedTeams = new Set(input.teamIds);
     const selectedResources = input.resourceIds === undefined ? undefined
         : await readSelectedTeamCredentialResourceIdentitiesInTx(tx, input.resourceIds);
@@ -1042,7 +1044,8 @@ export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<Creden
     const queryKey = `v1:credential-discovery:${teamKey}:${legacyApplicationKey}`
         + (input.applications ? `:applications:${JSON.stringify(input.applications)}` : '')
         + (input.resourceIds ? `:resources:${JSON.stringify([...new Set(input.resourceIds)].sort())}` : '')
-        + (input.includeAccountShares ? ':account-shares' : '');
+        + (input.includeAccountShares ? ':account-shares' : '')
+        + (includeOwnBrokeredTeamShares ? ':own-brokered-team-shares' : '');
     // For inferred Teams, audience eligibility must precede qualification
     // failures so a guessed resource ID doesn't expose an unrelated Team.
     let selectedWindow: Awaited<ReturnType<typeof readTeamCredentialResourceCandidatesInTx>> | undefined;
@@ -1050,7 +1053,7 @@ export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<Creden
         const decoded = input.cursor ? decodeTeamCredentialResourcesCursorV1(input.cursor, queryKey) : null;
         if (decoded?.status === 'invalid') return { ok: false as const, error: 'invalid_resource_input' as const };
         selectedWindow = await readTeamCredentialResourceCandidatesInTx(tx, {
-            selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds, selectedResources, includeAccountShares: input.includeAccountShares },
+            selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds, selectedResources, includeAccountShares: input.includeAccountShares, includeOwnBrokeredTeamShares },
             after: decoded?.status === 'ok' ? decoded.cursor : null,
             limit: input.limit ?? 50,
         });
@@ -1081,7 +1084,7 @@ export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<Creden
         admittedTeamIds.push(teamId);
     }
     const result = await readAdmittedTeamCredentialCatalogInTx(tx, {
-        ...input, teamIds: admittedTeamIds, queryKey, selectedWindow,
+        ...input, teamIds: admittedTeamIds, queryKey, selectedWindow, includeOwnBrokeredTeamShares,
     });
     return result.ok ? { ...result, page: { ...result.page, failures } } : result;
 }
@@ -1092,6 +1095,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     queryKey: string;
     selectedTeamScope?: true;
     includeAccountShares?: true;
+    includeOwnBrokeredTeamShares?: true;
     selectedWindow?: Awaited<ReturnType<typeof readTeamCredentialResourceCandidatesInTx>>;
     applications?: readonly TeamCredentialProviderApplicationQueryV1[];
 }>) {
@@ -1104,7 +1108,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     const hostedSourceMemberKeys = new Map<string, string>();
     const projectionFactsByResourceId = new Map<string, Parameters<Parameters<typeof projectCatalogEntry>[6]>[0]>();
     const candidateWindow = input.selectedWindow ?? await readTeamCredentialResourceCandidatesInTx(tx, {
-        selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds: input.teamIds, resourceId: input.resourceId, includeAccountShares: input.includeAccountShares }, after, limit,
+        selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds: input.teamIds, resourceId: input.resourceId,
+            includeAccountShares: input.includeAccountShares, includeOwnBrokeredTeamShares: input.includeOwnBrokeredTeamShares }, after, limit,
     });
     const hasMoreCandidates = candidateWindow.length > limit;
     const candidatePage = candidateWindow.slice(0, limit);

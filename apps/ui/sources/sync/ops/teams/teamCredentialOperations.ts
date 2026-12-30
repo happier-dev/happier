@@ -213,13 +213,14 @@ export function listEntitledTeamCredentialResources(params: Readonly<{
 
 type CredentialDiscoveryOutcome =
     | Extract<TeamCredentialOutcome<TeamCredentialResourceDiscoveryPageV1>, { kind: 'failed' }>
-    | Readonly<{ kind: 'succeeded'; value: TeamCredentialResourceDiscoveryPageV1; includeAccountShares?: true }>;
+    | Readonly<{ kind: 'succeeded'; value: TeamCredentialResourceDiscoveryPageV1; includeAccountShares?: true; includeOwnBrokeredTeamShares?: true }>;
 
 /** Team and Account shares use the same recipient discovery Action. */
 export async function discoverEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     teamIds: readonly string[];
     includeAccountShares?: true;
+    includeOwnBrokeredTeamShares?: true;
     resourceIds?: readonly string[];
     application?: TeamCredentialProviderApplicationQueryV1;
     applications?: readonly TeamCredentialProviderApplicationQueryV1[];
@@ -230,10 +231,11 @@ export async function discoverEntitledTeamCredentialResources(params: Readonly<{
     actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
     signal?: AbortSignal;
 }>): Promise<CredentialDiscoveryOutcome> {
-    const read = (includeAccountShares?: true) => runTeamAction({
+    const read = (includeAccountShares?: true, includeOwnBrokeredTeamShares?: true) => runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.entitled.list',
         input: { teamIds: params.teamIds, ...(includeAccountShares ? { includeAccountShares } : {}),
+            ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares } : {}),
             ...(params.resourceIds ? { resourceIds: params.resourceIds } : {}),
             ...(params.application ? { application: params.application } : {}),
             ...(params.applications ? { applications: params.applications } : {}),
@@ -246,7 +248,12 @@ export async function discoverEntitledTeamCredentialResources(params: Readonly<{
         signal: params.signal,
     });
     let includeAccountShares = params.includeAccountShares;
-    let outcome = await read(includeAccountShares);
+    let includeOwnBrokeredTeamShares = params.includeOwnBrokeredTeamShares;
+    let outcome = await read(includeAccountShares, includeOwnBrokeredTeamShares);
+    if (includeOwnBrokeredTeamShares && !params.cursor && outcome.kind === 'failed' && outcome.failure.code === 'invalid_resource_input') {
+        includeOwnBrokeredTeamShares = undefined;
+        outcome = await read(includeAccountShares);
+    }
     // Older Homes reject the opt-in. Settle Account discovery empty and
     // preserve any Team demand before receiving a cursor for either query.
     if (includeAccountShares && !params.cursor && outcome.kind === 'failed' && outcome.failure.code === 'invalid_resource_input') {
@@ -258,7 +265,9 @@ export async function discoverEntitledTeamCredentialResources(params: Readonly<{
                 ...(params.applications ? { applicationPages: params.applications.map(() => ({ resources: [], nextCursor: null })) } : {}),
             });
     }
-    return outcome.kind === 'succeeded' && includeAccountShares ? { ...outcome, includeAccountShares } : outcome;
+    return outcome.kind === 'succeeded' && (includeAccountShares || includeOwnBrokeredTeamShares)
+        ? { ...outcome, ...(includeAccountShares ? { includeAccountShares } : {}),
+            ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares } : {}) } : outcome;
 }
 
 function readOptionalCredentialCatalogPage<T>(actionId: string, outcome: TeamCredentialOutcome<T>): T | null {
@@ -272,6 +281,7 @@ function readOptionalCredentialCatalogPage<T>(actionId: string, outcome: TeamCre
 /** Finite, Account-scoped credential discovery uses the same recipient catalog as other Team reads. */
 export async function readEntitledTeamCredentialCatalog(params: Readonly<{
     scope: ServerAccountScope;
+    includeOwnBrokeredTeamShares?: true;
     actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
     signal: AbortSignal;
     shouldContinue: () => boolean;
@@ -306,14 +316,17 @@ export async function readEntitledTeamCredentialCatalog(params: Readonly<{
     } while (cursor);
     const resources: TeamCredentialResourceCatalogEntryV1[] = [];
     let includeAccountShares: true | undefined = true;
+    let includeOwnBrokeredTeamShares = params.includeOwnBrokeredTeamShares;
     do {
-        const outcome = await discoverEntitledTeamCredentialResources({ ...params, teamIds, includeAccountShares, cursor: cursor ?? undefined });
+        const outcome = await discoverEntitledTeamCredentialResources({ ...params, teamIds, includeAccountShares,
+            includeOwnBrokeredTeamShares, cursor: cursor ?? undefined });
         signal.throwIfAborted();
         assertCurrent();
         const page = readOptionalCredentialCatalogPage('teams.credentials.entitled.list', outcome);
         if (!page) return [];
         for (const resource of page.resources) resources.push(resource);
         includeAccountShares = outcome.kind === 'succeeded' ? outcome.includeAccountShares : undefined;
+        includeOwnBrokeredTeamShares = outcome.kind === 'succeeded' ? outcome.includeOwnBrokeredTeamShares : undefined;
         cursor = page.nextCursor;
     } while (cursor);
     return resources;

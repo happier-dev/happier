@@ -17,7 +17,7 @@ export async function readSelectedTeamCredentialResourceIdentitiesInTx(tx: Tx, r
 }
 
 type ResourceSelection = Readonly<
-    | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string; selectedResources?: readonly SelectedResourceIdentity[] }
+    | { kind: 'recipient'; accountId: string; teamIds: readonly string[]; resourceId?: string; selectedResources?: readonly SelectedResourceIdentity[]; includeOwnBrokeredTeamShares?: true }
     | { kind: 'custodian'; accountId: string; source?: TeamCredentialSourceLocatorV1; deliveryMode?: 'direct' | 'brokered'; brokerPermissionPreparation?: true }
 > & Readonly<{ includeAccountShares?: true }>;
 
@@ -85,7 +85,8 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
     // Derive the actual fixed bind cost from the one eligibility owner, retaining
     // room for the previous top page, the keyset and SQL LIMIT.
     const fixedBindings = teamCredentialRecipientCatalogSql({ accountId: selection.accountId,
-        teamIds: [''], resourceId: selection.resourceId, includeAccountShares: selection.includeAccountShares }).values.length - 1
+        teamIds: [''], resourceId: selection.resourceId, includeAccountShares: selection.includeAccountShares,
+        includeOwnBrokeredTeamShares: selection.includeOwnBrokeredTeamShares }).values.length - 1
         + input.limit + 1 + (after ? 1 : 0) + 1;
     const admittedTeams = new Set(selection.teamIds);
     const selections: ReadonlyArray<{
@@ -107,7 +108,7 @@ export async function readTeamCredentialResourceCandidatesInTx(tx: Tx, input: Re
                 .map((teamIds, index) => ({ teamIds, includeAccountShares: index === 0 ? selection.includeAccountShares : undefined }));
     for (const { teamIds, ids, includeAccountShares } of selections) {
         const eligible = teamCredentialRecipientCatalogSql({ accountId: selection.accountId,
-            teamIds, resourceId: selection.resourceId, includeAccountShares });
+            teamIds, resourceId: selection.resourceId, includeAccountShares, includeOwnBrokeredTeamShares: selection.includeOwnBrokeredTeamShares });
         const rows = await tx.$queryRaw<{ id: string }[]>(sql`
             SELECT ${idColumn} AS id FROM ${resourceTable} a
             WHERE ((${eligible} ${ids ? sql`AND ${idColumn} IN (${prismaRuntime.join(ids)})` : sql``}) ${candidateIds.length === 0 ? sql`` : sql`OR ${idColumn} IN (${prismaRuntime.join(candidateIds)})`})

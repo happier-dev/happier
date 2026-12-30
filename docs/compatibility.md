@@ -2305,6 +2305,20 @@ Strict development readers need matching Home, watcher, and custodian
 Protocol shapes for refresh. Session and Execution Run grants keep their
 existing wire shapes.
 
+## Finite Team Action grants for the credential sharer (unreleased 0.3)
+
+A Home can issue the existing V3 finite Action broker grant to the credential's
+custodian when a Team audience grant includes them. The requester and target
+Account IDs may then match. Both Machines, endpoints, the exact Action and its
+credential source remain bound to the signed grant. Earlier strict development
+daemons refuse a same-Account grant. Use matching 0.3 Home and daemon builds
+for this flow. Personal shares and Provider Session grants keep their existing
+validation. The inspected 0.2 frontier `1e912c76a26` has neither the V3 grant
+module nor the Team Action broker. The optional discovery field
+`includeOwnBrokeredTeamShares` is used by finite Action forms. On an earlier Home
+the form can retry its existing catalog read without that option. No epoch or
+persisted format changes.
+
 ## GitHub Automation Event credential references (unreleased 0.3)
 
 GitHub repository, Checks, and deployment-review sources can retain the exact

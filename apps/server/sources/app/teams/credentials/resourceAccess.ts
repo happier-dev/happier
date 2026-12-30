@@ -102,6 +102,7 @@ export function mayUseTeamCredentialExternalApiKey(entitlement: TeamCredentialEn
  */
 export function teamCredentialRecipientCatalogSql(input: Readonly<{
     accountId: string; teamIds: readonly string[]; resourceId?: string; includeAccountShares?: true;
+    includeOwnBrokeredTeamShares?: true;
 }>): ReturnType<typeof prismaRuntime.sql> {
     const sql = prismaRuntime.sql;
     if (input.teamIds.length === 0 && !input.includeAccountShares) return sql`1 = 0`;
@@ -113,6 +114,13 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
     const accounts = identifier('Account');
     const teams = identifier('Team');
     const resources = identifier('TeamCredentialResource');
+    const otherCustodian = sql`${column('a', 'custodianAccountId')} <> ${input.accountId}`;
+    // A custodian gets their own Team route only through a matching brokered grant.
+    const recipientGrant = (alias: string, field: string) => {
+        const mode = column(alias, field);
+        return sql`(${otherCustodian}
+            OR ${mode} IN (${'brokered'}, ${'both'}) OR ${mode} LIKE ${'%"brokered"%'})`;
+    };
     const member = resourceGrantMembershipSqlPredicate({ actorAccountId: input.accountId,
         membershipAlias: 'm', accountAlias: 'c', teamAlias: 't', principal: 'member' });
     const teamMember = resourceGrantMembershipSqlPredicate({ actorAccountId: input.accountId,
@@ -130,12 +138,16 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${teams} ct ON ${column('ct', 'id')} = ${column('cm', 'teamId')}
             WHERE ${column('cm', 'teamId')} = ${column('a', 'teamId')} AND ${custodian}
         ))
+        ${input.includeOwnBrokeredTeamShares ? sql`AND (${otherCustodian}
+            OR ${column('a', 'sourceBindingJson')} LIKE ${'%"kind":"connected_account"%'}
+            OR ${column('a', 'sourceBindingJson')} LIKE ${'%"kind":"connected_pool"%'})` : sql`AND ${otherCustodian}`}
         AND ${column('a', 'id')} IN (
             SELECT ${column('r', 'id')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
             JOIN ${teams} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
             JOIN ${resources} r ON ${column('r', 'teamId')} = ${column('m', 'teamId')}
             WHERE ${teamMember} AND ${seatedOrFree} AND ${column('r', 'allMembersDeliveryMode')} IS NOT NULL
+                ${input.includeOwnBrokeredTeamShares ? sql`AND ${recipientGrant('r', 'allMembersDeliveryMode')}` : sql``}
             UNION ALL
             SELECT ${column('g', 'resourceId')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
@@ -148,6 +160,7 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
                 AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
             WHERE ${member} AND ${seatedOrFree} AND ${column('gr', 'archivedAt')} IS NULL
+                ${input.includeOwnBrokeredTeamShares ? sql`AND ${recipientGrant('g', 'deliveryMode')}` : sql``}
             UNION ALL
             SELECT ${column('g', 'resourceId')} FROM ${members} m
             JOIN ${accounts} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
@@ -155,10 +168,11 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
             JOIN ${identifier('TeamCredentialMemberGrant')} g ON ${column('g', 'teamMembershipId')} = ${column('m', 'id')}
             JOIN ${resources} r ON ${column('r', 'id')} = ${column('g', 'resourceId')}
                 AND ${column('r', 'teamId')} = ${column('m', 'teamId')}
-            WHERE ${member} AND ${seatedOrFree}
+            WHERE ${member} AND ${seatedOrFree} ${input.includeOwnBrokeredTeamShares ? sql`AND ${recipientGrant('g', 'deliveryMode')}` : sql``}
         )`;
     const accountAudience = input.includeAccountShares ? sql`OR (
         ${column('a', 'teamId')} IS NULL
+        AND ${otherCustodian}
         AND (${column('a', 'enabled')} = ${true} OR NOT EXISTS (
             SELECT 1 FROM ${accounts} cc
             WHERE ${column('cc', 'id')} = ${column('a', 'custodianAccountId')} AND ${column('cc', 'status')} = ${'active'}
@@ -170,7 +184,6 @@ export function teamCredentialRecipientCatalogSql(input: Readonly<{
         )
     )` : sql``;
     return sql`(${teamAudience} ${accountAudience})
-        AND ${column('a', 'custodianAccountId')} <> ${input.accountId}
         ${input.resourceId === undefined ? sql`` : sql`AND ${column('a', 'id')} = ${input.resourceId}`}`;
 }
 

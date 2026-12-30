@@ -40,7 +40,7 @@ export function createUiConnectedAccountMetadataSource(account: LazyActionAccoun
         },
         async listTeamResources(signal) {
             const resources = await readEntitledTeamCredentialCatalog({
-                scope: account.accountLifetime.scope, actionContext, signal,
+                scope: account.accountLifetime.scope, actionContext, signal, includeOwnBrokeredTeamShares: true,
                 shouldContinue: () => account.accountLifetime.isCurrent(),
                 assertCurrent: () => account.assertCurrent(),
             });

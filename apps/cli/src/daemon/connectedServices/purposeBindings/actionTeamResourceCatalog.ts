@@ -15,7 +15,7 @@ export function createConnectedAccountActionTeamResourceCatalogReader(input: Rea
     // carry the Home's public refusal across that projection.
     const home: { failure: ActionExecuteFailure | null } = { failure: null };
     try {
-      const resources = await readSessionTeamCredentialResourceCatalog({ applications: [], signal,
+      const resources = await readSessionTeamCredentialResourceCatalog({ applications: [], signal, includeOwnBrokeredTeamShares: true,
         homeDomainAction: async request => {
           home.failure = null;
           try {
