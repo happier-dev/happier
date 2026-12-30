@@ -1389,7 +1389,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           occurrenceId: 'triage-release', definition, valueValidator: compilePluginJsonSchema(definition.valueSchema) }];
       }));
       const composer = competingTake ? await renderHook(() => useNewSessionComposerDocument({
-        draftId, draftScope, promptStore: params.promptStore, scopeKey: draftId,
+        draftId, draftScope, promptStore, scopeKey: draftId,
         persistedAttachments: [],
         persistedAttachmentSeeds: readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.composerAttachmentSeeds,
         composerAttachmentEntriesById: attachmentCatalog,
@@ -1398,7 +1398,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       try {
         if (composer) {
           await vi.waitFor(() => expect(composer.getCurrent().attachmentRowItems).toMatchObject([{ label: 'The Task' }]));
-          act(() => { params.promptStore.setPrompt(editedRequest); });
+          act(() => { promptStore.setPrompt(editedRequest); });
           expect(composer.getCurrent().captureSubmissionSnapshot()).toMatchObject({
             text: editedRequest, attachments: [{ value: { entryRef }, availability: { status: 'ready' } }],
           });
