@@ -71,7 +71,7 @@ export function useAgentAdded(presented: boolean): (item: RegistryCatalogItemSum
 
 /** A listed pack is Added when the Account installed that version; an older copy keeps the listing's own action. */
 export function useAssetPackAdded(presented: boolean): (item: RegistryCatalogItemSummary) => boolean {
-    const copies = useInstalledAssetCopies(presented);
+    const { copies } = useInstalledAssetCopies(presented);
     return React.useCallback(item => copies.length > 0
         && matchInstalledAssetCopy(copies, makeRegistryPublishedAssetPackIdV1(item), item.version).exact, [copies]);
 }

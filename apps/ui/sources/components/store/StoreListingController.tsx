@@ -204,9 +204,11 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
     // The Like button beside Use carries the public count only when the footer shows it; otherwise the byline does.
     const likeInFooter = Boolean(recipient) && engagement.like !== null;
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
-    const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
+    const { copy: packCopy, exact: packAdded, resolving: packResolving, retry: retryPack } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
-    const { copy: storedCopy, resolving: copyResolving, retry: retryCopy, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
+    const { copy: storedCopy, resolving: heldCopyResolving, retry: retryHeldCopy, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
+    const copyResolving = packResolving || heldCopyResolving;
+    const retryCopy = retryPack ?? retryHeldCopy;
     // Open an adopted Bot immediately while its Store lineage arrives in the inventory.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
