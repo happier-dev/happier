@@ -12,7 +12,7 @@ import { deploymentPageFileBase } from '@happier-dev/protocol/deployments/deploy
 import { DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
-import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDaemonBrowserPagePictureHandler } from '@/rpc/handlers/daemonBrowserControl';
 
 import { createBrowserProfileStore } from '../profiles/store';
@@ -89,13 +89,11 @@ it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the C
             expect(launches).toHaveLength(count);
             for (const profile of launches) await expect(access(profile)).rejects.toMatchObject({ code: 'ENOENT' });
         }
-        const handlers = new Map<string, Parameters<RpcHandlerRegistrar['registerHandler']>[1]>();
-        registerDaemonBrowserPagePictureHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } },
-            runtime.capturePagePicture);
-        const handler = handlers.get(RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE);
-        if (!handler) throw new Error('Machine page picture handler is unavailable');
-        const capture = async (url: string, context?: RpcHandlerContext) =>
-            BrowserPagePictureResultV1Schema.parse(await handler({ url }, context));
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
+        registerDaemonBrowserPagePictureHandler(rpc, runtime.capturePagePicture);
+        const invoke = async (input: unknown, signal?: AbortSignal) =>
+            BrowserPagePictureResultV1Schema.parse(await rpc.invokeLocal(RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE, input, { signal }));
+        const capture = async (url: string, signal?: AbortSignal) => invoke({ url }, signal);
 
         expect(await capture('file:///picture')).toMatchObject({ ok: false, errorCode: 'command_malformed' });
         await expectRetired(0);
@@ -113,14 +111,14 @@ it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the C
         await expectRetired(3);
 
         const cancellation = new AbortController();
-        const pending = capture(address + '/slow', { signal: cancellation.signal });
+        const pending = capture(address + '/slow', cancellation.signal);
         await Promise.race([slowRequest, pending.then(() => { throw new Error('Capture closed before cancellation'); })]);
         cancellation.abort();
         expect(await pending).toMatchObject({ ok: false, errorCode: 'cancelled' });
         await expectRetired(4);
 
         const stagedUrl = address + '/staged';
-        const tags = await handler({ url: stagedUrl, pageEditor: { kind: 'tags' } });
+        const tags = await invoke({ url: stagedUrl, pageEditor: { kind: 'tags' } });
         expect(tags).toMatchObject({ ok: true, title: 'Today',
             installedTags: [[address + answerPath, address + '/visitor.js']] });
         await expectRetired(5);
@@ -143,9 +141,9 @@ it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the C
                     'export async function start({document}) { await fetch("/visitor.js"); document.title = "Staged"; } export function cleanup() {}'),
             ],
         }] } };
-        expect(await handler({ url: stagedUrl, pageEditor })).toMatchObject({ ok: true, title: 'Staged' });
+        expect(await invoke({ url: stagedUrl, pageEditor })).toMatchObject({ ok: true, title: 'Staged' });
         await expectRetired(6);
-        expect(await handler({ url: address + '/denied', pageEditor })).toMatchObject({ ok: false, errorCode: 'page_preview_unavailable' });
+        expect(await invoke({ url: address + '/denied', pageEditor })).toMatchObject({ ok: false, errorCode: 'page_preview_unavailable' });
         await expectRetired(7);
     } finally {
         const closed = once(site, 'close');

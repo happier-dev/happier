@@ -75,16 +75,17 @@ async function readArrivals(reads: TelemetryCaptureReads, signal: AbortSignal): 
     let offset = 0;
     for (;;) {
         const page = await reads.analytics('names', { ...window, offset, arrivalHistory: true }, signal);
-        if (!page.events.every(hasDeploymentEventArrival)) {
+        const events: readonly Parameters<typeof hasDeploymentEventArrival>[0][] = page.events;
+        if (!events.every(hasDeploymentEventArrival)) {
             throw new HappyError('telemetry_arrival_history_unavailable', true, { code: 'telemetry_arrival_history_unavailable' });
         }
-        if (page.hasMore && page.events.length === 0) {
+        if (page.hasMore && events.length === 0) {
             throw new HappyError('telemetry_unavailable', true, { code: 'telemetry_unavailable' });
         }
         supportsObservations ||= page.pageEventObservations !== undefined;
-        arrivals.push(...page.events);
+        arrivals.push(...events);
         if (!page.hasMore) break;
-        offset += page.events.length;
+        offset += events.length;
     }
     if (!arrivals.some(row => row.name === PAGE_EVENT_MISSING_ANALYTICS_NAME_V1)) return { arrivals, failure: null };
 

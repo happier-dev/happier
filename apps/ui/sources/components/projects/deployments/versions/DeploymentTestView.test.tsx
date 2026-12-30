@@ -633,8 +633,8 @@ describe('other shares while a test runs', () => {
     });
 
     it('keeps the days with other shares apart, only of this test', async () => {
-        const round = (testId: string, at: number) => ({ state: 'settled' as const, choice: { kind: 'record' as const }, measures: {}, interruptedPeriod: { fromMs: VISITOR_VERSIONS_NOW - 9 * 86_400_000, toMs: VISITOR_VERSIONS_NOW },
-            comparison: { ...SETTLED, testId, round: at, versions: [{ version: 'original', assigned: 2100, displayed: 2100, couldntShow: 0 }, { version: 'b', assigned: 2100, displayed: 2100, couldntShow: 0 }] } });
+        const round = (testId: string, at: number): NonNullable<DeploymentVersionView['countedRounds']>[number] => ({ state: 'settled', choice: { kind: 'record' }, measures: {}, interruptedPeriod: { fromMs: VISITOR_VERSIONS_NOW - 9 * 86_400_000, toMs: VISITOR_VERSIONS_NOW },
+            comparison: { ...SETTLED, testId, round: at, versions: [{ version: 'original', assigned: 2100, displayed: 2100, couldntShow: 0, unreported: 0 }, { version: 'b', assigned: 2100, displayed: 2100, couldntShow: 0, unreported: 0 }] } });
         const screen = await show({ ...two, test: { ...two.test!, startedAtMs: VISITOR_VERSIONS_NOW }, countedRounds: [round(two.test!.id, 1), round('another-test', 1)] }, 'collecting');
         expect(screen.findAllByTestId('visitor-test.apart.1')).toHaveLength(1);
         expect(screen.getTextContent()).toContain(t('visitorVersions.roundApartBody', { people: '4,200' }));

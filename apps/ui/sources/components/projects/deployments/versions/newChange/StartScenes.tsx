@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, type ViewStyle } from 'react-native';
+import { Platform, View, type TextStyle, type ViewStyle } from 'react-native';
 import Svg, { Circle, Defs, Path, Pattern, Rect } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -24,7 +24,7 @@ export const START_SCENE_HEIGHT_PX = WIDE.height;
 export const START_SCENE_COMPACT_WIDTH_PX = COMPACT.width;
 
 // Lines of about the same length, where the platform can.
-export const BALANCED = Platform.OS === 'web' ? ({ textWrap: 'balance' } as const) : null;
+export const BALANCED: (TextStyle & { textWrap: 'balance' }) | null = Platform.OS === 'web' ? { textWrap: 'balance' } : null;
 
 type Place = Readonly<{ left: number; top: number; width: number; turn?: number }>;
 

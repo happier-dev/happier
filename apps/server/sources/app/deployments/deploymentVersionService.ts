@@ -440,7 +440,8 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
                 const { comparison, reading } = readPartialRound(active.comparison);
                 if (reading.kind === 'finished') {
                     // Stopping at enrollment start produces a zero-count result with no valid query window to reopen.
-                    const operands = AnalyticsBoundVersionComparisonV1Schema.safeParse(comparison).data;
+                    const parsedOperands = AnalyticsBoundVersionComparisonV1Schema.safeParse(comparison);
+                    const operands = parsedOperands.success ? parsedOperands.data : undefined;
                     const settled = settledCountedReading({ choice: { kind: 'record' }, result: reading.result }, comparison.goal, operands);
                     countedResults = [...readHistory(), settled];
                 }

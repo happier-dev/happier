@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, Pressable, View, type LayoutChangeEvent, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -24,7 +24,7 @@ export type StartWay = Readonly<{
     onPress?: () => void;
 }>;
 
-const PRETTY = Platform.OS === 'web' ? ({ textWrap: 'pretty' } as const) : null;
+const PRETTY: (TextStyle & { textWrap: 'pretty' }) | null = Platform.OS === 'web' ? { textWrap: 'pretty' } : null;
 
 /** The ways to begin, each shown under way. */
 export const StartQuestion = React.memo(function StartQuestion({ ways }: Readonly<{ ways: readonly StartWay[] }>) {

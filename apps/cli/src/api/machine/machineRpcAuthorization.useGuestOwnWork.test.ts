@@ -243,6 +243,7 @@ it('requires Machine Use admission for a guest to capture a page picture', async
   expect(await authorizeMachineRpcRequest(request, boundary())).toMatchObject({ ok: true });
   expect(await authorizeMachineRpcRequest(request,
     { ...boundary(), verifyMachineAdmission: async () => false })).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+  // @ts-expect-error An untyped caller can still supply an inadmissible role.
   expect(await authorizeMachineRpcRequest({ ...request, machineAdmission: { ...guest, role: 'view' } },
     boundary())).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });

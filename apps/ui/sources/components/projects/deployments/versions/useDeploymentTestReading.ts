@@ -18,6 +18,10 @@ import type { DeploymentTestReading } from './testReading';
 
 type ComparisonTransportResult = TelemetryAnalyticsResult<'versionComparison'>;
 type ExplorationResult = Exclude<ComparisonTransportResult, VersionComparisonResultV1>;
+function isExplorationResult(value: ComparisonTransportResult): value is ExplorationResult {
+    return 'kind' in value;
+}
+
 type ComparisonReader<T> = (comparison: VersionComparisonInputV1, signal: AbortSignal) => Promise<DeploymentReadResultV1<T>>;
 export type ComparisonRead = ComparisonReader<VersionComparisonResultV1>;
 export type DeploymentTestReadingPlacement = Readonly<{ status: 'loading' | 'off' | 'unavailable' }> | Readonly<{ status: 'ready'; key: string }>;
@@ -90,13 +94,13 @@ export function useDeploymentTestComparisonSource(lifetime: ServerAccountScopeLi
     const read = React.useCallback<ComparisonRead>(async (comparison, signal) => {
         const result = await request(comparison, signal);
         if (!result.ok) return result;
-        if (!('kind' in result.value)) return { ok: true, value: result.value };
+        if (!isExplorationResult(result.value)) return { ok: true, value: result.value };
         return { ok: false, failure: { code: 'telemetry_unreadable', retryable: true } };
     }, [request]);
     const readExploration = React.useCallback<ComparisonReader<ExplorationResult>>(async (comparison, signal) => {
         const result = await request(comparison, signal);
         if (!result.ok) return result;
-        if ('kind' in result.value) return { ok: true, value: result.value };
+        if (isExplorationResult(result.value)) return { ok: true, value: result.value };
         return { ok: false, failure: { code: 'telemetry_unreadable', retryable: true } };
     }, [request]);
     const placement: DeploymentTestReadingPlacement = reads ? { status: 'ready', key: JSON.stringify([serverId, hosted, collectorId]) }

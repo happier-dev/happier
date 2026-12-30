@@ -77,6 +77,9 @@ describe('Only Us through the Home', () => {
             const save = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
                 serverId, environmentId: environment.id, key, expectedRevision: null, serving, originDomains: [{ origin, domainId }],
             });
+            if (save.method !== 'POST' || !save.body || typeof save.body !== 'object') {
+                throw new Error('Expected a JSON POST for the version save');
+            }
             const saved = await app.inject({ method: save.method, url: save.path, headers: bearer(await token(owner.id)), payload: save.body });
             expect(saved.statusCode, saved.body).toBe(200);
             const second = await db.deploymentEnvironment.create({ data: {

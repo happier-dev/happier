@@ -1,12 +1,11 @@
-import type { DeploymentVersionView } from './deploymentVersionViews';
+import type { DeploymentVersionActions, DeploymentVersionView } from './deploymentVersionViews';
 import { TEST_DAY_MS } from './testPlan';
 import { visitorsPerWeek, type TestComparison } from './testReading';
-import type { PreparedTestStart } from './testStartComparison';
 
 const WEEK_MS = 7 * TEST_DAY_MS;
 
 type Shares = readonly Readonly<{ versionId: string; percent: number }>[];
-type Counted = Pick<PreparedTestStart, 'decision' | 'comparison' | 'measures'>;
+type Counted = NonNullable<Parameters<DeploymentVersionActions['start']>[0]['counted']>['plan'];
 
 /** How many visitors these shares need, as a multiple: the smaller the smallest part, the more. */
 function sizeOf(shares: readonly number[]): number {
