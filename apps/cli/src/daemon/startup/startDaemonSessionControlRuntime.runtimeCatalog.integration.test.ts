@@ -3432,6 +3432,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         let notifyApprovalCreated: (id: string) => void = () => {};
         const approvalCreated = new Promise<string>(resolve => { notifyApprovalCreated = resolve; });
+        const reconnectApproval = Promise.withResolvers<string>();
         // Only the Socket.IO network boundary is substituted; the real observer/supervisor and shared approval coordinator stay active.
         const createMachineSocket = () => createApiSessionSocketStub({ emitWithAck: (event, payload) => {
             if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) return { result: 'success', revision: 1 };
@@ -3555,6 +3556,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 artifacts.set(String(body.id), { ...body, ownerAccountId: machine.custodianAccountId, access: 'owner', encryptionMode: 'plain',
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
                 notifyApprovalCreated(String(body.id));
+                if (approvals.length === 2) reconnectApproval.resolve(String(body.id));
                 return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
             }
             if (path.startsWith('/v1/artifacts/') && body && typeof body === 'object' && 'expectedHeaderVersion' in body && 'expectedBodyVersion' in body) {
@@ -3787,6 +3789,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 let onlineTransitions = 0;
                 const executions = new Map<string, ReturnType<typeof runtime.managedMachinePolicyAdapter.executePolicy>>();
                 const unavailable: unknown[] = [];
+                const settledBeforeApproval = Promise.withResolvers<string>();
+                const waitForPolicyApproval = (posted: Promise<string>) => Promise.race([
+                    posted,
+                    settledBeforeApproval.promise.then(code => {
+                        throw new Error(`Managed policy settled before creating its approval: ${code}`);
+                    }),
+                ]);
                 const unobserveUpdates = apiMachine.onUpdate((update: Update) => {
                     if (update.body.t === 'account-change') deliveredAccountEdges += 1;
                 });
@@ -3805,6 +3814,12 @@ describe('startDaemonSessionControlRuntime', () => {
                     executePolicy: (input: Parameters<typeof runtime.managedMachinePolicyAdapter.executePolicy>[0]) => {
                         const execution = runtime.managedMachinePolicyAdapter.executePolicy(input);
                         executions.set(input.machine.id, execution);
+                        const approvalCountBeforeExecution = approvals.length;
+                        void execution.then(result => {
+                            if (approvals.length === approvalCountBeforeExecution) {
+                                settledBeforeApproval.resolve(result.ok ? 'completed' : result.errorCode);
+                            }
+                        }, () => settledBeforeApproval.resolve('rejected'));
                         return execution;
                     },
                     onUnavailable: (error: unknown) => { unavailable.push(error); },
@@ -3818,11 +3833,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(deliveredAccountEdges).toBe(1);
                     // Decides missing subscription before approval/native work can hide it.
                     await vi.waitFor(() => expect(policyCensusReads).toBeGreaterThan(beforeAccountEdge));
-                    await vi.waitFor(() => expect(approvals).toHaveLength(1));
+                    const firstArtifactId = await waitForPolicyApproval(approvalCreated);
+                    expect(approvals).toHaveLength(1);
                     expect(nativeEffects).toEqual([]);
                     const ingress = runtime.externalActionIngressOwner;
                     if (!ingress) throw new Error('Expected the actual current Actions ingress');
-                    const firstArtifactId = [...artifacts.keys()][0]!;
                     await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(firstArtifactId)).toBe(1));
                     expect(await ingress.executor.execute('approval.request.decide', { artifactId: firstArtifactId, decision: 'approve' },
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-event-policy-answer' }))
@@ -3836,9 +3851,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(apiMachine.requestServerTransportReconnect()).toBe(true);
                     await vi.waitFor(() => expect(onlineTransitions).toBe(2));
                     await vi.waitFor(() => expect(policyCensusReads).toBeGreaterThan(beforeReconnect));
-                    await vi.waitFor(() => expect(approvals).toHaveLength(2));
+                    const secondArtifactId = await waitForPolicyApproval(reconnectApproval.promise);
+                    expect(approvals).toHaveLength(2);
                     expect(ApprovalRequestV2Schema.parse(approvals[1]).actionArgs).toMatchObject({ managedId: machine.id, expectedRevision: 2 });
-                    const secondArtifactId = [...artifacts.keys()][1]!;
                     await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(secondArtifactId)).toBe(1));
                     expect(await ingress.executor.execute('approval.request.decide', { artifactId: secondArtifactId, decision: 'approve' },
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-reconnected-policy-answer' }))
