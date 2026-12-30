@@ -44,7 +44,7 @@ async function withWordBrowser(
             import ${JSON.stringify(configureZod)};
             import { createOfficeAdapter } from ${JSON.stringify(adapterFile)};
             const adapter = createOfficeAdapter(document.getElementById('word'), {
-                signal: new AbortController().signal, onMissingFonts: families => { window.word.fonts = families; },
+                signal: new AbortController().signal, beforeLabel: 'Before', onMissingFonts: families => { window.word.fonts = families; },
             });
             window.word = { adapter, selection: null, violations: [] };
             adapter.onSelect(selection => { window.word.selection = selection; });
@@ -215,6 +215,40 @@ test('Word marks and selects all the fragments of the second equal paragraph and
         expect(edited?.slice(0, 2)).toEqual([paragraph, paragraph.replace('same', 'edited')]);
         expect(external).toEqual([]);
         expect(await page.evaluate(() => window.word.violations)).toEqual([]);
+        await page.evaluate(() => window.word.adapter.dispose());
+    });
+}, 60_000);
+
+test('a changed paragraph is followed by its earlier words, and the rest of the letter moves down for them', async () => {
+    const line = (text: string) => `<w:p><w:r><w:rPr><w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+    const later = 'We hope to see you there.';
+    const old = 'The market is closed on Monday, and stalls have to be cleared by noon on the Sunday before. '.repeat(2).trim();
+    const letter = await wordFixture(line('Dear neighbours,') + line('Thank you for your letter.') + line('We are closed on Monday, the holiday. Come and see us on Tuesday!') + line(later));
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        const place = { format: 'docx', paragraph: 2, text: 'We are closed on Monday, the holiday. Come and see us on Tuesday!' } as const;
+        await page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+        });
+        // The greeting is no paragraph a reader counts.
+        expect(await page.evaluate(place => window.word.adapter.nameParagraph?.(place), place)).toEqual({ nth: 2, of: 3 });
+        const next = page.locator('.office-docx-mark[data-paragraph="3"]').first();
+        const laterPlace = { format: 'docx', paragraph: 3, text: later } as const;
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'consequence' }]), laterPlace);
+        await expect.poll(async () => !!await next.boundingBox()).toBe(true);
+        const untouched = (await next.boundingBox())!;
+        await page.evaluate(([place, laterPlace, old]) => window.word.adapter.mark([
+            { place, kind: 'change', current: true, before: null, beforeText: old }, { place: laterPlace, kind: 'consequence' },
+        ]), [place, laterPlace, old] as const);
+        const before = page.getByTestId('office-paragraph-before');
+        await expect.poll(async () => await before.isVisible() && (await next.boundingBox())!.y > untouched.y + 20).toBe(true);
+        expect(await before.innerText()).toMatch(/^Before\s+The market is closed/u);
+        const changed = page.locator('.office-docx-mark[data-paragraph="2"]').last();
+        const [now, was, pushed] = await Promise.all([changed.boundingBox(), before.boundingBox(), next.boundingBox()]);
+        expect(was!.y).toBeGreaterThanOrEqual(now!.y + now!.height);
+        expect(was!.y + was!.height).toBeLessThanOrEqual(pushed!.y + 1);
+        expect(Math.abs(was!.x - now!.x)).toBeLessThanOrEqual(1);
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'consequence' }]), laterPlace);
+        await expect.poll(async () => (await next.boundingBox())!.y).toBeCloseTo(untouched.y, 0);
         await page.evaluate(() => window.word.adapter.dispose());
     });
 }, 60_000);

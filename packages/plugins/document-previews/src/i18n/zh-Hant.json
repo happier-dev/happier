@@ -123,6 +123,12 @@
   "plugins.documentPreviews.office.inspect": "讀取 Office 檔案",
   "plugins.documentPreviews.office.edit": "變更 Office 檔案",
   "plugins.documentPreviews.office.confirmEdit": "要在檔案中進行這項變更嗎？",
+  "plugins.documentPreviews.officePage.paragraphNth": "第{nth}段",
+  "plugins.documentPreviews.officePage.paragraphNthUnder": "「{heading}」下的第{nth}段",
+  "plugins.documentPreviews.officePage.paragraph": "這一段",
+  "plugins.documentPreviews.officePage.paragraphUnder": "「{heading}」下的這一段",
+  "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}是新的",
+  "plugins.documentPreviews.officePage.ordinals": "一|二|三|四|五|六|七|八|九|十",
   "plugins.documentPreviews.officePage.newWords": "此段落的新文字",
   "plugins.documentPreviews.officePage.restAsWas": "其他內容保持原樣。",
   "plugins.documentPreviews.word.contents": "用 Word 開啟時會更新頁碼。"

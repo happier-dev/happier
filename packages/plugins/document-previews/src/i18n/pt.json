@@ -123,6 +123,12 @@
   "plugins.documentPreviews.office.inspect": "Ler arquivo do Office",
   "plugins.documentPreviews.office.edit": "Alterar arquivo do Office",
   "plugins.documentPreviews.office.confirmEdit": "Fazer esta alteração no arquivo?",
+  "plugins.documentPreviews.officePage.paragraphNth": "O {nth} parágrafo",
+  "plugins.documentPreviews.officePage.paragraphNthUnder": "O {nth} parágrafo em “{heading}”",
+  "plugins.documentPreviews.officePage.paragraph": "O parágrafo",
+  "plugins.documentPreviews.officePage.paragraphUnder": "O parágrafo em “{heading}”",
+  "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} é novo",
+  "plugins.documentPreviews.officePage.ordinals": "primeiro|segundo|terceiro|quarto|quinto|sexto|sétimo|oitavo|nono|décimo",
   "plugins.documentPreviews.officePage.newWords": "Texto novo neste parágrafo",
   "plugins.documentPreviews.officePage.restAsWas": "Todo o resto está como antes.",
   "plugins.documentPreviews.word.contents": "Os números de página são atualizados quando o Word abrir o arquivo."

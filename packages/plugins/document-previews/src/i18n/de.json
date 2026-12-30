@@ -123,6 +123,12 @@
   "plugins.documentPreviews.office.inspect": "Office-Datei lesen",
   "plugins.documentPreviews.office.edit": "Office-Datei ändern",
   "plugins.documentPreviews.office.confirmEdit": "Diese Änderung in der Datei vornehmen?",
+  "plugins.documentPreviews.officePage.paragraphNth": "Der {nth} Absatz",
+  "plugins.documentPreviews.officePage.paragraphNthUnder": "Der {nth} Absatz unter „{heading}“",
+  "plugins.documentPreviews.officePage.paragraph": "Der Absatz",
+  "plugins.documentPreviews.officePage.paragraphUnder": "Der Absatz unter „{heading}“",
+  "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} ist neu",
+  "plugins.documentPreviews.officePage.ordinals": "erste|zweite|dritte|vierte|fünfte|sechste|siebte|achte|neunte|zehnte",
   "plugins.documentPreviews.officePage.newWords": "Neuer Text in diesem Absatz",
   "plugins.documentPreviews.officePage.restAsWas": "Alles andere ist wie vorher.",
   "plugins.documentPreviews.word.contents": "Die Seitenzahlen stimmen wieder, sobald Word die Datei öffnet."

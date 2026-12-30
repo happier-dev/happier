@@ -11,7 +11,7 @@ import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
 import { rejectPassword } from '../password.js';
 import { createOfficeTyping } from '../typing/createOfficeTyping.js';
 import type { OfficeTyping } from '../typing/typing.js';
-import type { CreateOfficeAdapter, OfficeAdapter, OfficeFontSubstitution, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
+import type { CreateOfficeAdapter, OfficeAdapter, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
 
 export type OfficeDocumentOptions = {
     host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'executeAction'>
@@ -25,6 +25,8 @@ export type OfficeDocumentOptions = {
     container: HTMLElement | null;
     loadAdapter: () => Promise<CreateOfficeAdapter>;
     locale?: string;
+    /** Stands over a paragraph as it was, inside the letter. */
+    beforeLabel?: string;
     watchFile?: (listener: (changeId?: string) => void) => () => void;
 };
 
@@ -50,12 +52,13 @@ const empty = {
     missingFonts: [] as readonly string[],
     fontSubstitutions: [] as readonly OfficeFontSubstitution[],
     review: null as Review | null,
+    changedParagraph: null as Readonly<{ paragraph: number; name: OfficeParagraphName }> | null,
     typing: null as OfficeTyping | null,
 };
 
 type ReviewOperation = 'undo' | 'keep' | 'applyAgain';
 
-export function useOfficeDocument({ host, file, container, loadAdapter, watchFile, locale }: OfficeDocumentOptions) {
+export function useOfficeDocument({ host, file, container, loadAdapter, watchFile, locale, beforeLabel }: OfficeDocumentOptions) {
     const [state, setState] = useState(empty);
     const active = useRef<{
         adapter: () => OfficeAdapter | undefined;
@@ -64,8 +67,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
         checkReview: () => Promise<void>;
     } | null>(null);
     const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId]);
-    const options = useRef({ file, host, loadAdapter, watchFile, locale });
-    options.current = { file, host, loadAdapter, watchFile, locale };
+    const options = useRef({ file, host, loadAdapter, watchFile, locale, beforeLabel });
+    options.current = { file, host, loadAdapter, watchFile, locale, beforeLabel };
 
     useEffect(() => {
         if (!container) return;
@@ -117,8 +120,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
             review = next?.state === 'could_not_check' && !changeId ? null : next;
             publish({ review });
             const change = next?.state === 'prepared' ? next.change : undefined;
+            const gone = file.format === 'docx' && change?.notices.includes('earlier_version_gone');
+            const place = next && change?.changes[next.index]?.place;
+            if (place?.format === 'docx') void adapter?.nameParagraph?.(place).then(name => {
+                if (review === next) publish({ changedParagraph: name ? { paragraph: place.paragraph, name } : null });
+            }).catch(() => undefined);
             adapter?.mark(change ? [
-                ...change.changes.map((delta, index) => ({ ...delta, kind: 'change' as const, current: index === next?.index })),
+                ...change.changes.map((delta, index) => ({ ...delta, ...(gone && { before: null, beforeText: undefined }), kind: 'change' as const, current: index === next?.index })),
                 ...change.consequences.map(delta => ({ ...delta, kind: 'consequence' as const })),
             ] : []);
         }
@@ -195,7 +203,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, watchFil
                 if (!adapter) {
                     const create = await loadAdapter();
                     if (signal.aborted) return;
-                    adapter = create(container!, { signal, onMissingFonts: fonts => publish({
+                    adapter = create(container!, { signal, beforeLabel: options.current.beforeLabel, onMissingFonts: fonts => publish({
                         missingFonts: fonts.map(font => typeof font === 'string' ? font : font.wanted),
                         fontSubstitutions: fonts.filter((font): font is OfficeFontSubstitution => typeof font !== 'string'),
                     }) });

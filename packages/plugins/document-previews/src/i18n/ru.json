@@ -123,6 +123,12 @@
   "plugins.documentPreviews.office.inspect": "Прочитать файл Office",
   "plugins.documentPreviews.office.edit": "Изменить файл Office",
   "plugins.documentPreviews.office.confirmEdit": "Внести это изменение в файл?",
+  "plugins.documentPreviews.officePage.paragraphNth": "{nth} абзац",
+  "plugins.documentPreviews.officePage.paragraphNthUnder": "{nth} абзац в разделе «{heading}»",
+  "plugins.documentPreviews.officePage.paragraph": "Абзац",
+  "plugins.documentPreviews.officePage.paragraphUnder": "Абзац в разделе «{heading}»",
+  "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}: новый текст",
+  "plugins.documentPreviews.officePage.ordinals": "Первый|Второй|Третий|Четвёртый|Пятый|Шестой|Седьмой|Восьмой|Девятый|Десятый",
   "plugins.documentPreviews.officePage.newWords": "Новый текст в этом абзаце",
   "plugins.documentPreviews.officePage.restAsWas": "Всё остальное как было.",
   "plugins.documentPreviews.word.contents": "Номера страниц обновятся, когда файл откроет Word."

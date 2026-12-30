@@ -20,8 +20,12 @@ export type OfficeTextLook = Readonly<{
     rect?: OfficeRect;
 }>;
 
+/** How a reader names a paragraph: its number among those under the same heading. */
+export type OfficeParagraphName = Readonly<{ nth: number; of: number; heading?: string }>;
+
 export type OfficeSelection = Readonly<{
     place: OfficePlace;
+    paragraph?: OfficeParagraphName;
     /** What was pressed, in the format's own words: 'cells', 'paragraph', 'text', 'picture'. */
     kind: string;
     rects: readonly OfficeRect[];
@@ -79,6 +83,7 @@ export type OfficeAdapter = Readonly<{
     showPart(index: number): Promise<void>;
     goTo(place: OfficePlace): Promise<void>;
     mark(marks: readonly OfficeMark[]): void;
+    nameParagraph?(place: OfficePlace): Promise<OfficeParagraphName | undefined>;
     edit(edit: OfficeTypedEdit): Promise<void>;
     save(): Promise<Uint8Array>;
     read?: OfficeTypingAdapter['read'];
@@ -93,4 +98,4 @@ export type OfficeFontSubstitution = Readonly<{ wanted: string; shown: string }>
 export type OfficeMissingFont = string | OfficeFontSubstitution;
 
 /** Each `viewer/<format>.ts` exports one of these; the page loads that module only when such a file opens. */
-export type CreateOfficeAdapter = (container: HTMLElement, options: Readonly<{ signal: AbortSignal; onMissingFonts?: (families: readonly OfficeMissingFont[]) => void }>) => OfficeAdapter;
+export type CreateOfficeAdapter = (container: HTMLElement, options: Readonly<{ signal: AbortSignal; beforeLabel?: string; onMissingFonts?: (families: readonly OfficeMissingFont[]) => void }>) => OfficeAdapter;

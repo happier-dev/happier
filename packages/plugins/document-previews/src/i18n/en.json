@@ -123,6 +123,12 @@
   "plugins.documentPreviews.office.inspect": "Read Office file",
   "plugins.documentPreviews.office.edit": "Change Office file",
   "plugins.documentPreviews.office.confirmEdit": "Make this change in the file?",
+  "plugins.documentPreviews.officePage.paragraphNth": "The {nth} paragraph",
+  "plugins.documentPreviews.officePage.paragraphNthUnder": "The {nth} paragraph under “{heading}”",
+  "plugins.documentPreviews.officePage.paragraph": "The paragraph",
+  "plugins.documentPreviews.officePage.paragraphUnder": "The paragraph under “{heading}”",
+  "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} is new",
+  "plugins.documentPreviews.officePage.ordinals": "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth",
   "plugins.documentPreviews.officePage.newWords": "New words in this paragraph",
   "plugins.documentPreviews.officePage.restAsWas": "Everything else is as it was.",
   "plugins.documentPreviews.word.contents": "Page numbers update when Word opens it."

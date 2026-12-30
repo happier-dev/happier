@@ -9,12 +9,12 @@ import { DocumentPreviewContents } from '../DocumentPreview.js';
 import { OfficePlaceSchema } from '../../office/address.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeChangeCard } from './OfficeChangeCard.js';
-import { OfficeParagraphBefore, OfficeParagraphFrame } from './OfficeWord.js';
+import { OfficeParagraphFrame } from './OfficeWord.js';
 import { OfficeParts } from './OfficeParts.js';
 import { OfficeSelectionBar } from './OfficeSelectionBar.js';
 import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingSeat } from './OfficeTyping.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
-import { officePlaceWords } from './placeWords.js';
+import { officePlaceWords, paragraphWords } from './placeWords.js';
 
 export type OfficePageProps = Readonly<{
     context: RenderContext;
@@ -62,7 +62,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const { locale, colorScheme } = useSurfaceContext();
     const narrow = useNarrowOfficePage();
     const [container, setContainer] = useState<HTMLElement | null>(null);
-    const office = useOfficeDocument({ host: context.hostApi, file, container, loadAdapter, watchFile, locale });
+    const office = useOfficeDocument({ host: context.hostApi, file, container, beforeLabel: copy('officePage.before'), loadAdapter, watchFile, locale });
     const { content, viewer, selection, parts, missingFonts, fontSubstitutions, review } = office;
     const [message, setMessage] = useState<{ of: OfficeSelection; adding: boolean; status: string | null } | null>(null);
     const [dismissed, setDismissed] = useState<OfficeSelection | null>(null);
@@ -70,6 +70,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
     const current = message && message.of === selection ? message : null;
     const delta = review?.state === 'prepared' ? review.change?.changes[review.index] : undefined;
     const paragraph = file.format === 'docx' && delta?.place.format === 'docx' ? delta : null;
+    const paragraphNamed = paragraph?.place.format === 'docx' && office.changedParagraph?.paragraph === paragraph.place.paragraph
+        ? paragraphWords(copy, office.changedParagraph.name) : undefined;
     const ready = viewer.status === 'ready';
     const initialPlace = useMemo(() => {
         const input = context.launchInput;
@@ -96,13 +98,13 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
         && pointed !== null && pointed.rects.length > 0 && JSON.stringify(pointed.place) === JSON.stringify(editing?.place);
     // While editing, pressing another place opens that one.
     useEffect(() => {
-        if (editing && typed?.phase.kind === 'ready' && pointed) void typing?.begin(pointed.place, officePlaceWords(copy, pointed.place));
+        if (editing && typed?.phase.kind === 'ready' && pointed) void typing?.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph));
         // Only a new selection moves the field; the state it leads to must not.
     }, [pointed, editing !== null]);
 
     const add = async () => {
         if (!pointed || content.status !== 'ready') return;
-        const label = officePlaceWords(copy, pointed.place, pointed.kind);
+        const label = officePlaceWords(copy, pointed.place, pointed.kind, pointed.paragraph);
         setMessage({ of: pointed, adding: true, status: null });
         const result = await addOfficeSelectionToMessage(context.hostApi, {
             address: { v: 1, source: file.source, sha256: content.sha256, place: pointed.place, label },
@@ -142,11 +144,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
             {ready && file.format === 'docx' && pointed && (!editing || narrow) ? <OfficeParagraphFrame rects={pointed.rects} /> : null}
             <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined}>
                 <OfficeSelectionBar
-                    place={ready && pointed && !editing ? officePlaceWords(copy, pointed.place) : null}
+                    place={ready && pointed && !editing ? officePlaceWords(copy, pointed.place, undefined, pointed.paragraph) : null}
                     adding={current?.adding ?? false}
                     actions={!narrow && typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type',
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
-                        onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place)); } }] : []}
+                        onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
                     status={current?.status} onAdd={() => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
                         void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
                     }} onDismiss={dismiss} />
@@ -155,19 +157,18 @@ export function OfficePage({ context, file, loadAdapter, watchFile }: OfficePage
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} /> : null}
         </div>
         {viewer.status === 'failed' ? <p className="office-note">{copy('officePage.quickView')}</p>
-            : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{fontSubstitutions.length === 1
+            : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{fontSubstitutions.length === 1
                 ? copy('officePage.fontShown', { font: fontSubstitutions[0]!.wanted, shown: fontSubstitutions[0]!.shown })
-                : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(fontSubstitutions.map(font => font.wanted)) })}</p>
-            : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{missingFonts.length === 1
+                : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(fontSubstitutions.map(font => font.wanted)) })}</span></p>
+            : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{missingFonts.length === 1
                 ? copy('officePage.font', { font: missingFonts[0]! })
-                : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</p> : null}
-        {paragraph ? <OfficeParagraphBefore text={String(paragraph.beforeText ?? paragraph.before ?? '')} /> : null}
+                : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
         {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} /> : null}
         {review ? <OfficeChangeCard key={review.change?.changeId} review={review}
-            head={paragraph ? copy('officePage.newWords') : undefined}
+            head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
             notes={paragraph ? [
-                ...review.change?.changes.length === 1 ? [copy('officePage.restAsWas')] : [],
-                ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')] : [],
+                ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')]
+                    : review.change?.changes.length === 1 ? [copy('officePage.restAsWas')] : [],
             ] : []}
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}

@@ -123,6 +123,12 @@
   "plugins.documentPreviews.office.inspect": "Officeファイルを読む",
   "plugins.documentPreviews.office.edit": "Officeファイルを変更",
   "plugins.documentPreviews.office.confirmEdit": "この変更をファイルに加えますか？",
+  "plugins.documentPreviews.officePage.paragraphNth": "{nth}番目の段落",
+  "plugins.documentPreviews.officePage.paragraphNthUnder": "「{heading}」の{nth}番目の段落",
+  "plugins.documentPreviews.officePage.paragraph": "段落",
+  "plugins.documentPreviews.officePage.paragraphUnder": "「{heading}」の段落",
+  "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}が新しくなりました",
+  "plugins.documentPreviews.officePage.ordinals": "1|2|3|4|5|6|7|8|9|10",
   "plugins.documentPreviews.officePage.newWords": "この段落の新しい文章",
   "plugins.documentPreviews.officePage.restAsWas": "ほかはすべて元のままです。",
   "plugins.documentPreviews.word.contents": "ページ番号は Word で開くと更新されます。"

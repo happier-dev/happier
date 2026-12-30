@@ -1,5 +1,4 @@
 import type { OfficeSelection } from '../../office/viewer/adapter.js';
-import { useDocumentPreviewCopy } from '../copy.js';
 
 /** The paragraph that is pointed at. Word's own viewer only draws a caret, which nobody sees after pressing. */
 export function OfficeParagraphFrame({ rects }: Readonly<{ rects: OfficeSelection['rects'] }>) {
@@ -13,13 +12,4 @@ export function OfficeParagraphFrame({ rects }: Readonly<{ rects: OfficeSelectio
     }
     return frames.map((rect, index) => <div key={index} className="office-paragraph-frame" aria-hidden data-testid="office-paragraph-frame"
         style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }} />);
-}
-
-/** What was there: whole, in the letters of a letter, under the page, so nothing covers the page itself. */
-export function OfficeParagraphBefore({ text }: Readonly<{ text: string }>) {
-    const copy = useDocumentPreviewCopy();
-    return <div className="office-paragraph-before" data-testid="office-paragraph-before">
-        <small>{copy('officePage.before')}</small>
-        <p tabIndex={0}>{text || copy('officePage.empty')}</p>
-    </div>;
 }

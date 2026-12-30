@@ -1,4 +1,4 @@
-import { createElement, useLayoutEffect, useSyncExternalStore, type ComponentProps } from 'react';
+import { createElement, useLayoutEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DocxEditorProps, DocxEditorRef, DocxPluginDefinition } from '@betteroffice/docx-react';
 import type { Document } from '@betteroffice/docx/types/document';
@@ -7,25 +7,37 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { OfficePlace } from '../address.js';
 import { docxParagraphAt, docxParagraphIndex } from '../docxAddress.js';
 import { docxTyping } from '../typing/docx.js';
-import type { CreateOfficeAdapter, OfficeMark, OfficeRect, OfficeSelection, OfficeTextLook } from './adapter.js';
+import type { CreateOfficeAdapter, OfficeMark, OfficeParagraphName, OfficeRect, OfficeSelection, OfficeTextLook } from './adapter.js';
+import { wordParagraphName } from './wordNames.js';
 
 type DocxPlace = Extract<OfficePlace, { format: 'docx' }>;
 type DocxMark = OfficeMark & { place: DocxPlace };
-type DocxOverlayProps = ComponentProps<NonNullable<DocxPluginDefinition<null>['overlay']>>;
+type DocxOverlayProps = ComponentProps<NonNullable<DocxPluginDefinition<readonly KeptSpace[]>['overlay']>>;
 type MountedEditor = { element: HTMLDivElement; root: Root };
 type WordStyleResolver = ReturnType<typeof import('@betteroffice/docx/styles').createStyleResolver>;
 type WordUtils = typeof import('@betteroffice/docx/utils');
 type WordLook = Omit<OfficeTextLook, 'rect' | 'padding'> & {
     margins?: Readonly<{ left: number; right: number }>;
+    columnWidth: number;
 };
+type WordFormatting = { document: Document; styles: WordStyleResolver; utils: WordUtils };
+/** Room in the letter for a paragraph as it was, in pixels at zoom 1. */
+type KeptSpace = { paragraph: number; sessionId: string; height: number };
 
 const scrollSelector = '.docx-editor__scroll-container';
 const overlaySelector = '[data-plugin-overlays]';
 const defaultPageMarginTwips = 1440;
+const defaultPageWidthTwips = 12240;
+const defaultColumnSpaceTwips = 720;
+const beforeGap = 6;
+
+function storyParagraph(paragraph: number) {
+    const { story, paraId } = docxParagraphAt(paragraph);
+    return { story, paraId };
+}
 
 function paragraphAnchor(place: DocxPlace, sessionId: string) {
-    const { story, paraId } = docxParagraphAt(place.paragraph);
-    return { kind: 'paragraph', paragraph: { kind: 'session', sessionId, story, paraId } } as const;
+    return { kind: 'paragraph', paragraph: { kind: 'session', sessionId, ...storyParagraph(place.paragraph) } } as const;
 }
 
 function paragraphLook(document: Document, styles: WordStyleResolver, utils: WordUtils, paragraph: number): WordLook | undefined {
@@ -50,7 +62,13 @@ function paragraphLook(document: Document, styles: WordStyleResolver, utils: Wor
         return hex && `#${hex}`;
     };
     const alignment = format.alignment;
+    const marginLeft = (section?.marginLeft ?? defaultPageMarginTwips) + (section?.gutter ?? 0);
+    const marginRight = section?.marginRight ?? defaultPageMarginTwips;
+    const columns = section?.columnCount ?? 1;
+    const inner = (section?.pageWidth ?? defaultPageWidthTwips) - marginLeft - marginRight;
     return {
+        columnWidth: utils.twipsToPixels((inner - (columns - 1) * (section?.columnSpace ?? defaultColumnSpaceTwips)) / columns
+            - (format.indentLeft ?? 0) - (format.indentRight ?? 0)),
         align: alignment === 'both' ? 'justify' : alignment === 'left' || alignment === 'right' || alignment === 'center' ? alignment : undefined,
         fontFamily: font.ascii ?? font.hAnsi,
         fontSize: text.fontSize === undefined ? undefined : utils.halfPointsToPixels(text.fontSize),
@@ -60,22 +78,23 @@ function paragraphLook(document: Document, styles: WordStyleResolver, utils: Wor
         background: cssColor(format.shading?.fill ?? section?.background?.color),
         direction: format.bidi === undefined ? undefined : format.bidi ? 'rtl' : 'ltr',
         lineHeight: format.lineSpacingRule === 'exact' && format.lineSpacing !== undefined ? utils.twipsToPixels(format.lineSpacing) : undefined,
-        ...((section?.columnCount ?? 1) === 1 && {
+        ...(columns === 1 && {
             margins: {
-                left: utils.twipsToPixels((section?.marginLeft ?? defaultPageMarginTwips) + (section?.gutter ?? 0) + (format.indentLeft ?? 0)),
-                right: utils.twipsToPixels((section?.marginRight ?? defaultPageMarginTwips) + (format.indentRight ?? 0)),
+                left: utils.twipsToPixels(marginLeft + (format.indentLeft ?? 0)),
+                right: utils.twipsToPixels(marginRight + (format.indentRight ?? 0)),
             },
         }),
     };
 }
 
-export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, onMissingFonts }) => {
+export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, onMissingFonts, beforeLabel }) => {
     let active: MountedEditor | undefined;
     let api: DocxEditorRef | undefined;
+    let readFormatting: (() => Promise<WordFormatting>) | undefined;
     let edition: AbortController | undefined;
     let disposed = false;
     let selection: OfficeSelection | null = null;
-    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook } = {
+    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook> } = {
         sessionId: null, place: null, marks: [],
     };
     const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
@@ -95,8 +114,42 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         for (const listener of selectionListeners) listener(selection);
     }
 
+    /** The paragraph as it was, under the new one: the layout keeps its height free, so it covers nothing. Each new layout mounts it again. */
+    function Befores({ context, geometry, sessionId, marks, looks }: DocxOverlayProps & {
+        sessionId: string; marks: readonly DocxMark[]; looks: ReadonlyMap<number, WordLook>;
+    }) {
+        const box = useRef<HTMLDivElement>(null);
+        const zoom = geometry.layout.zoom;
+        useLayoutEffect(() => {
+            const spaces: KeptSpace[] = [...box.current?.children ?? []].map(element => ({
+                paragraph: Number((element as HTMLElement).dataset.paragraph), sessionId,
+                height: Math.ceil((element as HTMLElement).offsetHeight / zoom) + beforeGap,
+            }));
+            if (JSON.stringify(spaces) !== JSON.stringify(context.state)) void context.run(current => { current.setState(spaces); });
+        });
+        return createElement('div', { ref: box }, marks.map(mark => {
+            const look = looks.get(mark.place.paragraph);
+            if (!look) return null;
+            const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
+            const last = located.ok ? located.rects.at(-1) : undefined;
+            const page = last && geometry.getPageRect(last.pageIndex);
+            const reserved = context.state.some(space => space.paragraph === mark.place.paragraph && space.sessionId === sessionId);
+            return createElement('div', {
+                key: mark.place.paragraph, className: 'office-docx-before', 'data-testid': 'office-paragraph-before',
+                'data-paragraph': mark.place.paragraph, 'data-current': mark.current, dir: look.direction,
+                style: {
+                    position: 'absolute', pointerEvents: 'none', width: look.columnWidth * zoom, fontSize: (look.fontSize ?? 16) * zoom * .82, fontFamily: look.fontFamily,
+                    left: last ? look.margins && page ? page.x + look.margins.left * zoom
+                        : Math.min(...(located.ok ? located.rects : [last]).map(({ x }) => x)) : 0,
+                    top: last ? last.y + last.height + beforeGap * zoom : 0,
+                    visibility: last && reserved ? undefined : 'hidden',
+                },
+            }, createElement('small', null, beforeLabel), createElement('p', null, mark.beforeText ?? String(mark.before)));
+        }));
+    }
+
     function Overlay({ context, geometry, mount }: DocxOverlayProps & { mount: MountedEditor }) {
-        const { sessionId, place, marks, paragraphLook } = useSyncExternalStore(subscribeLayers, readLayers);
+        const { sessionId, place, marks, paragraphLook, paragraphName, markLooks } = useSyncExternalStore(subscribeLayers, readLayers);
         const current = active === mount && context.snapshot.layout?.id === geometry.layout.id;
         const selected = current && place && sessionId ? geometry.getAnchorGeometry(paragraphAnchor(place, sessionId)) : null;
         useLayoutEffect(() => {
@@ -116,7 +169,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 `.layout-page-mirror[data-page-index="${first.pageIndex}"] .layout-paragraph[data-para-id="${docxParagraphAt(place.paragraph).paraId}"]`,
             );
             const run = mirror?.querySelector<HTMLElement>('.layout-run-text:not(.layout-list-marker)');
-            const { margins, ...format } = paragraphLook ?? {};
+            const { margins, ...format }: Partial<WordLook> = paragraphLook ?? {};
             const fontSize = run?.style.fontSize ? Number.parseFloat(run.style.fontSize) : format.fontSize;
             const fontWeight = run?.style.fontWeight;
             let rect: OfficeRect | undefined;
@@ -137,10 +190,13 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 lineHeight: format.lineHeight === undefined ? undefined : format.lineHeight * zoom,
                 rect,
             };
-            publish({ kind: 'paragraph', place, rects, look });
+            publish({ kind: 'paragraph', place, rects, look, ...(paragraphName && { paragraph: paragraphName }) });
         });
         if (!current || !sessionId) return null;
-        return marks.flatMap(mark => {
+        const changed = marks.filter(mark => mark.kind === 'change' && (mark.beforeText ?? mark.before));
+        return [changed.length > 0 && !markLooks ? null : createElement(Befores, {
+            key: 'before', context, geometry, sessionId, marks: changed, looks: markLooks ?? new Map(),
+        }), ...marks.flatMap(mark => {
             const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
             if (!located.ok) return [];
             return located.rects.map(({ x, y, width, height }, index) => createElement('div', {
@@ -148,7 +204,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 'data-kind': mark.kind, 'data-paragraph': mark.place.paragraph, 'data-current': mark.current,
                 style: { position: 'absolute', pointerEvents: 'none', left: x, top: y, width, height },
             }));
-        });
+        })];
     }
 
     function editor() {
@@ -200,7 +256,12 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             }
             const mount = { element, root: createRoot(container.appendChild(element)) };
             let latestRead = 0;
-            let formatting: Promise<{ document: Document; styles: WordStyleResolver; utils: WordUtils } | undefined> | undefined;
+            let formatting: Promise<WordFormatting> | undefined;
+            const readOwnFormatting = (instance: DocxEditorRef) => formatting ??= Promise.all([
+                instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
+            ]).then(([{ document }, { createStyleResolver }, utils]) => ({
+                document, styles: createStyleResolver(document.package.styles), utils,
+            }));
             async function select(paraId?: string | null) {
                 const instance = api;
                 if (!instance || opening.aborted) return;
@@ -213,20 +274,24 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 if (opening.aborted || revision !== latestRead) return;
                 const resolved = result?.ok ? result.paragraphs[0] : undefined;
                 const place: DocxPlace | null = paragraph !== null && resolved ? { format: 'docx', paragraph, text: resolved.text } : null;
-                const source = place ? await (formatting ??= Promise.all([
-                    instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
-                ]).then(([{ document }, { createStyleResolver }, utils]) => ({
-                    document, styles: createStyleResolver(document.package.styles), utils,
-                })).catch(() => undefined)) : undefined;
+                const source = place ? await readOwnFormatting(instance).catch(() => undefined) : undefined;
                 if (opening.aborted || revision !== latestRead) return;
                 updateLayers({
                     ...layers, place,
                     paragraphLook: place && source ? paragraphLook(source.document, source.styles, source.utils, place.paragraph) : undefined,
+                    paragraphName: place && source ? wordParagraphName(source.document, source.styles, place.paragraph) : undefined,
                 });
                 if (!place) publish(null);
             }
             const plugins = [defineDocxPlugin({
-                id: 'happier-office', createState: () => null,
+                id: 'happier-office', createState: (): readonly KeptSpace[] => [],
+                reservations: ({ state, snapshot }) => state.length === 0 ? null : {
+                    version: snapshot.version,
+                    items: state.map(({ paragraph, sessionId, height }) => ({
+                        id: `before-${paragraph}`, kind: 'block', side: 'after', height,
+                        anchor: { kind: 'paragraph', paragraph: { kind: 'session', sessionId, ...storyParagraph(paragraph) } },
+                    })),
+                },
                 overlay: props => createElement(Overlay, { ...props, mount }),
                 async onEvent(_context, event) {
                     if (event.type === 'document-change') formatting = undefined;
@@ -263,10 +328,11 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                                 }
                                 active = mount;
                                 api = instance;
+                                readFormatting = () => readOwnFormatting(instance);
                                 element.style.removeProperty('visibility');
                                 element.inert = false;
                                 if (old) unmount(old);
-                                updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined });
+                                updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined, paragraphName: undefined });
                                 finish();
                                 if (previousPlace) void select(docxParagraphAt(previousPlace.paragraph).paraId).catch(() => {
                                     if (!opening.aborted) publish(null);
@@ -300,7 +366,20 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             }
         },
         mark(marks) {
-            updateLayers({ ...layers, marks: marks.filter((mark): mark is DocxMark => mark.place.format === 'docx') });
+            const docxMarks = marks.filter((mark): mark is DocxMark => mark.place.format === 'docx');
+            updateLayers({ ...layers, marks: docxMarks, markLooks: undefined });
+            void readFormatting?.().then(({ document, styles, utils }) => {
+                if (layers.marks !== docxMarks) return;
+                updateLayers({ ...layers, markLooks: new Map(docxMarks.flatMap(({ place: { paragraph } }) => {
+                    const look = paragraphLook(document, styles, utils, paragraph);
+                    return look ? [[paragraph, look] as const] : [];
+                })) });
+            }).catch(() => undefined);
+        },
+        async nameParagraph(place) {
+            if (place.format !== 'docx' || !readFormatting) return undefined;
+            const { document, styles } = await readFormatting();
+            return wordParagraphName(document, styles, place.paragraph);
         },
         async save() {
             const bytes = await editor().save();
