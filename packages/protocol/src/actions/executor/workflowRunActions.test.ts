@@ -5601,7 +5601,11 @@ definition:
     expect(accepted).toMatchObject({ kind: 'available', content: { origin: { kind: 'direct', originSessionId: 'origin-1', actionRequestAttributionV1,
       actionPolicy: { surface: 'ui', authority: 'present_user', actionsSettings: { v: 1, actions: actionsSettings.actions },
         approvalProfileId: 'profile:review', approvalProfileTeamOrGroupDerived: true } },
-      materializedLeaves: [{ engineBindings: { selections: engines.map(value => ({ value, selection: { agentTarget: value.agentTarget, approvalProfileId: 'profile:review' } })) } }] } });
+      materializedLeaves: [{ engineBindings: { selections: engines.map(value => ({ value, selection: { agentTarget: value.agentTarget } })) } }] } });
+    // The start's profile stays with the Run; each new Session picks its own defaults.
+    if (accepted.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+    const { selections } = accepted.content.materializedLeaves[0]!.engineBindings!;
+    expect(selections.map(({ selection }) => selection.approvalProfileId)).toEqual([undefined, undefined]);
     await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'existing' });
   });
   it.each(['plain', 'e2ee'] as const)('decodes each large accepted snapshot once per Run list open (%s)', async mode => {
