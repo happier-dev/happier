@@ -66,9 +66,11 @@ export function readSessionCreationTerminalSpawnErrorDetail(
     return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED,
       code: error.code, reason: error.reason };
   }
-  if (error instanceof SessionInitialAccessServerError
-    || (error instanceof SessionInitialAccessEnvelopeHostError && error.code === 'session_access_subject_ineligible')) {
+  if (error instanceof SessionInitialAccessServerError) {
     return { kind: 'session_creation_access_refused', code: error.code };
+  }
+  if (error instanceof SessionInitialAccessEnvelopeHostError && error.code === 'session_access_subject_ineligible') {
+    return { kind: 'session_creation_access_refused', code: 'session_access_subject_ineligible' };
   }
   if (error instanceof SessionCreationInitialTriggerError) {
     return { kind: 'session_creation_initial_trigger_refused', code: error.code };
