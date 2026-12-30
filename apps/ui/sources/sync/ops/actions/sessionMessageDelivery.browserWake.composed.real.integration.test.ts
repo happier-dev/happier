@@ -205,6 +205,10 @@ it.each([
             select: { localId: true, createdAt: true } });
         expect(queued).toEqual([{ localId: 'after-stop', createdAt: expect.any(Date) }]);
         await db.machine.update({ where: { id: machine.id }, data: { active: true, lastActiveAt: new Date() } });
+        // Send now is the person's newest wish: the start counts from when they pressed it.
+        const { pendingActivationRequestedAt } = await db.session.findUniqueOrThrow({ where: { id: session.id },
+            select: { pendingActivationRequestedAt: true } });
+        const personMessageAt = entry === 'Send now' ? pendingActivationRequestedAt!.getTime() : queued[0]!.createdAt.getTime();
         await runWithServerHttpBaseUrl(origin, () => recoverPendingSessionActivations({
             token: daemonToken, warn: (_message, _input, error) => { throw error; },
             activate: async input => {
@@ -220,7 +224,7 @@ it.each([
                 expect(outcome).toEqual(entry === 'missing installation' ? { status: 'not-needed', reason: 'held' } : { status: 'activated' });
             },
         }));
-        expect(resumed).toEqual(starts ? [{ sessionId: session.id, personMessageAt: queued[0]!.createdAt.getTime() }] : []);
+        expect(resumed).toEqual(starts ? [{ sessionId: session.id, personMessageAt }] : []);
         if (upgraded || entry === 'Send now') {
             const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
             const { materializeNextPendingMessage } = await import('../../../../../server/sources/app/session/pending/materializeNextPendingMessage');
