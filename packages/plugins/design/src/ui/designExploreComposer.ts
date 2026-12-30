@@ -40,12 +40,16 @@ export function createDesignExploreComposer(
                 throw new PluginError({ code: 'conflict',
                     message: say('plugins.design.ui.yourMessageAlreadyHasText', 'Your message already has text. Send or clear it, then try again.') });
             }
-            const active = current.explore?.previous;
-            if (recovery?.restore && active && (active.runId !== next.previous.runId
-                || (active.recoveryRunId !== undefined && active.recoveryRunId !== next.previous.recoveryRunId))) {
+            const active = current.explore;
+            // Edit Brief restores a request with no parts. Keep the current picks available to Send.
+            if (recovery?.restore && active && (
+                (next.previous.editBrief && active.parts.length > 0)
+                || active.previous.runId !== next.previous.runId
+                || (active.previous.recoveryRunId !== undefined && active.previous.recoveryRunId !== next.previous.recoveryRunId)
+            )) {
                 throw new PluginError({ code: 'conflict', message: composerChanged() });
             }
-            const existing = recovery?.restore ? undefined : current.explore;
+            const existing = recovery?.restore ? undefined : active;
             const parts = new Map((existing?.parts ?? []).map(part => [designExplorePartKey(part), part]));
             for (const part of next.parts) parts.set(designExplorePartKey(part), part);
             const draft: DesignExploreAttachmentValue = existing

@@ -3714,6 +3714,118 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(accepted).not.toHaveProperty('request.note');
     });
 
+    it.each(['the prior round', 'the same recovery'] as const)(
+        'sends the newer Explore picks from %s after reopening an Edit Brief conflict', async origin => {
+            const { native, hostApi } = await mixedDesigns();
+            const previous = { runId: 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac', round: 1 };
+            const addresses = [pinned('destination'), pinned('first')];
+            const acceptedInputs = (address: typeof addresses[number], brief: string, mode: 'styles' | 'approaches') => ({
+                target: { ref: address.ref, revision: address.revision, frames: [{ frameId, frameRevision: 1 }] },
+                mode, engines: ['agent:happier.agent.codex/codex'], judgeSelection: [],
+                request: { brief, references: [], partLines: [] },
+            });
+            const parent = acceptedInputs(addresses[0]!, 'Compare the plans', 'styles');
+            const child = { ...acceptedInputs(addresses[1]!, 'Compare the prices', 'approaches'), previous,
+                previousBoardItemId: previous.runId };
+            const variants = addresses.map(({ ref, revision }, index) => ({ index, status: 'completed',
+                results: { variant: { variant: { ...ref, revision }, frameIds: [frameId] } } }));
+            const parentRun = get({ finished: true, inputs: parent, output: { variants } });
+            const childRun = get({ finished: true, inputs: child });
+            let accepted: unknown;
+            async function execute(id: string, value: unknown) {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                    const requested = (value as { runId: string }).runId;
+                    if (requested === runId) return { ...childRun, run: { ...childRun.run, state: 'failed', errorCode: 'workflow_input_too_large' } };
+                    expect(requested).toBe(previous.runId);
+                    return { ...parentRun, run: { ...parentRun.run, id: previous.runId } };
+                }
+                if (id === 'session.board.get') return { layout: null };
+                if (id === WORKFLOW_RUN_START_ACTION_ID_V1) {
+                    accepted = (value as { inputs: unknown }).inputs;
+                    return { kind: 'started' };
+                }
+                return hostApi.executeAction!(id, value as import('@happier-dev/plugin-sdk').JsonValue);
+            }
+            let snapshot: ComposerSnapshotV1 = {
+                revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+                references: [], attachments: [], layout: 'wrap',
+                capabilities: { text: true, references: true, attachments: true, submit: true },
+                state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+            };
+            const host: typeof hostApi = {
+                ...hostApi, executeAction: execute as NonNullable<typeof hostApi.executeAction>,
+                readComposer: async () => ({ status: 'ready', snapshot }),
+                async applyComposer(ref, input) {
+                    expect(ref).toEqual(snapshot.ref);
+                    const transaction = ComposerTransactionV1Schema.parse(input);
+                    expect(transaction.expectedRevision).toBe(snapshot.revision);
+                    for (const op of transaction.operations) {
+                        if (op.kind === 'attachment.add') {
+                            expect(snapshot.attachments).toHaveLength(0);
+                            snapshot = { ...snapshot, attachments: [{ ...op.value, v: 1, instanceId: 'explore', availability: { status: 'ready' },
+                                attachment: { pluginId: DESIGN_PLUGIN_ID, localId: op.attachmentLocalId },
+                                presentation: { ...op.value.presentation, typeLabel: 'Design selection' } }] };
+                        } else if (op.kind === 'attachment.update') {
+                            const [badge] = snapshot.attachments;
+                            expect(op.instanceId).toBe(badge?.instanceId);
+                            snapshot = { ...snapshot, attachments: [{ ...badge!, value: op.update.value,
+                                presentation: { ...badge!.presentation, ...op.update.presentation } }] };
+                        } else if (op.kind === 'text.set') {
+                            snapshot = { ...snapshot, text: op.text };
+                        }
+                    }
+                    snapshot = { ...snapshot, revision: snapshot.revision + 1 };
+                    return { status: 'applied', revision: snapshot.revision };
+                },
+                focusComposer: async () => ({ status: 'focused' }),
+            };
+            const reediting = origin === 'the same recovery';
+            const recovery = await mountJourney(runId, host);
+            if (reediting) await recovery.click('Edit Brief');
+            const panel = await mountJourney(previous.runId, host);
+            await panel.click('Select parts');
+            await panel.pick(['ArrowDown', ' ']);
+            await act(async () => findVariantTab(panel.element, 2)!.click());
+            await panel.pick(['ArrowDown', ' ']);
+            await panel.click('Explore again');
+            expect(selectedIn(panel, 1) + selectedIn(panel, 2)).not.toContain('selected');
+            const keep = addresses.map(address => ({ ...address, nodeIds: ['card'] }));
+            expect(designExploreDispatchContext(DesignExploreAttachmentValueSchema.parse(snapshot.attachments[0]?.value)).keep).toEqual(keep);
+            const note = 'Show a clearer comparison';
+            if (reediting) snapshot = { ...snapshot, revision: snapshot.revision + 1, text: note };
+            await recovery.click('Edit Brief');
+            await act(async () => { panel.close(); recovery.close(); });
+            const reopened = await mountJourney(previous.runId, host);
+            expect(selectedIn(reopened, 1) + selectedIn(reopened, 2)).not.toContain('selected');
+
+            const [badge] = snapshot.attachments;
+            const sent = SessionInputHandoffInputV1Schema.parse({
+                v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [targetSession] } },
+                delivery: 'send', idempotencyKey: 'send-reopened-explore', input: { text: snapshot.text, attachments: [{
+                    attachmentLocalId: badge!.attachment.localId,
+                    value: { key: badge!.key, value: badge!.value, presentation: { label: badge!.presentation.label } },
+                }] },
+            });
+            await runSessionInputHandoffV1(sent, { async send({ input }) {
+                const [resolved] = (await native.resolveAttachment(input.attachments![0]!)).attachments;
+                if (resolved?.status !== 'ready' || !resolved.context) throw new Error('The receiving Agent did not get the Explore badge');
+                const { request: _request, keep, ...badge } = JSON.parse(resolved.context);
+                const { mode, previous } = DesignExploreAttachmentValueSchema.parse(badge);
+                await designPanelStartAction.run({ sessionId: targetSession.sessionId, mode, previous, keep, note: input.text }, {
+                    accountScope: scoped, plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+                    sessionTargetsV1: { targets: [targetSession] }, services: { actions: { execute } },
+                } as unknown as PluginAccountActionContext);
+                return { ok: true, result: { status: 'accepted', localId: 'send-reopened-explore' } };
+            } }, { resolvedSession: targetSession });
+            const source = reediting ? child : parent;
+            expect(accepted).toMatchObject({ previous, target: source.target, mode: source.mode, request: {
+                brief: reediting ? note : source.request.brief, references: keep,
+            } });
+            expect(accepted).not.toHaveProperty('request.note');
+            expect(snapshot.text).toBe(reediting ? note : '');
+        },
+    );
+
     it('opens the exact Session when Explore cannot reach its composer and keeps the selected parts', async () => {
         const native = await createDesignMixFixture({ targetSession });
         onTestFinished(native.dispose);
