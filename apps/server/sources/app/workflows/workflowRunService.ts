@@ -1031,8 +1031,8 @@ export async function endRefusedManagedWorkflowRunStart(input: Readonly<{
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-end-refused-start' });
 }
 
-/** Publishes the initial change cursor for a newly admitted Automation-origin Workflow Run. */
-export async function publishAdmittedAutomationWorkflowRunChangeTx(tx: Tx, params: Readonly<{
+/** Publishes an Automation-origin Workflow Run summary change to its owner. */
+export async function publishOwnedAutomationWorkflowRunSummaryChangeTx(tx: Tx, params: Readonly<{
     accountId: string;
     runId: string;
     automationId: string;

@@ -40,7 +40,7 @@ import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/a
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { readAccountScopedWritesRejectionInTx, type AccountScopedWrite, type AccountScopedWritePolicyChanged } from "@/app/encryption/accountScopedWritePolicy";
 import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMachineRouting';
-import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
+import { publishOwnedAutomationWorkflowRunSummaryChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
@@ -1165,7 +1165,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         return { kind: "admitted", run };
     }
     if (workflowCustodyState !== null || automation.cloudJobKind === "data_view_run") {
-        await publishAdmittedAutomationWorkflowRunChangeTx(params.tx, {
+        await publishOwnedAutomationWorkflowRunSummaryChangeTx(params.tx, {
             accountId: params.accountId,
             runId: run.id,
             automationId: request.automationId,

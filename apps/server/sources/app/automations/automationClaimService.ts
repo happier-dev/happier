@@ -19,7 +19,7 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { projectWorkflowRunKeysFromOwnerInTx } from "@/app/workflows/workflowRunAccess";
-import { projectWorkflowRunSummary } from "@/app/workflows/workflowRunService";
+import { projectWorkflowRunSummary, publishOwnedAutomationWorkflowRunSummaryChangeTx } from "@/app/workflows/workflowRunService";
 import { readPressedWorkflowPickupRefusalInTx } from "@/app/workflows/workflowRunHeldByMachine";
 import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
@@ -541,7 +541,7 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
             where: scope,
             select: {
                 ...automationRunItemSelect, automationScopeCaptured: true, automationScopeSessionId: true,
-                workflowCheckpointEnvelope: true,
+                workflowCheckpointEnvelope: true, sourceArtifactId: true,
                 automation: { select: { updatedAt: true, armedWorkflowGrant: true, templateCiphertext: true } },
                 assignments: { select: { machineId: true, restrictedRunGrant: true } },
             },
@@ -574,6 +574,11 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
             });
             if (changed.count !== 1) return { error: "currentness_conflict" } as const;
             const restored = { ...run, ...restoreFields, revision: expectedRevision + 1 };
+            if (restored.workflowCustodyState !== null) {
+                await publishOwnedAutomationWorkflowRunSummaryChangeTx(tx, {
+                    accountId, runId, automationId: restored.automationId, sourceArtifactId: candidate.sourceArtifactId,
+                });
+            }
             const cursor = await markRunPickupChangedTx(tx, { accountId, automationId: restored.automationId, runId });
             await publishQueuedRunWakesInTx(tx, { accountId, run: restored, cursor });
             afterTx(tx, () => emitAutomationRunTransition({
