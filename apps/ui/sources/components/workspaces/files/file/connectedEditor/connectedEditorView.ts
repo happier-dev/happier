@@ -79,8 +79,12 @@ export function resolveConnectedEditorView(state: ConnectedEditorState): Connect
         case 'ended': break;
     }
     const { outcome } = state;
-    if (outcome.kind === 'saved') return viewer({ kind: 'saved' });
-    if (outcome.kind === 'unchanged') return viewer(null);
+    switch (outcome.kind) {
+        case 'saved': return viewer({ kind: 'saved' });
+        case 'unchanged': return viewer(null);
+        case 'refused':
+        case 'stopped': break;
+    }
     if (outcome.recovery) return { kind: 'twoVersions', recovery: outcome.recovery,
         changed: outcome.kind === 'refused' && SAVED_FIRST_CODES.includes(outcome.code), stopped: outcome.kind === 'stopped' };
     if (outcome.kind === 'stopped') return viewer({ kind: 'stopped', lastSave: outcome.lastSave });

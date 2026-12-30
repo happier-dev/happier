@@ -153,7 +153,7 @@ export async function startOfficeStandInVendor(testDir: string, editions: Readon
             const browserId = randomUUID();
             let pending: Uint8Array | undefined;
             let timestamp = info.LastModifiedTime;
-            async function save(exit: boolean) {
+            const save = async (exit: boolean) => {
                 if (!pending) return null;
                 const bytes = pending;
                 const reply = await sendWopi(contents, accessToken, upstream, { override: 'PUT', lock, bytes, timestamp, exit });
@@ -164,7 +164,7 @@ export async function startOfficeStandInVendor(testDir: string, editions: Readon
                     if (pending === bytes) pending = undefined;
                 }
                 return { status: reply.status, ...(details?.COOLStatusCode === undefined ? {} : { conflictCode: details.COOLStatusCode }) };
-            }
+            };
             browsers.set(browserId, {
                 enqueue(value) {
                     pending = editions.get(value);

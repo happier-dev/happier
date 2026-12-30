@@ -39,7 +39,7 @@ export function ConnectedEditorStageView(props: ConnectedEditorStageViewProps) {
                 size="band"
                 title={props.fileName}
                 leading={phone ? undefined : <FileIcon fileName={props.fileName} size={18} appearance="line" />}
-                line={{ segments: editor.title === host ? [{ text: host }] : [{ text: editor.title, emphasis: true }, { text: host }] }}
+                line={{ segments: editor.title === host ? [host] : [{ text: editor.title, emphasis: true }, host] }}
                 navigation={phone ? { onBack: props.onLeave, includeTopInset: true } : undefined}
                 actions={stage.kind === 'closing' ? undefined
                     : <ToolbarButton testID="connected-editor-close" label={t('common.close')} onPress={props.onClose} />}

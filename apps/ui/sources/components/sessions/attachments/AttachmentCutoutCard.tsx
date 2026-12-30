@@ -21,10 +21,10 @@ export type AttachmentCutoutCardProps = Readonly<{
     filePath?: string;
     accessibilityLabel?: string;
     onPress?: () => void;
-    previewRef?: React.Ref<HappierFocusable>;
+    previewRef?: (target: HappierFocusable | null) => void;
     previewTestID?: string;
     onRemove?: () => void;
-    removeRef?: React.Ref<HappierFocusable>;
+    removeRef?: (target: HappierFocusable | null) => void;
     removeAccessibilityLabel?: string;
     removeTestID?: string;
     onLayout?: ViewProps['onLayout'];

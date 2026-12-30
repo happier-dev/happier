@@ -523,7 +523,7 @@ describe('enableServeUi (mountRoot)', () => {
     // routing and HTTP transport all use their real owners.
     const { exportWebPayloadToArtifactPayloadDir }: {
       exportWebPayloadToArtifactPayloadDir(options: {
-        uiDir: string; payloadDir: string; env: NodeJS.ProcessEnv;
+        uiDir: string; payloadDir: string; env: Record<string, string | undefined>;
         expoExecImpl(options: { args: string[] }): Promise<void>;
       }): Promise<string>;
     } = await import(new URL('../../../../../stack/scripts/build/build_web_artifact.mjs', import.meta.url).href);

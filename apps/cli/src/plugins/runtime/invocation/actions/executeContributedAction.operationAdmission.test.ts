@@ -159,18 +159,18 @@ it.each(['close', 'cancel', 'reload'] as const)('keeps App acceptance private th
     });
   const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
     actionRequestId: requestId, runtimeAccountId: scope.accountId, serverId: 'home' } satisfies ActionExecutorContext;
-  const invoke = (actionContext: ActionExecutorContext) => executeContributedAction({
-    runtimeRegistry: runtime, actionId: 'acme.private-operation/inspect', input: {}, approvalContext: actionContext,
-    context: { ...actionContext, observePluginExecution: host.observePluginExecution, signal: caller.signal },
+  const invoke = () => executeContributedAction({
+    runtimeRegistry: runtime, actionId: 'acme.private-operation/inspect', input: {}, approvalContext: context,
+    context: { ...context, observePluginExecution: host.observePluginExecution, signal: caller.signal },
     actionsSettings: { v: 1, actions: {} } });
   try {
     await writeFile(join(directory, name), original);
-    const first = await invoke(context);
+    const first = await invoke();
     expect(first.matched && (first.result.ok ? 'accepted' : first.result.errorCode)).toBe('accepted');
     expect(first).toMatchObject({ matched: true, result: { ok: true, result: launched } });
     const writer = checkout.writer;
     if (!writer) throw new Error('Expected the original writer');
-    await expect(invoke(context)).resolves.toMatchObject({ matched: true, result: { ok: true,
+    await expect(invoke()).resolves.toMatchObject({ matched: true, result: { ok: true,
       result: { status: 'accepted', operationId } } });
     expect(host.store.get(scope, operationId)).toMatchObject({ state: 'running', progress: { label: 'Editing' } });
     expect(JSON.stringify(host.store.get(scope, operationId))).not.toContain('https://editor.test');

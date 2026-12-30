@@ -3325,7 +3325,7 @@ class Sync {
     }
 
     public getSessionAttachmentTransferContext(sessionId: string, options?:
-        | Readonly<{ purpose: 'attachmentPreview'; target?: ExactSessionMachineTargetIdentity }>
+        | Readonly<{ purpose: 'attachmentPreview'; target?: ExactSessionMachineTargetIdentity; machineId?: undefined }>
         | Readonly<{ purpose: 'attachmentUpload'; target: ExactSessionMachineTargetIdentity; machineId?: string }>
     ): SessionAttachmentTransferContext | undefined {
         const scope = this.embedSessionScope;

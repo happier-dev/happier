@@ -17,6 +17,7 @@ import { OfficeSelectionDragReferenceSchema } from '../../../plugins/document-pr
 import type { OfficeSelectionAttachmentValue } from '../../../plugins/document-previews/src/office/composer/officeSelectionAttachment';
 import type { OfficeChange } from '../../../plugins/document-previews/src/office/contracts';
 import { OFFICE_ACTION_REFS } from '../../../plugins/document-previews/src/office/officeActionIds';
+import { PluginUiRendererV2Schema } from '../../../protocol/src/plugins/contributions/ui/v2';
 import { PluginUiUpdateEntityDragDropRequestV1Schema } from '../../../protocol/src/plugins/ui/entityDragDropHost';
 import { PLUGIN_UI_HOST_API_VERSION_V1 } from '../../../protocol/src/plugins/ui/hostApiDefinition';
 import { PluginUiExecuteActionRequestV1Schema } from '../../../protocol/src/plugins/ui/hostApiRequests';
@@ -187,7 +188,7 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
                     controllerKey: Symbol.keyFor(PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY)!,
                     apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                     // Optional for the page; without it nothing can be typed.
-                    methods: [...renderer.requiredHostMethods ?? [], 'saveOpenableContent'],
+                    methods: [...PluginUiRendererV2Schema.parse(renderer).requiredHostMethods ?? [], 'saveOpenableContent'],
                     authorPlugin: { id: manifest.id, version: manifest.version },
                     launchInput: { ...ref, ref, workspaceFile: file },
                     surfaceJson: JSON.stringify(createSurfaceContextFixture({

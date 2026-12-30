@@ -30,7 +30,7 @@ describe('connected editor on a phone', () => {
         const origin = 'https://office.example.test';
         const launch = { editorUrl: `${origin}/edit`, form: { access_token: 'fixture', access_token_ttl: '0' } };
         const onEvent = vi.fn();
-        const screen = await renderScreen(<ConnectedEditorFrame launch={launch} title="Editor" onClose={() => {}} onEvent={onEvent} />);
+        const screen = await renderScreen(<ConnectedEditorFrame testID="connected-editor-frame" launch={launch} title="Editor" onClose={() => {}} onEvent={onEvent} />);
         try {
             const frame = mountWebView.mock.lastCall?.[0];
             expect(frame?.incognito).toBe(os === 'ios');

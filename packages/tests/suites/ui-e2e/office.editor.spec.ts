@@ -429,7 +429,7 @@ for (const { mode, viewport } of variants) {
             const refusedDraft = await workbookFixture('workbook-review-before.xlsx');
             const allDigests = new Set([initialBytes, lastSaveBytes, otherWriterBytes, refusedDraft].map(officeFixtureDigest));
             expect(allDigests.size).toBe(4);
-            const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [] });
+            const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
             daemon = await authenticateAndStartDaemon({
                 page, testDir, cliHomeDir,
                 serverUrl, uiBaseUrl: appUrl, requireMachineControlReady: true,
