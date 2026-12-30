@@ -18096,6 +18096,7 @@ settingsSession: {
       revoked: "存取權限已撤銷。請選擇其他機器。",
       selectionRequired: "請選擇此外掛的執行位置。",
       noMachine: "新增或連接一台機器後即可在此使用。",
+      noMachineWithPlugin: "新增或連接一台裝有此外掛的機器後即可啟用。",
       differentVersions: "版本不同。請選擇要執行的版本。",
       pluginMismatch: "此選擇屬於其他外掛。請清除後重新選擇。",
       noMaterialization: "沒有可用的外掛安裝。",

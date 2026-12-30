@@ -23603,6 +23603,7 @@ settingsSession: {
       revoked: "アクセスが取り消されました。別のマシンを選んでください。",
       selectionRequired: "このプラグインの実行先を選んでください。",
       noMachine: "ここで使うには、マシンを追加するか接続してください。",
+      noMachineWithPlugin: "有効にするには、このプラグインがあるマシンを追加するか接続してください。",
       differentVersions: "バージョンが異なります。実行するバージョンを選んでください。",
       pluginMismatch: "この選択は別のプラグインに属しています。解除して選び直してください。",
       noMaterialization: "利用できるプラグインのインストールがありません。",

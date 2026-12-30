@@ -23503,6 +23503,7 @@ settingsSession: {
             revoked: "Dostęp cofnięty. Wybierz inną maszynę.",
             selectionRequired: "Wybierz, gdzie uruchamiać tę wtyczkę.",
             noMachine: "Dodaj lub połącz maszynę, aby używać tego tutaj.",
+            noMachineWithPlugin: "Dodaj lub połącz maszynę, która ma tę wtyczkę, aby ją włączyć.",
             differentVersions: "Różne wersje. Wybierz wersję do uruchomienia.",
             pluginMismatch: "Ten wybór należy do innej wtyczki. Wyczyść go i wybierz ponownie.",
             noMaterialization: "Brak dostępnej instalacji wtyczki.",

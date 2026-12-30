@@ -23684,6 +23684,7 @@ settingsSession: {
       revoked: "Acceso revocado. Elige otra máquina.",
       selectionRequired: "Elige dónde se ejecuta este plugin.",
       noMachine: "Añade o conecta una máquina para usarlo aquí.",
+      noMachineWithPlugin: "Añade o conecta una máquina que tenga este plugin para activarlo.",
       differentVersions: "Versiones diferentes. Elige la versión que quieres ejecutar.",
       pluginMismatch: "Esta selección pertenece a otro plugin. Bórrala para volver a elegir.",
       noMaterialization: "No hay ninguna instalación del plugin disponible.",

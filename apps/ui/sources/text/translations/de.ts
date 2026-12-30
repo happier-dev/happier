@@ -23805,6 +23805,7 @@ settingsSession: {
         revoked: "Zugriff widerrufen. Wähle einen anderen Rechner.",
         selectionRequired: "Wähle, wo dieses Plugin ausgeführt wird.",
         noMachine: "Füge einen Rechner hinzu oder verbinde einen, um dies hier zu nutzen.",
+        noMachineWithPlugin: "Füge einen Rechner mit diesem Plugin hinzu oder verbinde ihn, um es zu aktivieren.",
         differentVersions: "Unterschiedliche Versionen. Wähle die auszuführende Version.",
         pluginMismatch: "Diese Auswahl gehört zu einem anderen Plugin. Hebe sie auf und wähle erneut.",
         noMaterialization: "Keine Plugin-Installation verfügbar.",

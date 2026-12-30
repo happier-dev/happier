@@ -23314,6 +23314,7 @@ settingsSession: {
       revoked: "访问权限已撤销。请选择其他机器。",
       selectionRequired: "请选择此插件的运行位置。",
       noMachine: "添加或连接一台机器后即可在此使用。",
+      noMachineWithPlugin: "添加或连接一台装有此插件的机器后即可启用。",
       differentVersions: "版本不同。请选择要运行的版本。",
       pluginMismatch: "此选择属于其他插件。请清除后重新选择。",
       noMaterialization: "没有可用的插件安装。",

@@ -26083,6 +26083,7 @@ const enSettingsPlugins = {
     revoked: 'Access revoked. Choose another machine.',
     selectionRequired: 'Choose where this plugin runs.',
     noMachine: 'Add or connect a machine to use this here.',
+    noMachineWithPlugin: 'Add or connect a machine that has this plugin to enable it.',
     differentVersions: 'Different versions. Choose the release to run.',
     pluginMismatch:
       'This selection belongs to a different plugin. Clear it to choose again.',

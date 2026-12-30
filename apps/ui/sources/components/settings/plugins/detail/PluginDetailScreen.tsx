@@ -112,6 +112,9 @@ function PluginDetailCurrentContent(props: Readonly<{
     const closePresetHandoff = React.useCallback(() => setPresetHandoff(null), []);
     // A required plugin this Machine could not get is listed without a version.
     const accountReleaseVersion = installed?.version || props.projection?.version || null;
+    // Its Machine takes the switches above while it answers; the Home enables what ships with Happier while it does not.
+    const enabledByHome = installed?.source.kind === 'bundled' && !state.daemonAdministrationAvailable
+        && state.readOnlySnapshotNotice !== null && state.readOnlySnapshotNotice.reason !== 'refreshing';
     const archiveSettingsUnavailable = (installed?.source.kind ?? props.projection?.provenance?.sourceKind) === 'archive'
         && props.accountAvailability?.readCurrentSettingsDeclaration({ pluginId: props.pluginId })?.kind !== 'available';
     const capabilities = installed ? projectInstalledPluginLifecycleCapabilities(installed) : null;
@@ -269,6 +272,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 <PluginAccountReleaseSelectionSection
                     pluginId={props.pluginId}
                     version={accountReleaseVersion}
+                    enabledByHome={enabledByHome}
                     reader={props.accountAvailability}
                     installedDistribution={installed?.install.trust?.distribution}
                     projection={state.pluginProjectionV2}
@@ -391,10 +395,14 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
             ? props.pluginId
             : null;
     }, [accountAvailability, accountSettingsDeclaration, installed, machineInstallationMissing, projection, props.pluginId]);
+    const included = readBundledPluginName(props.pluginId) !== null;
+    // Only a Machine that has it can enable a plugin Happier does not ship.
+    const noMachineDescription = included ? undefined : t('settingsPlugins.targetSelection.noMachineWithPlugin');
     const accountOnlyReleaseSelection = (
         <PluginAccountReleaseSelectionSection
             pluginId={props.pluginId}
-            version={null}
+            version={included ? accountSettingsDeclaration?.version ?? null : null}
+            enabledByHome={included}
             reader={accountAvailability}
             projection={null}
             daemon={{ serverId: null, serverIdentityId: null, machineId: null }}
@@ -423,7 +431,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     const materializations = accountAvailability?.readMaterializations();
     if (!installed && !projection && state.readOnlySnapshotNotice
         && readPluginNoTargetNeed(state.readOnlySnapshotNotice)?.kind === 'noMachine'
-        && readBundledPluginName(props.pluginId) !== null
+        && included
         && !(materializations?.kind === 'available' && materializations.materializations.some(entry => entry.pluginId === props.pluginId))) {
         return (
             <PluginIncludedDetail pluginId={props.pluginId} title={headerTitle}
@@ -464,6 +472,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     testID="settings.plugins.detail.readOnlySnapshot"
                     notice={state.readOnlySnapshotNotice}
                     noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
+                    noMachineDescription={noMachineDescription}
                     onRetry={state.refreshPluginTruth}
                 />}
                 <PluginDetailTechnicalDetails pluginId={props.pluginId} />
@@ -550,6 +559,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRecovery`}
                 // A machine that is away can't say whether it has the plugin.
                 notice={resolvePluginChipPageNotice(state.readOnlySnapshotNotice) ?? ACCOUNT_RECOVERY_NOTICE}
+                noMachineDescription={noMachineDescription}
                 onRetry={state.refreshPluginTruth}
             />
             {/*
