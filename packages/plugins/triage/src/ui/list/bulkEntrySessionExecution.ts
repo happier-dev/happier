@@ -4,7 +4,6 @@ import type { PluginUiActionExecutionOptions, PluginUiHostApi, PluginUiSessionPl
 import type {
     TriageStartEntrySessionInputV1,
     TriageStartEntrySessionResultV1,
-    TriageTakeTaskV1,
 } from '../../actions/entrySessionProtocol.js';
 import { openLinkedSession } from '../../sessions/entrySessionOpen.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
@@ -39,7 +38,7 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
     destination: Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>;
     sessionDestination: TriageStartEntrySessionInputV1['destination'];
     promptText: string | null;
-    take?: TriageTakeTaskV1;
+    take?: TriageStartEntrySessionInputV1['take'];
 }>): TriageStartEntrySessionInputV1 {
     const first = input.unit.entries[0];
     if (first === undefined) throw new Error('triage:bulk:emptyUnit');

@@ -61,9 +61,11 @@ async function fixture(eventId: string) {
       },
     },
   });
-  const create = async (taskId: string, fields: object) => {
+  const create = async (taskId: string, fields: object, claim?: object) => {
     nextTaskId = taskId;
-    await expect(execute('tasks.internal.create', { fields })).resolves.toMatchObject({ status: 'applied' });
+    const initialReads = reads.length;
+    await expect(execute('tasks.internal.create', { fields, ...(claim ? { claim } : {}) })).resolves.toMatchObject({ status: 'applied' });
+    if (claim !== undefined) reads.length = initialReads;
   };
   await create('blocker', { title: 'Blocker' });
   await create('task', { title: 'Blocked item', blockedBy: ['blocker'] });
@@ -135,11 +137,14 @@ describe('Task event source', () => {
     try {
       expect(await f.observe()).toEqual([]);
       await f.create('new-task', { title: 'New item' });
-      await f.notify('todo.index', 'todo.new-task');
+      await f.create('taken', { title: 'Outside Take', about: { source: { pluginId: 'happier.github', localId: 'tracker' },
+        kindId: 'issue', collisionScope: 'github-connection', entryId: '1' } },
+      { kind: 'take', takeKey: 'take-1', attemptBinding: { sessionId: 'work' } });
+      await f.notify('todo.index', 'todo.new-task', 'todo.taken');
       expect(await f.observe()).toMatchObject([{ payload: { task: { ownerAccountId: scope.accountId, taskId: 'new-task' } } }]);
       await f.notify('todo.new-task');
       expect(await f.observe()).toEqual([]);
-      expect(f.reads).toEqual([null, ['new-task'], ['new-task']]);
+      expect(f.reads).toEqual([null, ['new-task', 'taken'], ['new-task']]);
     } finally { await f.dispose(); }
   });
 

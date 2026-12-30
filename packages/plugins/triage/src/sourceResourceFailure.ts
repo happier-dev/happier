@@ -22,6 +22,10 @@ export function disconnectedSourceError(): PluginError {
   });
 }
 
+export function isRetryableTriageSourceFailureV1(failure: TriageSourceFailureV1): boolean {
+  return failure.class === 'transient' || failure.class === 'rateLimit';
+}
+
 export function sourceResourceReadError(failure: TriageSourceFailureV1): PluginError {
   const remedy = failure.class === 'authentication'
     ? 'Reconnect the source account in PRs & Issues, then try the pull request again.' : undefined;

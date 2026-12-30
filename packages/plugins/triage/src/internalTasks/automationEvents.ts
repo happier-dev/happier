@@ -316,7 +316,9 @@ export function createTaskEventSourceAdapter(
           }
         }
         let fact: { occurredAt: number; version: number } | undefined;
-        if (event === taskCreated) fact = { occurredAt: item.createdAt, version: 0 };
+        if (event === taskCreated) {
+          if (item.about === undefined) fact = { occurredAt: item.createdAt, version: 0 };
+        }
         else if (event === taskLabeled) {
           if (!workExisting || (item.state === 'unstarted' && item.readiness?.ready === true)) fact = item.labelChange;
         } else {

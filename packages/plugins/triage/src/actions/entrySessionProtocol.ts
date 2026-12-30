@@ -20,6 +20,7 @@ import {
     ProtocolActionApprovalRequestCreatedResultSchema,
     ProtocolLaunchProfileIdV2Schema,
     ProtocolWorkspaceAddressV1Schema,
+    TodoOutsideTakeFailureV1ProtocolSchema,
     type ProtocolComposableSchema,
     type ProtocolSchemaInput,
     type ProtocolSchemaOutput,
@@ -469,6 +470,13 @@ const TriageStartEntrySessionFinalOpenV1Schema = defineProtocolUnion([
     defineProtocolLiteral('suppressed'),
 ]);
 
+const takeOutsideTask = defineProtocolObject({
+    kind: defineProtocolLiteral('outside'),
+    title: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+
+export const TriageEntrySessionTakeV1Schema = defineProtocolUnion([TriageTakeTaskV1Schema, takeOutsideTask]);
+
 const startEntrySessionInputMembers = {
     v: defineProtocolLiteral(1),
     workspaceMode: TriageStartEntrySessionWorkspaceModeV1Schema,
@@ -476,8 +484,8 @@ const startEntrySessionInputMembers = {
     sourceInstanceId: TriageSourceInstanceIdV1Schema.optional(),
     display: TriageEntrySessionLinkDisplayV1Schema,
     destination: startEntrySessionInputDestination,
-    /** Take this internal Task for the started Session before anything is sent; the claim is the Session's relation. */
-    take: TriageTakeTaskV1Schema.optional(),
+    /** Take work for this Session before anything is sent. */
+    take: TriageEntrySessionTakeV1Schema.optional(),
     delivery: TriageStartEntrySessionDeliveryV1Schema.optional(),
     /** Explicit birth-planning intent; the canonical start owner owns its role/trigger recipe. */
     orchestrate: defineProtocolLiteral(true).optional(),
@@ -680,6 +688,7 @@ const startEntrySessionLinkPendingMembers = {
     /** The Session exists; the link did not commit. Retry links, then opens. */
     type: defineProtocolLiteral('linkPending'),
     takeRefusal: triageIdentifier.optional(),
+    outsideTake: TodoOutsideTakeFailureV1ProtocolSchema.optional(),
     linkTag: triageIdentifier.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
@@ -689,6 +698,11 @@ const startEntrySessionLinkPendingMembers = {
     delivery: triageDeliveryOutcome.optional(),
     preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
 };
+/** An answered Take refusal may name a holder or choices. Only a possible transport failure is replayable. */
+export function canRetryTriageOutsideTakeV1(take: ReturnType<typeof TodoOutsideTakeFailureV1ProtocolSchema.parse>): boolean {
+    return take.status === 'failed' || take.status === 'uncertain' || take.status === 'unavailable';
+}
+
 type StartEntrySessionLinkPendingSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionLinkPendingMembers, { readonly policy: 'closed' }>>;
 export interface TriageStartEntrySessionLinkPendingAuthoredV1 extends ProtocolSchemaInput<StartEntrySessionLinkPendingSchema> {}
 export interface TriageStartEntrySessionLinkPendingV1 extends ProtocolSchemaOutput<StartEntrySessionLinkPendingSchema> {}

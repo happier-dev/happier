@@ -15,6 +15,7 @@ import { TriageLegacyRunConfiguredActionResultV1Schema as TriageRunConfiguredAct
     TriageRunConfiguredActionResultV1Schema as TriagePublicHandoffActionResultV1Schema } from '../actions/configuredActionRunProtocol.js';
 import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
 import type { TriageActionV1 } from '../settings/actions.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
 import { startTriageEntrySession } from '../actions/entrySession.js';
 import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
@@ -212,6 +213,98 @@ describe('configured action execution through the shared Session owner', () => {
         expect(result.status).toBe('seeded');
         expect(seeds).toHaveLength(1);
         expect(seeds[0]).toMatchObject({ prompt });
+    });
+
+    it('refuses a prepared Task Take for Ask without claiming the Task', async () => {
+        const session = { serverId: 'server-a', sessionId: 'session-a' };
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a', 'account-a') };
+        const task = { ...entry, entryRef, taskVersion: 4, sourceInstance: { ...entry.sourceInstance, source: entryRef.source } };
+        const selected = { entryRef, sourceInstanceId: task.sourceInstance.sourceInstanceId };
+        const ask = { ...action, actionId: 'ask', label: 'Ask',
+            target: { ...action.target, seededFallbackInstruction: 'Explain this task.' } };
+        const input = parseHandoffInput({ v: 1, handoff: {
+            task: 'fix', configuredActionId: ask.actionId, context: { kind: 'entry', entry: selected },
+            evidence: [{ kind: 'entry', entry: selected }],
+            sessionChoice: { kind: 'existing', session: session.sessionId }, agentChoice: { kind: 'configured' }, delivery: 'send',
+        }, taskTake: { take: { expectedVersion: task.taskVersion }, delivery: {
+            kind: 'send', returnResult: true, idempotencyKey: 'ask-input-key',
+            text: 'Explain this task.', attachments: [{ ...selected, display: task.display, title: task.presentation.label }],
+        } } });
+        const startTaskSession = vi.fn(async () => ({
+            v: 1 as const, type: 'linked' as const, sessionId: session.sessionId, disposition: 'existing' as const,
+            delivery: 'accepted' as const, deliveryResult: { status: 'accepted' as const, localId: 'ask-input' },
+            taskClaim: { attempt: { sessionId: session.sessionId }, version: 5 },
+        }));
+        const host = {
+            readSession: async () => session,
+            executeAction: async (id: string) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [ask] };
+                throw new Error('Unexpected host Action ' + id);
+            },
+            startTaskSession,
+        } as Parameters<typeof runTriageConfiguredHandoffV1>[0];
+
+        const result = await runTriageConfiguredHandoffV1(host, input.handoff, {
+            entries: [task], session, signal: new AbortController().signal, taskTake: input.taskTake,
+        });
+        expect(startTaskSession).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ handoff: { kind: 'unavailable', reason: 'scopeMismatch' } });
+    });
+
+    it('sends Orchestrate instructions for a Happier Task without taking it', async () => {
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a', 'account-a') };
+        const task = { ...entry, entryRef, taskVersion: 4, sourceInstance: { ...entry.sourceInstance, source: entryRef.source } };
+        const prompt = 'Coordinate the fix and its verification.';
+        const starts: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const host = { executeAction: async (id: string, value: unknown) => {
+            if (id === 'projects.list') return { items: [], truncated: false };
+            starts.push(TriageStartEntrySessionInputV1Schema.parse(value));
+            return { v: 1, type: 'opened', sessionId: 'session-a', disposition: 'created', delivery: 'accepted' };
+        } } as TriageConfiguredActionRunHostV1;
+        const result = await runTriageConfiguredActionV1(host, { actionId: 'orchestrate-issue', destination: 'single',
+            entries: [task], singleIntent: { kind: 'orchestrate', prompt }, settlements: [settlement] });
+        expect(result).toMatchObject({ status: 'single', result: { type: 'opened', delivery: 'accepted' } });
+        expect(starts).toHaveLength(1);
+        expect(starts[0]).toMatchObject({ orchestrate: true, delivery: { text: prompt } });
+        expect(starts[0]?.take).toBeUndefined();
+    });
+
+    it('sends selected forge evidence after an outside Take with a prepared Fix send', async () => {
+        const session = { serverId: 'server-a', sessionId: 'session-a' };
+        const selected = { entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId };
+        const invoker = createTestkitActionInvoker({ send: [{ status: 'accepted', localId: 'fix-input' }] });
+        const { collections } = createTestkitCorpusCollections();
+        const fix = { ...action, actionId: 'fix' };
+        const input = parseHandoffInput({ v: 1, handoff: {
+            task: 'fix', configuredActionId: fix.actionId, context: { kind: 'entry', entry: selected },
+            evidence: [{ kind: 'releaseNotes', repository, selector: { kind: 'proposed', tagName: 'v1', targetCommitish: 'main' },
+                contextText: 'Selected forge context' }],
+            sessionChoice: { kind: 'existing', session: session.sessionId }, agentChoice: { kind: 'configured' }, delivery: 'send',
+        }, taskTake: { take: { kind: 'outside', title: entry.presentation.label }, delivery: {
+            kind: 'send', returnResult: true, idempotencyKey: 'fix-input-key',
+            text: 'Fix the issue.', attachments: [{ ...selected, display: entry.display, title: entry.presentation.label }],
+        } } });
+        const host = {
+            readSession: async () => session,
+            executeAction: async (id: string) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [fix] };
+                throw new Error('Unexpected host Action ' + id);
+            },
+            startTaskSession: async (start: Parameters<typeof startTriageEntrySession>[0]) => startTriageEntrySession(start, {
+                execute: invoker.execute, linkSession: createTestkitEntrySessionLinkWriter(collections),
+                takeOutsideTask: async () => ({ status: 'taken', receipt: { attempt: { sessionId: session.sessionId },
+                    version: 1, task: { ownerAccountId: 'account-a', taskId: 'task-a' } } }),
+            }),
+        } as Parameters<typeof runTriageConfiguredHandoffV1>[0];
+        expect(await runTriageConfiguredHandoffV1(host, input.handoff, {
+            entries: [{ ...entry, repository }], session, signal: new AbortController().signal, taskTake: input.taskTake,
+        })).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted' } } });
+        expect(invoker.callsFor('session.message.send')[0]?.input).toMatchObject({ attachments: expect.arrayContaining([
+            expect.objectContaining({ value: expect.objectContaining({ value: expect.objectContaining({ forgeEvidence: {
+                v: 1, items: [expect.objectContaining({ source: expect.objectContaining({ kind: 'releaseNotes' }),
+                    text: expect.stringContaining('Selected forge context') })],
+            } }) }) }),
+        ]) });
     });
 
     // PAR1-SAVE-DEFAULT-1114 live: a Start action reaches the composer only through Add instructions…, so the
@@ -1515,7 +1608,7 @@ describe('configured action execution through the shared Session owner', () => {
         const sendAddresses: unknown[] = [];
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
-        const configured = { ...action, actionId: 'fix', appliesTo: [subject], profileId: 'profile-a', workspaceMode: 'repository',
+        const configured = { ...action, appliesTo: [subject], profileId: 'profile-a', workspaceMode: 'repository',
             target: { ...action.target, seededFallbackInstruction: 'Fix the finding using the selected Agent and current approval policy.', delivery } };
         const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
         const host = {
@@ -1559,7 +1652,7 @@ describe('configured action execution through the shared Session owner', () => {
             },
         } as unknown as TestAccountActionContext['ui']; // Host Action and authoring transports are system boundaries.
         const input = parseHandoffInput({ v: 1, handoff: {
-            task: 'fix', configuredActionId: 'fix', context: { kind: 'entry', entry: selected },
+            task: 'fix', configuredActionId: configured.actionId, context: { kind: 'entry', entry: selected },
             evidence: [{ kind: evidenceKind, entry: selected }],
             sessionChoice: delivery === 'compose' ? { kind: 'new' } : { kind: 'existing', session: 'session-a' },
             agentChoice: { kind: 'configured' }, delivery,

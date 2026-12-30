@@ -171,6 +171,7 @@ export type TriageEntrySessionDispositionV1 = ReturnType<
 >;
 
 type TriageTaskClaimReceiptV1 = import('../actions/entrySessionProtocol.js').TriageTaskClaimReceiptV1;
+type TodoOutsideTakeFailureV1 = import('@happier-dev/plugin-sdk/protocol').TodoOutsideTakeFailureV1;
 
 export type TriageEntrySessionStartResultV1 = (
     | Readonly<{
@@ -193,6 +194,7 @@ export type TriageEntrySessionStartResultV1 = (
     | Readonly<{
         type: 'linkPending';
         takeRefusal?: string;
+        outsideTake?: TodoOutsideTakeFailureV1;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
         disposition: TriageEntrySessionDispositionV1;
@@ -245,6 +247,8 @@ export type TriageEntrySessionDepsV1 = Readonly<{
         sessionId: string; sourceInstanceId?: string;
     }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1 }
         | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string }>>;
+    takeOutsideTask?: (sessionId: SessionId) => Promise<
+        Readonly<{ status: 'taken'; receipt: TriageTaskClaimReceiptV1 }> | TodoOutsideTakeFailureV1>;
     execute: TriageSessionActionInvokerV1;
     onDeliveryFailure?: (detail: TriageSessionDeliveryFailureDetailV1) => void;
     /**
@@ -421,6 +425,14 @@ async function deliverThenOpen(
     linkTag?: string,
     taskClaim?: TriageTaskClaimReceiptV1,
 ): Promise<TriageEntrySessionStartResultV1> {
+    if (deps.takeOutsideTask !== undefined && input.settledDelivery === undefined && input.delivery !== undefined) {
+        const take = await deps.takeOutsideTask(input.sessionId);
+        if (take.status !== 'taken') return {
+            type: 'linkPending', sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
+            outsideTake: take, ...(linkTag === undefined ? {} : { linkTag }),
+        };
+        taskClaim = take.receipt;
+    }
     const requested = input.delivery;
     let retryDelivery = false;
     let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;

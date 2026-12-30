@@ -386,19 +386,26 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const dataKey = new Uint8Array(32).fill(42);
         const dataEncryptionKey = Buffer.from(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })).toString('base64');
         const task = { id: 'shared', title: 'Resource encrypted task', done: false, createdAt: 1, updatedAt: 1,
-            futureDiscussion: { id: 'new-thread' }, links: [{ url: 'https://example.com', futureLabel: 'keep' }] };
+            futureDiscussion: { id: 'new-thread' }, links: [{ url: 'https://example.com', futureLabel: 'keep' }],
+            state: 'started', attemptBinding: { sessionId: 'worker' }, claimedAt: 1,
+            about: { source: { pluginId: 'happier.github', localId: 'tracker' },
+                kindId: 'issue', collisionScope: 'github-connection', entryId: 'outside-issue' } };
+        const privateTask = { ...task, id: 'private' };
+        const privateEncoded = await encodeAccountStoredJsonContent({ mode: 'e2ee', value: privateTask, encryption });
         const cipher = new AES256Encryption(dataKey);
         const content = { t: 'encrypted', k: 'task', c: Buffer.from((await cipher.encrypt([task]))[0]!).toString('base64') };
         const result = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
             fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption, targetEncryption: null,
             machines: [], todos: [{ key: 'todo.shared', version: 3, value: Buffer.from(JSON.stringify(content)).toString('base64'),
                 resource: { ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'e2ee',
-                    dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] } }],
+                    dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] } },
+                { key: 'todo.private', version: 3, value: privateEncoded }],
             artifacts: [], sessions: [], sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null });
         expect(result.todos.action).toBe('migrate');
         if (result.todos.action !== 'migrate') throw new Error('Expected converted task');
         expect(result.todos.items[0]).toMatchObject({ key: 'todo.shared', expectedVersion: 3, recipientKeyEnvelopes: [] });
         expect(JSON.parse(Buffer.from(result.todos.items[0]!.value, 'base64').toString())).toEqual({ t: 'plain', v: task });
+        expect(await decodeAccountStoredJsonContent({ encoded: result.todos.items[1]!.value, expectedMode: 'plain', encryption: null })).toEqual(privateTask);
         const serverId = await saveAccountResourceRecipientTestHome(conversionHomeId);
         const peer = await makeSignedAccountResourceRecipient({ homeId: conversionHomeId,
             accountId: 'recipient', recoverySecret: new Uint8Array(32).fill(8) });
@@ -410,7 +417,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             machines: [], todos: [{ key: 'todo.shared', version: 4, value: result.todos.items[0]!.value,
                 resource: { ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null,
                     recipients: [{ recipientAccountId: 'recipient', contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
-                        ...peer.projection, contentKey: { status: 'unavailable', reason: 'encryption_setup_required' } }] } }],
+                        ...peer.projection, contentKey: { status: 'unavailable', reason: 'encryption_setup_required' } }] } },
+                { key: 'todo.private', version: 4, value: result.todos.items[1]!.value }],
             artifacts: [], sessions: [], sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials });
         if (reverse.todos.action !== 'migrate') throw new Error('Expected encrypted task conversion');
         const replacement = reverse.todos.items[0]!;
@@ -425,6 +433,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         expect(stored).toMatchObject({ t: 'encrypted', k: 'task' });
         expect(stored).not.toHaveProperty('v');
         expect((await new AES256Encryption(ownerKey).decrypt([Buffer.from(stored.c, 'base64')]))[0]).toEqual(task);
+        expect(await decodeAccountStoredJsonContent({ encoded: reverse.todos.items[1]!.value, expectedMode: 'e2ee', encryption })).toEqual(privateTask);
     });
 
     it('converts Task content only to the admitted target Account key', async () => {

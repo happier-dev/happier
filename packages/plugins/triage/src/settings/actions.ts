@@ -437,7 +437,7 @@ const stockReview = Object.freeze({
  *  - **Explain this PR in chat** — send an ordinary explanation request with the
  *    pull request attached, without preparing a review checkout.
  */
-const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
+const TRIAGE_BUILT_IN_ACTIONS_V1: readonly (TriageActionV1 & Readonly<{ takesTask?: true }>)[] = Object.freeze([
     Object.freeze({
         actionId: 'ask',
         label: 'Ask',
@@ -449,6 +449,7 @@ const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
     }),
     Object.freeze({
         actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
+        takesTask: true,
         label: 'Fix',
         enabled: true,
         appliesTo: ALL_SUBJECTS,
@@ -517,9 +518,14 @@ export function projectTriageSubjectActionDeclarationV1(
     });
 }
 
+/** Task-taking is currently a shipped capability, outside the persisted action record. */
+export function readTriageActionTakesTaskV1(action: Pick<TriageActionV1, 'actionId'>): boolean {
+    return TRIAGE_BUILT_IN_ACTIONS_V1.find((definition) => definition.actionId === action.actionId)?.takesTask === true;
+}
+
 /** Triage's built-ins, then every subject-owned declaration shipped with Happier. */
 export const TRIAGE_DEFAULT_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
-    ...TRIAGE_BUILT_IN_ACTIONS_V1,
+    ...TRIAGE_BUILT_IN_ACTIONS_V1.map(({ takesTask: _takesTask, ...action }) => Object.freeze(action)),
     ...TRIAGE_SUBJECT_ACTION_DECLARATIONS_V1.map(projectTriageSubjectActionDeclarationV1),
 ]);
 

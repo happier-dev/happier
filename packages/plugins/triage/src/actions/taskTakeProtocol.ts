@@ -1,4 +1,4 @@
-import { defineProtocolObject, TodoClaimAttemptBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolObject, TodoClaimAttemptBindingV1ProtocolSchema, TodoOutsideTaskAddressV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { TriageTaskVersionV1Schema } from '@happier-dev/triage-protocol/v1';
 
 export const TriageTakeTaskV1Schema = defineProtocolObject({
@@ -12,5 +12,6 @@ export type TriageTakeTaskV1 = ReturnType<typeof TriageTakeTaskV1Schema.parse>;
 export const TriageTaskClaimReceiptV1Schema = defineProtocolObject({
     attempt: TodoClaimAttemptBindingV1ProtocolSchema,
     version: TriageTaskVersionV1Schema,
+    task: TodoOutsideTaskAddressV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriageTaskClaimReceiptV1 = ReturnType<typeof TriageTaskClaimReceiptV1Schema.parse>;

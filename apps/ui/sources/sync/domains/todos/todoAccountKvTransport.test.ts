@@ -9,6 +9,47 @@ import { TODO_INDEX_KEY } from './todoStoredContent';
 const TOKEN = `header.${Buffer.from(JSON.stringify({ sub: 'todo-account' })).toString('base64url')}.signature`;
 
 describe('createTodoAccountKvTransport', () => {
+  it('takes an issue on a token-only Account, reopens it, and names its holder to a second claimant', async () => {
+    type Row = { key: string; version: number; value: string };
+    const rows = new Map<string, Row>();
+    const request: ServerFetch = async (path, init) => {
+      if (path === '/v1/account/encryption/currentness') {
+        return Response.json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
+      }
+      if (path === '/v1/kv/bulk') {
+        const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+        return Response.json({ values: keys.flatMap(key => rows.get(key) ?? []) });
+      }
+      if (path.startsWith('/v1/kv?')) return Response.json({ items: [...rows.values()] });
+      if (path === '/v1/kv' && init?.method === 'POST') {
+        const { mutations } = JSON.parse(String(init.body)) as { mutations: Row[] };
+        const results = mutations.map(row => {
+          expect(row.version).toBe(rows.get(row.key)?.version ?? -1);
+          const saved = { ...row, version: row.version + 1 };
+          rows.set(row.key, saved);
+          return { key: saved.key, version: saved.version };
+        });
+        return Response.json({ success: true, results });
+      }
+      throw new Error(`Unexpected request ${path}`);
+    };
+    const port = () => createTodoAccountKvTransport({ credentials: { token: TOKEN }, request, requireCurrent() {} });
+    const about = { source: { pluginId: 'happier.github', localId: 'tracker' },
+      kindId: 'issue', collisionScope: 'github-connection', entryId: 'outside-issue' };
+    const execute = (actionId: 'tasks.internal.create' | 'tasks.internal.read', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, port: port(), requireCurrent() {}, createId: () => 'task-a',
+        scope: { serverId: 'home', accountId: 'todo-account' } });
+    const take = (sessionId: string) => execute('tasks.internal.create', {
+      fields: { title: 'Fix the issue', about }, claim: { kind: 'take', takeKey: sessionId, attemptBinding: { sessionId } },
+    });
+    const claim = { id: 'task-a', about, attemptBinding: { sessionId: 'winner' } };
+    expect(await take('winner')).toMatchObject({ status: 'applied', todo: claim });
+    expect(await execute('tasks.internal.read', { taskId: 'task-a' })).toMatchObject({ status: 'applied', todo: claim });
+    expect(await take('loser')).toMatchObject({ status: 'task_claimed', task: { taskId: 'task-a', ownerAccountId: 'todo-account' },
+      holder: { sessionId: 'winner' } });
+    expect([...rows.keys()]).toEqual(['todo.task-a', 'todo.index']);
+  });
+
   it.each([2, 101])('reads %i exact keys across KV bulk requests, including absent rows', async keyCount => {
     const bulkCalls: string[][] = [];
     const keys = [TODO_LABEL_CATALOG_KEY_V1,

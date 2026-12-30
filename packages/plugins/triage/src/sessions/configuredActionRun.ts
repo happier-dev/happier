@@ -1,8 +1,8 @@
 import { createTriageBulkEntrySessionsController, projectTriageConfiguredBulkResultV1, type TriageBulkSessionsRequestV1, type TriageBulkHostV1 } from './bulkEntrySessionsController.js';
-import { createTriageEntrySessionStartController, type TriageStartHostV1, type TriagePendingPullRequestReviewV1 } from './entrySessionStartController.js';
+import { createTriageEntrySessionStartController, planTriageEntryTaskTakeV1, type TriageStartHostV1, type TriagePendingPullRequestReviewV1 } from './entrySessionStartController.js';
 import type { TriageRunConfiguredActionInputV1, TriageLegacyConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1, TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import { planTriageOfferedActionsV1, applyTriageActionLaunchModeV1, readTriageActionIntentV1, type TriageActionV1 } from '../settings/actions.js';
-import type { TriagePullRequestReviewChoiceV1, TriageStartEntrySessionInputV1, TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
+import { canRetryTriageOutsideTakeV1, type TriagePullRequestReviewChoiceV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
 import { continueTriagePullRequestReviewV1 } from './pullRequestReviewContinuation.js';
 import { openLinkedSession } from './entrySessionOpen.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
@@ -119,10 +119,10 @@ export async function runTriageConfiguredHandoffV1(
     const retained = options.resumeStart?.state.kind === 'handoff' ? options.resumeStart as TriageHandoffStartRecoveryV1 : undefined;
     const pending = retained?.state.pending;
     const taskTake = options.taskTake;
-    const taskSession = taskTake === undefined || input.sessionChoice.kind !== 'existing' ? undefined : options.session;
+    const taskSession = input.sessionChoice.kind === 'existing' ? options.session : undefined;
     const taskAttachment = taskTake?.delivery.attachments[0];
     const startTaskSession = host.startTaskSession;
-    if (taskTake !== undefined && (selected === undefined || !isInternalTaskReferenceV1(selected.entryRef)
+    if (taskTake !== undefined && (selected === undefined || ('expectedVersion' in taskTake.take) !== isInternalTaskReferenceV1(selected.entryRef)
         || taskSession === undefined || input.delivery !== 'send' || startTaskSession === undefined
         || taskTake.delivery.attachments.length !== 1 || taskAttachment === undefined
         || !sameTriageEntryReference(taskAttachment.entryRef, selected.entryRef)
@@ -137,12 +137,18 @@ export async function runTriageConfiguredHandoffV1(
             sourceInstanceId: selected.sourceInstanceId, destination: { kind: 'existing', ...session },
             take, delivery, finalOpen: 'suppressed', ...(state.pending === undefined ? {} : { resume: state.pending }),
         }, placement);
+        if (result.type === 'linkPending' && result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)) {
+            const take = result.outsideTake;
+            return { ...targetUnavailable('entry_start_refused', 'reason' in take ? take.reason : take.status), result };
+        }
         if (result.type === 'linkPending' && result.takeRefusal !== undefined) {
             return { ...finish({ kind: 'unavailable', reason: 'targetUnavailable',
                 detail: { reason: 'entry_start_refused', cause: result.takeRefusal } }, undefined, result.failure), result };
         }
         if (result.type === 'rejected' || result.type === 'workspacePreparationFailed') {
-            return { ...targetUnavailable('entry_start_refused', result.reason), result };
+            return { ...targetUnavailable('entry_start_refused', result.reason,
+                result.type === 'workspacePreparationFailed' && result.retryable ? custody : undefined,
+                result.type === 'workspacePreparationFailed' ? result.failure : undefined), result };
         }
         if (result.type !== 'linked' && result.type !== 'openPending' && result.type !== 'linkPending') return unavailable('sessionUnavailable');
         const phase = result.type === 'linkPending' ? 'link' : 'send';
@@ -158,15 +164,20 @@ export async function runTriageConfiguredHandoffV1(
         return { ...finish({ kind: 'sendResult', session, result: result.deliveryResult },
             result.type === 'openPending' && result.retryDelivery === true ? recovery : undefined), result };
     };
-    if (taskTake !== undefined && taskSession !== undefined && retained?.state.input.take !== undefined) {
+    if (taskSession !== undefined && retained?.state.input.take !== undefined) {
         const { state } = retained;
+        // The handoff owns the evidence. Compare only the prepared delivery fields on recovery.
+        const { forgeEvidence: _retainedEvidence, ...retainedDelivery } = state.input.delivery ?? {};
+        const { forgeEvidence: _preparedEvidence, ...preparedDelivery } = taskTake?.delivery ?? {};
         if (JSON.stringify(state.handoff) !== JSON.stringify(input) || state.serverId !== taskSession.serverId
             || state.input.destination.kind !== 'existing' || state.input.destination.sessionId !== taskSession.sessionId
-            || state.input.entryRef === undefined || !sameTriageEntryReference(state.input.entryRef, selected!.entryRef)
-            || JSON.stringify(state.input.take) !== JSON.stringify(taskTake.take)
-            || !pluginJsonValuesEqual(projectNativeJsonValueForTransport(state.input.delivery),
-                projectNativeJsonValueForTransport(taskTake.delivery))) return unavailable('scopeMismatch');
-        return completeTaskTake(retained, taskSession);
+            || selected === undefined || state.input.entryRef === undefined || !sameTriageEntryReference(state.input.entryRef, selected.entryRef)
+            || !retained.entries.some((entry) => sameTriageEntryReference(entry.entryRef, selected.entryRef)
+                && entry.sourceInstanceId === selected.sourceInstanceId)
+            || (taskTake !== undefined && (JSON.stringify(state.input.take) !== JSON.stringify(taskTake.take)
+                || !pluginJsonValuesEqual(projectNativeJsonValueForTransport(retainedDelivery),
+                    projectNativeJsonValueForTransport(preparedDelivery))))) return unavailable('scopeMismatch');
+        if (state.pending !== undefined) return completeTaskTake(retained, taskSession);
     }
     // A null binding records a PR Fix already dispatched through ordinary Session input.
     // Its pending open means the original checkout and link phases have settled.
@@ -195,7 +206,8 @@ export async function runTriageConfiguredHandoffV1(
             detail: { reason: 'action_references_unresolved', cause: error.code } }, options.resumeStart, projectTriageNewSessionFailureV1(error));
     }
     if (configured.status !== 'resolved' || configured.action.target.kind !== 'agent') return unavailable('configuredActionUnavailable');
-    if (taskTake !== undefined && readTriageActionIntentV1(configured.action) === 'ask') return unavailable('scopeMismatch');
+    if (taskTake !== undefined && 'expectedVersion' in taskTake.take
+        && readTriageActionIntentV1(configured.action) === 'ask') return unavailable('scopeMismatch');
     const databaseSources = input.evidence.filter(evidence => evidence.kind === 'databaseFinding');
     if (input.context.kind === 'databaseFinding' ? input.task !== 'investigate' || databaseSources.length !== 1 : databaseSources.length > 0) {
         return unavailable('evidenceInvalid');
@@ -460,6 +472,10 @@ export async function runTriageConfiguredHandoffV1(
                     result,
                 };
             }
+            if (result.type === 'linkPending' && result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)) {
+                const take = result.outsideTake;
+                return { ...targetUnavailable('entry_start_refused', 'reason' in take ? take.reason : take.status), result };
+            }
             const session = result.sessionAddress;
             if (session === undefined) return unavailable('sessionUnavailable');
             if (result.type === 'linkPending' || result.delivery === 'outcomeUnknown') return finish({ kind: 'uncertain',
@@ -539,11 +555,31 @@ export async function runTriageConfiguredHandoffV1(
         }
     }
 
-    if (taskTake !== undefined && taskSession !== undefined && primary !== undefined) {
-        return completeTaskTake({ entries: [selected!], state: { kind: 'handoff', handoff: input, serverId: taskSession.serverId,
-            input: { workspaceMode: action.workspaceMode, entryRef: primary.entryRef, display: taskAttachment!.display,
-                destination: { kind: 'existing', ...taskSession }, ...taskTake },
-        } }, taskSession, { workspace: existingWorkspace, verifiedReviewWorkspace });
+    if (taskSession !== undefined && selected !== undefined && primary !== undefined && delivery === 'send') {
+        const take = planTriageEntryTaskTakeV1(action, {
+            ...primary, ...(taskTake === undefined || !('expectedVersion' in taskTake.take) ? {} : { take: taskTake.take }),
+        });
+        if (take === null || (taskTake !== undefined && (take === undefined || ('kind' in take) !== ('kind' in taskTake.take)))) {
+            return unavailable('scopeMismatch');
+        }
+        if (take !== undefined) {
+            if (retained?.state.input.take !== undefined) {
+                return completeTaskTake(retained, taskSession, { workspace: existingWorkspace, verifiedReviewWorkspace });
+            }
+            const claimDelivery = {
+                ...(taskTake?.delivery ?? {
+                    kind: 'send' as const, returnResult: true as const, idempotencyKey: (options.mintCreationKey ?? mintTriageOpaqueIdV1)(),
+                    ...(promptText === null || promptText.trim() === '' ? {} : { text: promptText }),
+                    attachments: [{ entryRef: primary.entryRef, display: primary.display,
+                        sourceInstanceId: selected.sourceInstanceId, title: primary.presentation.label }],
+                }),
+                ...(forgeEvidence === undefined ? {} : { forgeEvidence }),
+            };
+            return completeTaskTake({ entries: [selected], state: { kind: 'handoff', handoff: input, serverId: taskSession.serverId,
+                input: { workspaceMode: action.workspaceMode, entryRef: primary.entryRef, display: taskAttachment?.display ?? primary.display,
+                    destination: { kind: 'existing', ...taskSession }, take: taskTake?.take ?? take, delivery: claimDelivery },
+            } }, taskSession, { workspace: existingWorkspace, verifiedReviewWorkspace });
+        }
     }
 
     let custody: TriageHandoffStartRecoveryV1;

@@ -1,5 +1,5 @@
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import type { TriageBulkSessionsPhaseV1, TriageBulkUnavailableReasonV1 } from '../../sessions/bulkEntrySessionsController.js';
 
 export type TriageBulkEntryOutcomeV1 = ReturnType<
@@ -44,6 +44,7 @@ const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', '
 /** The Task owner refused this start's Take: somebody was faster, so pressing again with the same facts can't win. */
 export function wasTriageTaskTakenFirstV1(start: TriageStartEntrySessionResultV1): boolean {
     return start.type === 'linkPending' && (start.takeRefusal !== undefined
+        || (start.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(start.outsideTake))
         || start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true);
 }
 

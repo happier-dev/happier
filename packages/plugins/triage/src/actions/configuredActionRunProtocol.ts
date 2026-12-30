@@ -7,7 +7,7 @@ import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema, TriageSessionHa
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import { TriageActionIdV1Schema, TriageActionRecordV1Schema } from '../settings/actions.js';
-import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TriageStartEntrySessionSettledDraftV1Schema, TriagePullRequestReviewChoiceV1Schema, TriageStartPullRequestReviewResultV1Schema, TriagePullRequestReviewInstructionsV1Schema, TriageStartEntrySessionDestinationV1Schema, TriageStartEntrySessionDeliveryV1Schema, TriageStartEntrySessionResumeV1Schema, TriageTakeTaskV1Schema } from './entrySessionProtocol.js';
+import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TriageStartEntrySessionSettledDraftV1Schema, TriagePullRequestReviewChoiceV1Schema, TriageStartPullRequestReviewResultV1Schema, TriagePullRequestReviewInstructionsV1Schema, TriageStartEntrySessionDestinationV1Schema, TriageStartEntrySessionDeliveryV1Schema, TriageStartEntrySessionResumeV1Schema, TriageEntrySessionTakeV1Schema } from './entrySessionProtocol.js';
 import { TriageEntrySessionLinkDisplayV1Schema } from './sessionLinksProtocol.js';
 import { TriageNewSessionFailureV1Schema } from '../ui/header/newSessionSeedCommand.js';
 import { TriageWorkspaceModeV1Schema } from '../sessions/entrySessionWorkspace.js';
@@ -68,7 +68,7 @@ const handoffStartInputMembers = {
     workspaceMode: TriageWorkspaceModeV1Schema,
     entryRef: TriageEntryRefV1Schema.optional(), display: TriageEntrySessionLinkDisplayV1Schema.optional(),
     destination: TriageStartEntrySessionDestinationV1Schema, delivery: TriageStartEntrySessionDeliveryV1Schema,
-    take: TriageTakeTaskV1Schema.optional(),
+    take: TriageEntrySessionTakeV1Schema.optional(),
 };
 type HandoffStartInputSchema = ReturnType<typeof defineProtocolObject<typeof handoffStartInputMembers, { readonly policy: 'closed' }>>;
 export interface TriageHandoffStartAuthoredInputV1 extends ProtocolSchemaInput<HandoffStartInputSchema> {}
@@ -122,7 +122,7 @@ const sendPresentation = defineProtocolObject({
 }, { policy: 'closed' });
 
 const taskTake = defineProtocolObject({
-    take: TriageTakeTaskV1Schema,
+    take: TriageEntrySessionTakeV1Schema,
     delivery: TriageStartEntrySessionDeliveryV1Schema,
 }, { policy: 'closed' });
 

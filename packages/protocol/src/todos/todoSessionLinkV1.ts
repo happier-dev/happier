@@ -6,7 +6,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '../plugins/actions/protocolComposableSchema.js';
-import { TaskResourceErrorV1Schema, TaskResourceVersionV1Schema } from './taskResourceV1.js';
+import { TaskResourceAddressV1Schema, TaskResourceErrorV1Schema, TaskResourceVersionV1Schema } from './taskResourceV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 import { DiscussionAddressV1Schema } from '../discussions/references.js';
@@ -22,6 +22,36 @@ export const TodoClaimAttemptBindingV1ProtocolSchema = defineProtocolObject({
   sessionId: taskIdentity, runId: taskIdentity.optional(),
 }, { policy: 'closed' });
 export type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1ProtocolSchema.parse>;
+export const TodoOutsideTaskAddressV1ProtocolSchema = projectZodProtocolSchema(TaskResourceAddressV1Schema);
+export const TodoOutsideTakeClaimV1ProtocolSchema = defineProtocolObject({
+  kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema,
+  takeKey: taskIdentity, replay: TodoOutsideTaskAddressV1ProtocolSchema.optional(),
+}, { policy: 'closed' });
+const outsideTaskChoice = defineProtocolObject({
+  task: TodoOutsideTaskAddressV1ProtocolSchema, title: defineProtocolString(),
+}, { policy: 'closed' });
+export const TodoOutsideTakeSelectionV1ProtocolSchema = defineProtocolUnion([
+  defineProtocolObject({
+    status: defineProtocolLiteral('task_claimed'), task: TodoOutsideTaskAddressV1ProtocolSchema,
+    holder: TodoClaimAttemptBindingV1ProtocolSchema,
+  }, { policy: 'closed' }),
+  defineProtocolObject({
+    status: defineProtocolLiteral('task_choices'), choices: defineProtocolArray(outsideTaskChoice),
+  }, { policy: 'closed' }),
+]);
+export const TodoOutsideTakeRefusalV1ProtocolSchema = defineProtocolObject({
+  status: defineProtocolLiteral('refused'), reason: defineProtocolString(), task: TodoOutsideTaskAddressV1ProtocolSchema.optional(),
+}, { policy: 'closed' });
+export const TodoOutsideTakeFailureV1ProtocolSchema = defineProtocolUnion([
+  TodoOutsideTakeSelectionV1ProtocolSchema,
+  TodoOutsideTakeRefusalV1ProtocolSchema,
+  defineProtocolObject({
+    status: defineProtocolUnion([defineProtocolLiteral('failed'), defineProtocolLiteral('uncertain')]),
+    reason: defineProtocolString(),
+  }, { policy: 'closed' }),
+  defineProtocolObject({ status: defineProtocolLiteral('unavailable') }, { policy: 'closed' }),
+]);
+export type TodoOutsideTakeFailureV1 = ReturnType<typeof TodoOutsideTakeFailureV1ProtocolSchema.parse>;
 const taskCommit = projectZodProtocolSchema(ScmCommitOidSchema);
 const taskPullRequest = defineProtocolObject({ url: taskIdentity, headSha: taskCommit.optional() }, { policy: 'closed' });
 const taskVersion: ProtocolComposableSchema<number> = projectZodProtocolSchema(TaskResourceVersionV1Schema);
@@ -103,6 +133,9 @@ export const InternalTaskGraphPreviewV1ProtocolSchema = defineProtocolObject({
   incomplete: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 const todoClaimAttempt = asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema);
+const taskCreateFacts = {
+  about: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
+};
 const taskFields = {
   notes: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),
   assignee: z.optional(asProtocolZod(TodoAssigneeV1ProtocolSchema)),
@@ -136,7 +169,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   /** Every accepted return, with or without a PR. A replaced return keeps its own. */
   returnAcceptances: z.optional(asProtocolZod(defineProtocolArray(taskReturnAcceptance))),
   hold: z.optional(asProtocolZod(todoHold)),
-  ...taskFields, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
+  ...taskFields, ...taskCreateFacts, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
   labelChange: z.optional(z.strictObject({
     version: z.number().check(z.int(), z.nonnegative()), occurredAt: z.number().check(z.int(), z.nonnegative()),
   })),
@@ -158,7 +191,7 @@ export const TodoIndexV1Schema = lazyZodSchema(() => z.strictObject({
 export const TodoIndexV1StoredSchema = createStoredReadSchema(TodoIndexV1Schema);
 export type TodoIndexV1 = z.infer<typeof TodoIndexV1Schema>;
 export const TodoCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  id: z.string().check(z.minLength(1)), title: z.string(), ...taskFields,
+  id: z.string().check(z.minLength(1)), title: z.string(), ...taskFields, ...taskCreateFacts,
   state: z.optional(TodoStateV1Schema),
   createdBy: z.optional(z.string().check(z.minLength(1))),
 }));
@@ -350,12 +383,18 @@ export function sameTodoAttempt(a: TodoClaimAttemptBindingV1 | undefined, b: Tod
   return a !== undefined && b !== undefined && a.sessionId === b.sessionId && a.runId === b.runId;
 }
 
+export function matchesTodoActiveTakeV1({ todo, requester, attempt }: Readonly<{
+  todo: TodoItemV1; requester: string; attempt: TodoClaimAttemptBindingV1;
+}>): boolean {
+  return todo.takeReceipt?.requester === requester
+    && sameTodoAttempt(todo.attemptBinding, attempt) && resolveTodoStateV1(todo) === 'started';
+}
+
 /** A replay must identify the exact Take, even when two people chose the same Session. */
 export function matchesTodoTakeIdentityV1({ todo, key, requester, attempt }: Readonly<{
   todo: TodoItemV1; key: string; requester: string; attempt: TodoClaimAttemptBindingV1;
 }>): boolean {
-  return todo.takeReceipt?.key === key && todo.takeReceipt.requester === requester
-    && sameTodoAttempt(todo.attemptBinding, attempt) && resolveTodoStateV1(todo) === 'started';
+  return todo.takeReceipt?.key === key && matchesTodoActiveTakeV1({ todo, requester, attempt });
 }
 
 export function matchesTodoTakeReplayV1(input: Parameters<typeof matchesTodoTakeIdentityV1>[0] & Readonly<{
@@ -431,6 +470,7 @@ export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: 
   updated.done = state === 'completed' || state === 'canceled';
   if (updated.done || state === 'ready_for_review') {
     delete updated.attemptBinding;
+    delete updated.takeReceipt;
     delete updated.claimedAt;
   }
   if (updated.done) updated.completedAt = todo.done ? (todo.completedAt ?? now) : now;

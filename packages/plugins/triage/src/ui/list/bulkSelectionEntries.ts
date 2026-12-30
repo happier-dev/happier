@@ -1,3 +1,4 @@
+import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
 import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
@@ -90,6 +91,8 @@ export function projectTriageBulkSelectedEntriesV1(input: Readonly<{
                 scopeLabel: observation.snapshot.scopeLabel,
             }),
             lastKnownLocator: observation.locator,
+            ...(isInternalTaskReferenceV1(row.entryRef) && observation.snapshot.version !== undefined
+                ? { taskVersion: observation.snapshot.version } : {}),
             ...(reviewRevision === undefined
                 ? {}
                 : {

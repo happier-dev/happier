@@ -6,6 +6,7 @@ import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { createLightSqliteHarness } from './lightSqliteHarness.ts';
 import { createDatabaseIntegrationHarness } from './databaseIntegrationHarness.ts';
 import { createAuthenticatedTestApp } from '../app/api/testkit/sqliteFastify.ts';
@@ -149,7 +150,9 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         const homeConnectionDescriptorContinuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
         if (!homeConnectionDescriptorContinuityStore) throw new Error('Home descriptor continuity unavailable');
         const listen = async port => {
-            home = createAuthenticatedTestApp({ authentication: 'real', https: { cert, key } });
+            home = createAuthenticatedTestApp({
+                authentication: 'real', https: { cert, key }, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+            });
             // Routes capture the presence port during registration, as in startApi.
             closeSocket = startSocket(home);
             registerDeploymentRoutes(home);

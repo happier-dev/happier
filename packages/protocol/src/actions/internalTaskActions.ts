@@ -5,6 +5,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { InternalTaskGraphPreviewV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema, TodoClaimMutationV1ProtocolSchema, TodoCreateInputV1Schema, TodoItemPatchV1Schema, TodoItemV1Schema,
+  TodoOutsideTakeClaimV1ProtocolSchema, TodoOutsideTakeSelectionV1ProtocolSchema, TodoOutsideTakeRefusalV1ProtocolSchema,
   TodoReadinessReasonV1ProtocolSchema, TodoReadinessV1ProtocolSchema, TodoStateV1Schema } from '../todos/todoSessionLinkV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -45,9 +46,10 @@ export const InternalTaskLabelSetColorInputSchema = lazyZodSchema(() => z.extend
   colorToken: TodoLabelColorTokenV1Schema,
 }));
 const taskParent = z.union([z.string().check(z.minLength(1)), asProtocolZod(TriageEntryRefV1Schema)]);
-const singleTaskCreate = lazyZodSchema(() => z.strictObject({ fields: z.extend(z.omit(TodoCreateInputV1Schema, { id: true }), {
-  parentId: z.optional(taskParent),
-}) }));
+const singleTaskCreate = lazyZodSchema(() => z.strictObject({
+  fields: z.extend(z.omit(TodoCreateInputV1Schema, { id: true }), { parentId: z.optional(taskParent) }),
+  claim: z.optional(asProtocolZod(TodoOutsideTakeClaimV1ProtocolSchema)),
+}).check(z.refine(input => (input.claim === undefined) === (input.fields.about === undefined))));
 const planTaskWork = lazyZodSchema(() => z.discriminatedUnion('state', [
   z.strictObject({ state: z.literal('working'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema) }),
   z.strictObject({ state: z.literal('returned'), attempt: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
@@ -157,6 +159,7 @@ export const InternalTaskCreateOutputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('refused'), reason: z.literal('task_has_discussion'), taskId: taskAddress.taskId }),
   z.strictObject({ status: z.literal('refused'), reason: z.literal('task_plan_reference_missing'),
     taskId: taskAddress.taskId, referencedTaskId: taskAddress.taskId }),
+  asProtocolZod(TodoOutsideTakeSelectionV1ProtocolSchema), asProtocolZod(TodoOutsideTakeRefusalV1ProtocolSchema),
 ]));
 export type InternalTaskListOutput = z.infer<typeof InternalTaskListOutputSchema>;
 export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutputSchema>;

@@ -15,7 +15,7 @@ import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { describeTriageEntrySessionPhaseV1, resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import { canShareTriageNewSessionCheckoutV1, triageActionDefaultSeedV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
-import { readTriageCreationResumeV1 } from './entrySessionStartController.js';
+import { planTriageEntryTaskTakeV1, readTriageCreationResumeV1 } from './entrySessionStartController.js';
 import { readTriageReviewPlacementsV1 } from './reviewPlacement.js';
 import {
     readTriageActionExecutionPlacementV1,
@@ -979,7 +979,12 @@ export function createTriageBulkEntrySessionsController(
                         setPhase(unavailable('newSessionUnavailable'));
                         return;
                     }
-                    const take = request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.take : undefined;
+                    const take = request.destination === 'oneSessionPerEntry'
+                        ? planTriageEntryTaskTakeV1(action, unit.entries[0]!) : undefined;
+                    if (take === null) {
+                        setPhase(unavailable('dispatch'));
+                        return;
+                    }
                     inputs.push(Object.freeze({
                         creationKey: unit.creationKey,
                         input: projectTriageBulkEntrySessionStartInputV1({ action, unit,

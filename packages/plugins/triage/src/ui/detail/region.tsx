@@ -106,6 +106,7 @@ import {
 import { describeTriageEntrySessionPhaseV1, readTriageEntrySessionNoticeSessionV1, type TriageEntrySessionNoticeV1 } from '../header/sessionStartOutcome.js';
 import {
   isTriageReviewChooserBusyV1,
+  planTriageEntryTaskTakeV1,
   useTriageEntrySessionStart,
   type TriageEntrySessionStartRequestV1,
 } from '../header/useEntrySessionStart.js';
@@ -618,12 +619,9 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       if (!mounted.current) return null;
     }
     const createdStart = request.createdStart;
-    const taskVersion = isInternalTaskReferenceV1(request.entryRef) && action.target.kind === 'agent'
-      && readTriageActionIntentV1(action) !== 'ask'
-      ? createdStart === undefined ? props.snapshot?.version : createdStart.expectedVersion
-      : undefined;
+    const taskVersion = createdStart === undefined ? props.snapshot?.version : createdStart.expectedVersion;
     const startRequest = {
-      ...(taskVersion === undefined ? {} : { take: { expectedVersion: taskVersion } }),
+      ...(taskVersion === undefined ? {} : { taskVersion }),
       ...(createdStart?.participant.kind === 'agent' ? { resolvedAgentTarget: createdStart.participant.agentTarget } : {}),
       ...(createdStart?.participant.kind === 'crew' ? { crew: {
         crewId: createdStart.participant.crewId,
@@ -631,6 +629,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       } } : {}),
       action,
       savedAction: executable.action,
+      workflowSubject,
       entryRef: request.entryRef,
       display: props.display,
       // The entry attachment's two halves. Identity is the connection this
@@ -664,18 +663,20 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     }
     const resolved = await resolveStartRequest(request);
     if (resolved?.kind !== 'ready') return resolved;
-    if (isInternalTaskReferenceV1(request.entryRef) && resolved.request.action.target.kind === 'agent'
-      && resolved.request.action.target.delivery === 'send' && readTriageActionIntentV1(resolved.request.action) !== 'ask'
-      && resolved.request.take === undefined) return { kind: 'unavailable' as const };
+    if (resolved.request.action.target.kind === 'agent' && resolved.request.action.target.delivery === 'send'
+      && planTriageEntryTaskTakeV1(resolved.request.action, resolved.request) === null) return { kind: 'unavailable' as const };
     controller.start(resolved.request);
     return null;
   }, [controller, pendingReview, props.snapshot, resolveStartRequest]);
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
-    if (isInternalTaskReferenceV1(request.entryRef) && readTriageActionIntentV1(request.action) !== 'ask') {
+    if (isInternalTaskReferenceV1(request.entryRef) && planTriageEntryTaskTakeV1(request.action, {
+      entryRef: request.entryRef, workflowSubject: props.workflowSubject, presentation: props.presentation,
+      ...(props.snapshot?.version === undefined ? {} : { taskVersion: props.snapshot.version }),
+    }) !== undefined) {
       const resolved = await resolveStartRequest(request);
       if (options.signal.aborted || !mounted.current) return null;
       if (resolved?.kind !== 'ready') return resolved;
-      if (resolved.request.take === undefined) return { kind: 'unavailable' };
+      if (planTriageEntryTaskTakeV1(resolved.request.action, resolved.request) === null) return { kind: 'unavailable' };
       const action = resolved.request.action;
       const titleKey = readTriageActionTitleKeyV1(action);
       return controller.prepareAction({ ...resolved.request, destinationChoice: 'existingSession',

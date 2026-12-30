@@ -1,5 +1,5 @@
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
-import type { TriageEntryRefV1, TriageEntryLocatorV1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, type TriageEntryRefV1, type TriageEntryLocatorV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { TriageReadEntryDetailResultV1Schema, TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../actions/entryDetailProtocol.js';
@@ -104,6 +104,8 @@ export async function readTriageEntrySessionFactsV1(
         display: projectTriageEntrySessionLinkDisplay(present),
         presentation: buildTriageEntryAttachmentPresentation({ title: present.snapshot.title, scopeLabel: present.snapshot.scopeLabel }),
         lastKnownLocator: present.locator,
+        ...(isInternalTaskReferenceV1(selected.entryRef) && present.snapshot.version !== undefined
+            ? { taskVersion: present.snapshot.version } : {}),
         linkedSessionIds: detail.linkedSessions.map((link) => link.sessionId),
         ...(observed.investigationDefaults === undefined ? {} : { investigationDefaults: observed.investigationDefaults }),
         workflowSubject: facts.workflowSubject,

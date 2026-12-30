@@ -4473,6 +4473,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? classifyExecutionRunStartFailure(invalid, 'noRunCreated')
         : invalid;
     }
+    if (actionId === 'tasks.internal.create' && readRecord(parsed.data).claim !== undefined) {
+      // Only Triage admits the exact outside source read before the Task owner looks up candidates.
+      const caller = ctx.approvedActionReplay?.origin?.caller ?? ctx.actionCaller;
+      if (caller?.kind !== 'plugin' || caller.pluginId !== INTERNAL_TASK_SOURCE_V1.pluginId || !caller.contributionLocalId) {
+        return { ok: false, errorCode: 'plugin_action_caller_required', error: 'plugin_action_caller_required', effectAttempted: false };
+      }
+    }
     if (!existingAdmission) {
       const refusal = resolveVoiceConversationListSessionScopeFailure(actionId, parsed.data, ctx);
       if (refusal) return refusal;

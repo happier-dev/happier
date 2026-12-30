@@ -1,7 +1,10 @@
+import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
 import { takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 import { REVIEW_START_ACTION_ID } from './actionIdsReview.js';
 import { readCurrentPrepareReviewWorkspace, verifyTriagePullRequestReviewWorkspace } from './entryReviewWorkspace.js';
 import { readTriageAdmittedSourceIndexV1 } from './accountDataSources.js';
+import { createTriageReobserveEntryActionHandler } from './reobserveEntry.js';
+import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
 import { readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { PluginError, type JsonValue, type PluginInvocationContext, } from '@happier-dev/plugin-sdk';
@@ -118,6 +121,7 @@ export type TriageEntrySessionActionDepsV1 = Readonly<{
     /** The host invoker for the two generic Session Actions this start consumes. */
     execute: TriageSessionActionInvokerV1;
     linkSession: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['linkSession'];
+    takeOutsideTask?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['takeOutsideTask'];
     /** The exact current selected source operation for a pull-request start. */
     prepareReviewWorkspace?: TriageReviewWorkspacePreparationDepsV1;
     existingPlacement?: Pick<Extract<TriageEntrySessionDestinationV1, { kind: 'existing' }>, 'workspace' | 'verifiedReviewWorkspace'>;
@@ -241,6 +245,7 @@ function projectStartResult(
                 type: result.type,
                 ...deliveryResult, ...sessionAddress, ...linkReceipt,
                 ...(result.takeRefusal === undefined ? {} : { takeRefusal: result.takeRefusal }),
+                ...(result.outsideTake === undefined ? {} : { outsideTake: result.outsideTake }),
                 sessionId: result.sessionId,
                 disposition: result.disposition,
                 ...(result.failure === undefined ? {} : { failure: result.failure }),
@@ -482,6 +487,7 @@ export async function startTriageEntrySession(
     const orchestratorDeps = {
         execute: deps.execute,
         linkSession: deps.linkSession,
+        ...(deps.takeOutsideTask === undefined ? {} : { takeOutsideTask: deps.takeOutsideTask }),
         ...(deps.prepareReviewWorkspace === undefined
             ? {}
             : { prepareReviewWorkspace: deps.prepareReviewWorkspace }),
@@ -507,6 +513,13 @@ export async function startTriageEntrySession(
     // A Crew has no Triage materialization to recover. A creation retry
     // uses its original native selector and creation key.
     if (input.resume && !(input.resume.phase === 'creationPending' && input.destination.kind === 'crew')) {
+        if (input.resume.phase !== 'creationPending' && input.take !== undefined && 'kind' in input.take
+            && ((input.destination.kind === 'existing' && input.resume.sessionId !== input.destination.sessionId)
+                || (input.resume.taskClaim !== undefined && (input.resume.taskClaim.task === undefined
+                    || input.resume.taskClaim.attempt.sessionId !== input.resume.sessionId)))) {
+            return { v: 1, type: 'linkPending', sessionId: input.resume.sessionId, disposition: input.resume.disposition,
+                outsideTake: { status: 'refused', reason: 'invalid_input' } };
+        }
         if (input.resume.phase !== 'creationPending' && input.take !== undefined && 'expectedVersion' in input.take) {
             const { sessionId, taskClaim } = input.resume;
             if ((input.destination.kind === 'existing' && sessionId !== input.destination.sessionId)
@@ -543,7 +556,8 @@ export async function startTriageEntrySession(
                 };
             })()
             : {
-                type: input.take !== undefined && input.resume.taskClaim === undefined ? 'linkPending' as const : input.resume.phase,
+                type: input.take !== undefined && input.resume.taskClaim === undefined && input.resume.delivery === undefined
+                    ? 'linkPending' as const : input.resume.phase,
                 sessionId: input.resume.sessionId,
                 disposition: input.resume.disposition,
                 workspace,
@@ -598,9 +612,32 @@ export async function startTriageEntrySessionInContext(
     prepareReviewWorkspace?: TriageReviewWorkspacePreparationDepsV1,
     existingPlacement?: TriageEntrySessionActionDepsV1['existingPlacement'],
 ): Promise<TriageStartEntrySessionResultV1> {
+    const take = input.take;
+    const takeWillDeliver = take !== undefined && 'kind' in take && input.delivery !== undefined
+        && (input.resume === undefined || input.resume.phase === 'creationPending' || input.resume.delivery === undefined);
+    if (takeWillDeliver) {
+        const observed = input.sourceInstanceId === undefined || isInternalTaskReferenceV1(input.entryRef)
+            ? undefined
+            : await createTriageReobserveEntryActionHandler()({
+                v: 1, entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId,
+            }, context);
+        // A corpus link can hold a submitted reference even if the tracker refused the read.
+        // Confirm source access before creating a Session or looking up any matching Tasks.
+        if (observed?.kind !== 'observed' || observed.observation.outcome.kind !== 'present') {
+            const sourceFailure = observed?.kind === 'unavailable' ? observed.failure
+                : observed?.kind === 'observed' && observed.observation.outcome.kind === 'unresolved'
+                    ? observed.observation.outcome.failure : undefined;
+            const retryable = sourceFailure !== undefined && isRetryableTriageSourceFailureV1(sourceFailure);
+            const failure = sourceFailure === undefined
+                ? observed?.kind === 'present_content_withheld' ? { codes: [observed.reason] } : undefined
+                : { codes: [sourceFailure.code], source: sourceFailure,
+                    ...(sourceFailure.requestId === undefined ? {} : { requestId: sourceFailure.requestId }) };
+            return { v: 1, type: 'workspacePreparationFailed', reason: retryable ? 'failed' : 'refused',
+                retryable, ...(failure === undefined ? {} : { failure }) };
+        }
+    }
     const collections = bindCorpusCollections(requireTriageAccountStorage(context));
     const relations = createTriageSourceSessionRelations(context, collections);
-    const take = input.take;
     return await startTriageEntrySession(input, {
         linkSession: async (link) => {
             if (take !== undefined && 'expectedVersion' in take && sameTriageEntryReference(link.entryRef, input.entryRef)) {
@@ -617,6 +654,31 @@ export async function startTriageEntrySessionInContext(
             const failure = result.status === 'failed' ? projectTriageNewSessionFailureV1(result.failure) : undefined;
             return { status: 'failed', ...(failure === undefined ? {} : { failure }) };
         },
+        ...(takeWillDeliver ? {
+            takeOutsideTask: async (sessionId: string) => {
+                const attempt = { sessionId };
+                const takeKey = input.delivery?.idempotencyKey ?? (input.destination.kind === 'new' ? input.destination.creationKey : undefined);
+                if (!takeKey) return { status: 'refused', reason: 'invalid_input' } as const;
+                const replay = input.resume?.phase !== 'creationPending' ? input.resume?.taskClaim?.task : undefined;
+                const answer = await context.services.actions.execute('tasks.internal.create', {
+                    fields: { title: take.title, about: input.entryRef },
+                    claim: { kind: 'take', attemptBinding: attempt, takeKey, ...(replay === undefined ? {} : { replay }) },
+                }, context.signal === undefined ? {} : { signal: context.signal }).catch((error: unknown) => {
+                    if (!isPluginError(error)) throw error;
+                    return { status: error.data.effectAttempted === false ? 'failed' : 'uncertain', reason: error.code } as const;
+                });
+                if (isPluginActionApprovalRequestCreated(answer)) {
+                    return { status: 'refused', reason: 'approvalRequired' } as const;
+                }
+                if (answer.status === 'plan_applied') return { status: 'uncertain', reason: 'task_receipt_incomplete' } as const;
+                if (answer.status === 'task_claimed' || answer.status === 'task_choices' || answer.status === 'unavailable') return answer;
+                if (answer.status !== 'applied') return { status: answer.status, reason: answer.reason,
+                    ...('task' in answer ? { task: answer.task } : {}) };
+                if (answer.todo.version === undefined) return { status: 'uncertain', reason: 'task_receipt_incomplete' } as const;
+                return { status: 'taken', receipt: { attempt, version: answer.todo.version,
+                    task: { ownerAccountId: answer.todo.ownerAccountId ?? answer.scope.accountId, taskId: answer.todo.id } } } as const;
+            },
+        } : {}),
         execute: async (actionId, actionInput, options) => {
             const answered: { [Id in TriageSessionActionIdV1]?: PluginActionResultById[Id] } = {};
             if (actionId === 'session.spawn_new' && input.approvalArtifactId !== undefined) {

@@ -6,12 +6,32 @@ import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountAr
 import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import { registerReviewCommentRoutes } from '../../../../server/sources/app/reviews/comments/routes';
 import { registerReviewReadRoutes } from '../../../../server/sources/app/reviews/readRoutes';
+import { pluginDataRoutes } from '../../../../server/sources/app/api/routes/plugins/data/pluginDataRoutes';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { TRIAGE_PLUGIN } from '../../../../../packages/plugins/triage/src/manifest';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import {
+  PluginAvailabilityActionHttpPathsV1,
+  PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
+  type PluginAvailabilityCollectionWritersClaimActionInputV1,
+} from '@happier-dev/protocol/plugins/availability';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
+import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+  TriageStartEntrySessionInputV1Schema,
+} from '../../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
 import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { materializeNextPendingQueueV2Message, resolveAcceptedPendingQueueV2Delivery } from '@/api/session/pendingQueueV2Transport';
 import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import nacl from 'tweetnacl';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -104,7 +124,10 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
@@ -191,7 +214,8 @@ const computerRuns = { externalActionExecutionAuthorization: { protocolVersions:
   sessionInputAdmission: { protocolVersions: [1, 2, 3] } } satisfies MachineOperationProtocolCapabilitiesV1;
 
 async function openHome(startTransport?: { drop: 'before' | 'after' | null }, configureReviewComments = false, encrypted = false, workflows = false,
-  observeWorkflowStorage?: (operation: unknown, status: number, authenticated: boolean, publisher: boolean) => void) {
+  observeWorkflowStorage?: (operation: unknown, status: number, authenticated: boolean, publisher: boolean) => void,
+  configurePluginData = false) {
   const signatures: string[] = [];
   const home = await createDeploymentSocketHome({ ...(encrypted ? {
     encryptionMode: 'e2ee' as const, credentialVariant: 'legacy' as const, enrollPqAccount: true,
@@ -208,6 +232,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
       kvRoutes(app);
       taskRoutes(app);
     } else registerAutomationActionIndexRoutes(app);
+    if (configurePluginData) pluginDataRoutes(app);
     if (configureReviewComments) {
       registerReviewCommentRoutes(app);
       registerReviewReadRoutes(app);
@@ -2929,6 +2954,150 @@ it("keeps the Home and computer for an encrypted guest's database catalogue Ask"
       serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, authority: 'present_user', invocation });
     expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
   });
+}, 180_000);
+
+it("takes an outside issue through Triage for a guest Agent on the owner's computer", async () => {
+  const fixture = await openHome(undefined, false, false, true, undefined, true);
+  const guest = await addGuest(fixture, 'plain', 'admin');
+  const { home } = fixture;
+  const triage = { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 };
+  const triageActionId = formatQualifiedPluginActionId(triage);
+  await db.account.update({ where: { id: guest.accountId }, data: { settingsVersion: 1, settings: JSON.stringify({
+    actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {},
+      approvalWaivedSurfaces: { [triageActionId]: ['agent'], 'tasks.internal.create': ['plugin'],
+        'session.message.send': ['plugin'] } },
+  }) } });
+
+  const sourceFixture = createTriageSourceV1Fixture();
+  const observation = sourceFixture.getResult;
+  if (observation.kind !== 'present' || sourceFixture.administrationInput.kind !== 'create') {
+    throw new Error('Expected the public source fixture to define a present issue and source draft');
+  }
+  const { operations, contribute } = TriageSourcesContributionProtocolV1;
+  const draft = { ...sourceFixture.administrationInput.draft,
+    binding: { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } };
+  const sourceInstanceId = sourceFixture.configuredInstance.instance.sourceInstanceId;
+  const source = sourceFixture.configuredInstance.instance.source;
+  const localRef = { ...observation.localRef, kindId: 'issue' };
+  const entryRef = { source, ...localRef };
+  const exactReads: unknown[] = [];
+  const tracker = definePlugin({ id: source.pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+    actions: {
+      discover: { title: 'Discover', surfaces: operations.listInstances.declaration.surfaces,
+        inputSchema: operations.listInstances.declaration.input.schema, resultSchema: operations.listInstances.declaration.resultSchema,
+        run: async () => ({ kind: 'complete' as const, candidates: [draft], failures: [] }) },
+      scan: { title: 'Scan', surfaces: operations.scan.declaration.surfaces,
+        inputSchema: operations.scan.declaration.input.schema, resultSchema: operations.scan.declaration.resultSchema,
+        run: async () => ({ kind: 'complete' as const, observations: [], evidence: { kind: 'walkFinished' as const } }) },
+      get: { title: 'Get', surfaces: operations.get.declaration.surfaces,
+        inputSchema: operations.get.declaration.input.schema, resultSchema: operations.get.declaration.resultSchema,
+        run: async (input, context) => {
+          expect(input.instance.binding).toEqual(draft.binding);
+          expect(input.localRef).toEqual(localRef);
+          expect(input).not.toHaveProperty('summaryOnly');
+          exactReads.push(context.requesterAccount);
+          return { ...observation, localRef };
+        } },
+    },
+    ui: { renderers: [{ id: 'detail', kind: 'declarative', root: { kind: 'text', text: 'Source detail' } }] },
+    contributesTo: { [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: { sources: { [source.localId]: contribute({
+      descriptor: { ...sourceFixture.descriptor, accountDataInstance: {
+        sourceInstanceId, configurationRowId: 'guest-tracker', draft,
+      } },
+      operations: { listInstances: operations.listInstances.bind('discover'), scan: operations.scan.bind('scan'),
+        get: operations.get.bind('get') }, surfaces: { detail: { renderer: 'detail' } },
+    }) } } },
+  });
+  const triageFiles: Record<string, string | Uint8Array> = {
+    [requireDaemonEntrypoint(TRIAGE_PLUGIN.manifest)]: 'export function activate() {}',
+  };
+  const triageRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/triage');
+  const triageManifest = normalizePluginManifestV2(TRIAGE_PLUGIN.manifest);
+  for (const resource of triageManifest.contributes.resources) {
+    if ('path' in resource && typeof resource.path === 'string') {
+      triageFiles[resource.path] = await readFile(resolve(triageRoot, resource.path));
+    }
+  }
+  const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    async resolveContributes(happyHomeDir) {
+      return createResolvedContributionRegistry(projectLoadedPluginContributes({
+        loadResult: await loadInstalledPlugins({ happyHomeDir }),
+        provenance: 'first_party',
+      }));
+    },
+    runtimeOptions: { resolveCurrentMachineId: () => home.machineId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }),
+      accountStorageDependencies: { readCredentials: async () => fixture.ownerCredentials, resolveBaseUrl: () => home.baseUrl },
+    }, plugins: [
+      { manifest: TRIAGE_PLUGIN.manifest, files: triageFiles,
+        instantiateCommittedModule: () => ({ activate: TRIAGE_PLUGIN.activate }) },
+      { manifest: tracker.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+        instantiateCommittedModule: () => ({ activate: tracker.activate }) },
+    ],
+  });
+  fixture.cleanups.push(() => runtime.dispose());
+  expect(guest.accountId).not.toBe(home.accountId);
+
+  // The guest opens Triage in the App before asking the Agent to take the issue.
+  const claimPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'];
+  const claimWriters = (body: PluginAvailabilityCollectionWritersClaimActionInputV1) =>
+    fetch(new URL(claimPath, home.baseUrl), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${guest.credentials.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  let claim = await claimWriters({ pluginId: triageManifest.id, manifestDigestSha256: computePluginManifestDigestV2(triageManifest) });
+  let claimResult: unknown = await claim.json();
+  if (claim.status === 404) {
+    expect(claimResult).toMatchObject({ error: 'plugin_declaration_not_found' });
+    claim = await claimWriters({ manifest: triageManifest });
+    claimResult = await claim.json();
+  }
+  expect(claim.ok, JSON.stringify(claimResult)).toBe(true);
+  expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(claimResult).intent).toMatchObject({
+    pluginId: triageManifest.id,
+  });
+
+  const { installed, run, sessionId } = await openSessionActions(fixture, guest);
+  if (!installed) throw new Error('Missing installed Machine');
+  const computer = await connectComputer(fixture, { token: home.daemonToken, machineId: home.machineId, accountId: home.accountId,
+    installationId: home.installationId, installation: home.keys });
+  installed.machine['socket'] = computer;
+  await publishMachineOperationProtocolCapabilitiesOnSocket({ socket: computer, machineId: home.machineId, capabilities: computerRuns });
+  fixture.cleanups.push(installDaemonMachineAdmissionTransport({ serverId: fixture.serverId,
+    transport: (request, options) => installed.machine.enqueueSessionPendingByMachine(request, options) }));
+  const start = TriageStartEntrySessionInputV1Schema.parse({ v: 1, entryRef, sourceInstanceId, workspaceMode: 'reference_only',
+    display: { locator: observation.locator, scopeLabel: 'Tracker', title: observation.snapshot.title },
+    destination: { kind: 'existing', sessionId, serverId: fixture.serverId },
+    take: { kind: 'outside', title: observation.snapshot.title },
+    delivery: { kind: 'send', text: 'Fix the tracker issue', idempotencyKey: randomUUID(), attachments: [], returnResult: true },
+    finalOpen: 'suppressed',
+  });
+  const result = await run(ACTION_INVOKE_ACTION_ID_V1, { action: triage, input: start });
+  expect(exactReads).toEqual([expect.objectContaining({ accountId: guest.accountId })]);
+  const taskRows = (accountId: string) => db.userKVStore.findMany({ where: { accountId, key: { startsWith: 'todo.' } } });
+  expect(await taskRows(home.accountId)).toEqual([]);
+  const guestTasks = (await taskRows(guest.accountId)).filter(row => row.key !== 'todo.index');
+  expect(guestTasks).toHaveLength(1);
+  const taskAddress = { ownerAccountId: guest.accountId, taskId: guestTasks[0]!.key.slice('todo.'.length) };
+  const taskResponse = await fetch(new URL(bindTaskResourcePathV1(taskAddress), home.baseUrl), {
+    headers: { Authorization: `Bearer ${guest.credentials.token}` },
+  });
+  const taskBody: unknown = await taskResponse.json();
+  expect(taskResponse.status, JSON.stringify(taskBody)).toBe(200);
+  const task = TaskResourceV1Schema.parse(taskBody);
+  expect(task).toMatchObject(taskAddress);
+  if (task.content.t !== 'plain') throw new Error('Expected a plain Task for the guest');
+  const todo = TodoItemV1StoredSchema.parse(task.content.v);
+  expect(todo.state).toBe('started');
+  expect(todo.attemptBinding).toEqual({ sessionId });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
+    type: 'openPending', sessionId, retryDelivery: true, delivery: 'rejected',
+    deliveryResult: { status: 'rejected', code: 'session_input_unauthorized',
+      failureCause: { phase: 'home.authorization.effect_family', errorCode: 'action_forbidden' } },
+    taskClaim: { task: taskAddress, attempt: { sessionId } },
+  } });
 }, 180_000);
 
 // Last in this file: afterwards the process no longer finds the bundled plugins, which other tests here need.

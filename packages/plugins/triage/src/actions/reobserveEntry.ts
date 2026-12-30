@@ -1,6 +1,6 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1, type AccountDataSourceReadOptionsV1 } from '../corpus/configuration/accountDataSources.js';
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
-import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
+import type { TriageDataActionContext } from './dataContext.js';
 import { PluginError, type PluginCancellationOptions, type JsonValue } from '@happier-dev/plugin-sdk';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import type { ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
@@ -170,11 +170,15 @@ export async function reobserveTriageEntry(
   }
 }
 
-export function createTriageReobserveEntryActionHandler(): TriageDataActionHandler<
-  TriageReobserveEntryActionInputV1,
-  TriageReobserveEntryActionResultV1
-> {
-  return async (input, context: TriageDataActionContext) => {
+type TriageReobserveEntryContext = Pick<TriageDataActionContext, 'requestId' | 'signal'> & Readonly<{
+  services: Pick<TriageDataActionContext['services'], 'actions' | 'storage' | 'targetedContributions'>;
+}>;
+
+export function createTriageReobserveEntryActionHandler(): (
+  input: TriageReobserveEntryActionInputV1,
+  context: TriageReobserveEntryContext,
+) => Promise<TriageReobserveEntryActionResultV1> {
+  return async (input, context) => {
     const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
     const result = await reobserveTriageEntry(input, {
       requestId: context.requestId,
