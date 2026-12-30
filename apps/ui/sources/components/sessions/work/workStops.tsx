@@ -90,15 +90,12 @@ function readGoOnSendOutcome(target: WorkGoOnTarget, result: unknown): WorkGoOnO
     const receipt = SessionMessageSendResultV1Schema.safeParse(result);
     if (!receipt.success) return { target, status: 'unconfirmed', code: 'invalid_action_output' };
     const sent = receipt.data;
-    if (sent.status === 'accepted' || sent.status === 'alreadyAccepted') {
-        if (!('startFailure' in sent)) return { target, status: 'done' };
-        return { target, status: 'refused', code: 'resume_failed', reason: describeStartFailure(sent.startFailure) };
-    }
-    if (sent.status === 'replied') return { target, status: 'done' };
+    if ('startFailure' in sent) return { target, status: 'refused', code: 'resume_failed', reason: describeStartFailure(sent.startFailure) };
+    if (sent.status === 'accepted' || sent.status === 'alreadyAccepted' || sent.status === 'replied') return { target, status: 'done' };
     if (sent.status === 'outcomeUnknown') return { target, status: 'unconfirmed', code: sent.code };
     return {
         target, status: 'refused', code: sent.code,
-        ...(sent.code === 'resume_failed' ? { reason: describeStartFailure(sent.errorDetail) } : {}),
+        ...(sent.status === 'failed' && sent.code === 'resume_failed' ? { reason: describeStartFailure(sent.errorDetail) } : {}),
         ...('failureCause' in sent ? { failureCause: sent.failureCause } : {}),
     };
 }

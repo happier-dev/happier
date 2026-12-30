@@ -4797,7 +4797,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claim.runId,
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
-      const originSessionId = accepted.origin.originSessionId;
+      const originSessionId = accepted.origin?.originSessionId;
       const releaseWorkCapacity = originSessionId && (durableStore.checkpoint.workCapacityShareV1 !== undefined
         || accepted.workCapacityShareV1 !== undefined)
         ? registerWorkflowWorkCapacityOwner({ serverId: params.execution.serverIdentityId ?? params.execution.serverId,

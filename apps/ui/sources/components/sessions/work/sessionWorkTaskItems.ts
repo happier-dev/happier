@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
-import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
-import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { Message } from '@happier-dev/session-core/messages';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
