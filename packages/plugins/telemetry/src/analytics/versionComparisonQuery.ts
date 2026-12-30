@@ -3,13 +3,15 @@ import { comparisonMeasures, estimateValue, evidenceThrough, versionCohortDayMs,
 
 type Dialect = {
     scope: string;
+    arrivalScope: string;
     bind(value: string | number): string;
     day(timestamp: string): string;
     firstValue(field: string, window: string): string;
     matches(step: NonNullable<VersionMeasure['step']>, index: number): string;
     numericProperty(key: string): string;
 };
-type RawRow = Omit<VersionCohortRow, 'measures'> & Record<`${'n' | 'sum' | 'sq' | 'missing'}${number}`, number>;
+type RawRow = Omit<VersionCohortRow, 'measures'> & Record<`${'n' | 'sum' | 'sq' | 'missing'}${number}`, number>
+    & Record<`unversioned${number}`, number>;
 
 const afterAssignment = 'sampleAt >= assignedAt AND contextVersion = assignedVersion';
 
@@ -56,6 +58,45 @@ function attribution(input: VersionComparisonQuery, dialect: Dialect, extra: rea
     };
 }
 
+// Arrival evidence is Environment-wide. An event without context cannot be
+// assigned to a visitor, device group, or version, even if its actor is known.
+export function withComparisonArrivals(
+    input: VersionComparisonQuery, dialect: Dialect, comparison: ReturnType<typeof comparisonQuery>,
+) {
+    const measures = comparisonMeasures(input);
+    const fields = measures.map((_, i) => `unversioned${i}`);
+    const steps = measures.flatMap(({ step }) => step ? [step.event] : []);
+    if (input.visitorGroup || !steps.length) return { ...comparison, source: 'grouped' };
+    const names = [...new Set(steps)].map(name => dialect.bind(name)).join(', ');
+    const counts = measures.map(({ step }, i) => {
+        if (!step) return `0 AS ${fields[i]}`;
+        const matches = dialect.matches(step, i);
+        const count = `COUNT(CASE WHEN (${matches}) THEN 1 END)`;
+        const tagged = `COUNT(CASE WHEN (${matches}) AND hasVersion THEN 1 END)`;
+        return `CASE WHEN ${tagged} = 0 THEN ${count} ELSE 0 END AS ${fields[i]}`;
+    });
+    return {
+        grouped: `${comparison.grouped}, event_arrivals AS (
+            SELECT ${counts.join(', ')} FROM (${dialect.arrivalScope}) arrivals
+            WHERE name IN (${names})
+        ), comparison_rows AS (
+            SELECT *, ${fields.map(field => `0 AS ${field}`).join(', ')} FROM grouped
+            UNION ALL
+            SELECT -1 AS at, '' AS version, ${comparison.fields.slice(2).map(field => `0 AS ${field}`).join(', ')},
+                ${fields.join(', ')} FROM event_arrivals WHERE ${fields.map(field => `${field} > 0`).join(' OR ')}
+        )`,
+        source: 'comparison_rows',
+        fields: [...comparison.fields, ...fields],
+        project: comparison.project,
+    };
+}
+
+// The aggregate has a reserved empty version, outside the set of valid cohorts.
+export function comparisonArrivals(rows: readonly RawRow[], input: VersionComparisonQuery): number[] {
+    const evidence = rows.find(row => row.version === '');
+    return evidence ? comparisonMeasures(input).map((_, i) => evidence[`unversioned${i}`] ?? 0) : [];
+}
+
 export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect) {
     const { bind } = dialect;
     const measures = comparisonMeasures(input);
@@ -90,9 +131,8 @@ export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect)
     return {
         grouped: statements,
         fields: cohortFields,
-        sql: `${statements} SELECT * FROM grouped ORDER BY at, version`,
         project(rows: readonly RawRow[]): VersionCohortRow[] {
-            return rows.map(({ at, version, assigned, displayed, couldntShow, waiting, ...row }) => ({
+            return rows.filter(row => row.version !== '').map(({ at, version, assigned, displayed, couldntShow, waiting, ...row }) => ({
                 at, version, assigned, displayed, couldntShow, waiting,
                 measures: measures.map((_, i) => ({ n: row[`n${i}`]!, sum: row[`sum${i}`],
                     squares: row[`sq${i}`], missing: row[`missing${i}`] })),

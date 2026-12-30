@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { deriveEventsUrl } from './auto.js';
 
 async function buildScript() {
@@ -57,6 +57,41 @@ it('derives the collector URL and captures initial and SPA pageviews', async () 
       properties: expect.objectContaining({ navigationType: 'spa' }),
     });
     expect(events[1]?.referrer).toBeUndefined();
+  } finally {
+    client.dispose();
+    window.close();
+  }
+});
+
+it('hands the current assignment to the app from the installed tag until tracking is withdrawn', async () => {
+  const script = await buildScript();
+  const dom = new JSDOM(
+    '<script src="/v1/analytics/script.js" data-key="pub_test" data-versions-url="/answer" data-versions-consent="allowed"></script>',
+    { url: 'https://site.example.test/checkout', runScripts: 'outside-only' },
+  );
+  const { window } = dom;
+  const version = { testId: 'checkout', round: 1, allocationRevision: 1, visitorId: 'visitor' };
+  const events: Record<string, unknown>[] = [];
+  window.fetch = async (url, init) => {
+    if (new URL(String(url), window.location.href).pathname === '/answer') {
+      return Response.json({ versions: [{ key: 'delivery', revision: 1, versionId: 'B',
+        value: { kind: 'text', text: 'tomorrow' }, assignment: { ...version, versionId: 'B', untilMs: null } }] });
+    }
+    events.push(...JSON.parse(String(init?.body)).events);
+    return new Response();
+  };
+  Object.defineProperty(window.document, 'currentScript', { value: window.document.querySelector('script') });
+  window.eval(script);
+  const client = window.happierAnalytics!;
+  try {
+    expect(typeof client.readVersionContext).toBe('function');
+    const expected = [{ kind: 'test', ...version, version: 'B' }];
+    await vi.waitFor(() => expect(client.readVersionContext()).toEqual(expected));
+    client.capture('checkout_clicked');
+    await client.flush();
+    expect(events).toContainEqual(expect.objectContaining({ name: 'checkout_clicked', versionContext: expected }));
+    client.optOut();
+    expect(client.readVersionContext()).toBeUndefined();
   } finally {
     client.dispose();
     window.close();

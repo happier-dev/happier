@@ -4,6 +4,11 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { listReachableFlagCheckouts } from './flagCheckout';
 
+const versionContextInstruction = 'For a browser event, call window.happierAnalytics.capture(name, properties) on the installed tag so it attaches the active version. '
+    + 'For an event your server confirms, send window.happierAnalytics.readVersionContext?.() with the app request and call capture(name, properties, { versionContext }) on the server analytics client after success. '
+    + 'If your server gets the answer itself via createServerDeploymentVersions({ endpoint, authorization }).load(visit, audience), map its assignment to { kind: "test", testId, round, allocationRevision, version: versionId, visitorId } for versionContext. '
+    + 'Forward an assignment only with tracking consent. Do not invent one when the answer has none.';
+
 export async function openFlagAgentSession(
     lifetime: ServerAccountScopeLifetime | null,
     { projectSourceId, prompt }: Readonly<{ projectSourceId: string; prompt: string }>,
@@ -15,7 +20,9 @@ export async function openFlagAgentSession(
         scope: lifetime.scope, workspace: workspaceAddressFromRefV2(target.checkout), page: 'overview', routeParams: {},
     });
     if (!origin) return { status: 'refused', code: 'origin_invalid' };
-    const outcome = await openSessionAuthoringAction({ seed: { ...buildProjectNewSessionSeed(target.scope, origin), prompt } }, lifetime);
+    const outcome = await openSessionAuthoringAction({
+        seed: { ...buildProjectNewSessionSeed(target.scope, origin), prompt: `${prompt}\n\n${versionContextInstruction}` },
+    }, lifetime);
     switch (outcome.kind) {
         case 'opened': return { status: 'opened' };
         case 'refused': return { status: 'refused', code: outcome.errorCode };

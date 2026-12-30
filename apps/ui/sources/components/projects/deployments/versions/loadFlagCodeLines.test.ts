@@ -51,7 +51,7 @@ describe('flag code references', () => {
         expect(rpc).toHaveBeenCalledTimes(1);
     });
 
-    it('opens the newest reachable Project checkout with the prompt and refuses when both computers are away', async () => {
+    it('opens the newest reachable Project checkout with the instrumenting prompt and refuses when both computers are away', async () => {
         const { openFlagAgentSession } = await import('./openFlagAgentSession');
         const refs = [checkout('older', 1), { ...checkout('newest', 2), rootPath: '/newest' }];
         useCheckouts(refs, ['older', 'newest']);
@@ -60,8 +60,12 @@ describe('flag code references', () => {
         expect(await openFlagAgentSession(lifetime, input)).toEqual({ status: 'opened' });
         expect(execute.mock.calls[0]?.[1]).toMatchObject({ seed: {
             placement: { kind: 'exactTarget', serverId: 'home', machineId: 'newest', directory: '/newest' },
-            prompt: input.prompt,
+            prompt: expect.stringContaining(input.prompt),
         } });
+        const prompt: string = execute.mock.calls[0]?.[1].seed.prompt;
+        expect(prompt.match(/window\.happierAnalytics\.capture/g)).toHaveLength(1);
+        expect(prompt).toContain('readVersionContext');
+        expect(prompt).toContain('createServerDeploymentVersions');
         useCheckouts(refs);
         expect(await openFlagAgentSession(lifetime, input)).toEqual({ status: 'refused', code: 'workspace_unavailable' });
         expect(execute).toHaveBeenCalledTimes(1);

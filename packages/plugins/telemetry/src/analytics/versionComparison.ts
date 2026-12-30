@@ -47,9 +47,9 @@ export function estimateValue({ n, sum, missing }: Omit<VisitorMoments, 'squares
     return n && !missing && Number.isFinite(sum) ? sum / n : null;
 }
 
-function estimate(sample: VisitorMoments, rate: boolean, z: number) {
+function estimate(sample: VisitorMoments, rate: boolean, z: number, unversionedEvents?: number) {
     const { n } = sample;
-    const value = estimateValue(sample);
+    const value = unversionedEvents ? null : estimateValue(sample);
     const error = value === null || rate ? null : standardError(sample);
     const range = value === null ? null : rate ? wilson(value, n, z)
         : error !== null && Number.isFinite(error) && error > 0
@@ -109,7 +109,9 @@ function exactBinomialPValue(observed: number, n: number, share: number): number
 
 const blank = (): VisitorMoments => ({ n: 0, sum: 0, squares: 0, missing: 0 });
 
-export function compareVersions(input: VersionComparisonQuery, rows: readonly VersionCohortRow[]): VersionComparisonResultV1 {
+export function compareVersions(
+    input: VersionComparisonQuery, rows: readonly VersionCohortRow[], unversionedArrivals: readonly number[] = [],
+): VersionComparisonResultV1 {
     const measures = comparisonMeasures(input);
     function counts(version: string) {
         return { version, assigned: 0, displayed: 0, couldntShow: 0, unreported: 0 };
@@ -120,6 +122,8 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
     const cohorts = new Map<number, VersionComparisonResultV1['cohorts'][number]['versions']>();
     const z = normalUpperQuantile(rateComparisonAlpha / (input.versions.length - 1));
     const gaps = input.gaps.filter(gap => gap.since < evidenceThrough(input) && (gap.until ?? Infinity) > input.enrollmentStartsAt);
+    // A versioned arrival in an unavailable interval could change the diagnosis.
+    const unversioned = gaps.length ? [] : unversionedArrivals;
     const longestWindowMs = Math.max(...measures.map(({ windowMs }) => windowMs));
     const evidence = (at: number) => gaps.some(gap => gap.since < at + versionCohortDayMs + longestWindowMs
         && (gap.until ?? Infinity) > at) ? 'unavailable' as const : 'known' as const;
@@ -149,11 +153,11 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
         const target = cohort.find(({ version }) => version === row.version)!;
         const main = row.measures[0]!;
         Object.assign(target, { assigned: row.assigned, displayed: row.displayed, couldntShow: row.couldntShow,
-            unreported, waiting: row.waiting, goal: estimateValue(main) });
+            unreported, waiting: row.waiting, goal: unversioned[0] ? null : estimateValue(main) });
         if (ordered[rowIndex + 1]?.at !== row.at) {
             series.forEach((points, index) => {
                 const versions = [...byVersion].map(([version, { measures: totals }]) => {
-                    const { n, value, range } = estimate(totals[index]!, measures[index]!.kind === 'rate', z);
+                    const { n, value, range } = estimate(totals[index]!, measures[index]!.kind === 'rate', z, unversioned[index]);
                     return { version, n, value, range };
                 });
                 points.push({ at: row.at, evidence: evidence(row.at), versions });
@@ -174,8 +178,9 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
     }));
     const readings = measures.map(({ id, unit, kind, direction }, index) => {
         const rate = kind === 'rate';
-        const samples = [...byVersion.values()].map(({ measures }) => estimate(measures[index]!, rate, z));
-        return { id, unit, direction, versions: samples.map(({ n, value, range }, i) => ({ version: versions[i]!.version, n, value, range })),
+        const unversionedEvents = unversioned[index];
+        const samples = [...byVersion.values()].map(({ measures }) => estimate(measures[index]!, rate, z, unversionedEvents));
+        return { id, unit, direction, ...(unversionedEvents ? { unversionedEvents } : {}), versions: samples.map(({ n, value, range }, i) => ({ version: versions[i]!.version, n, value, range })),
             contrasts: input.mode === 'sequential' ? [] : versions.slice(1).map(({ version }, i) => (
                 { version, ...contrast(samples[i + 1]!, samples[0]!, rate, z) }
             )) };
@@ -209,11 +214,12 @@ export function compareVersions(input: VersionComparisonQuery, rows: readonly Ve
     const limitExceeded = improved.some(({ version }) => limits.some(limit =>
         limit.contrasts.find(contrast => contrast.version === version)?.judgment === 'worse'));
     const missing = versions.some(({ assigned }, i) => assigned > 0 && main!.versions[i]!.value === null);
+    const unversionedRequiredMeasure = main!.unversionedEvents || limits.some(limit => limit.unversionedEvents);
     const resultCase = input.visitorGroup ? 'exploratory' : input.state === 'stopped' ? 'stopped'
         : input.mode === 'sequential' ? 'in-order'
         : input.readAt < input.enrollmentEndsAt ? 'collecting'
         : input.readAt < input.evidenceEndsAt ? 'last-visitors'
-        : gaps.length || missing ? 'missing-evidence'
+        : gaps.length || missing || unversionedRequiredMeasure ? 'missing-evidence'
         : arrival.some(({ pValue, threshold }) => pValue < threshold) ? 'uneven'
         : input.versions.some(({ version, needed }) => byVersion.get(version)!.counts.assigned < (needed ?? 1)) ? 'too-few'
         : display.some(({ range }) => range && range.upper < 0)

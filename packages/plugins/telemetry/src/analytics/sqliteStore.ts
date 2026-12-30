@@ -12,7 +12,7 @@ import { discoveredReferralPostLimit, pageview, projectReferralAttribution, proj
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
 import { goalRateCohort } from './goalRate.js';
-import { comparisonQuery, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
+import { comparisonArrivals, comparisonQuery, withComparisonArrivals, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
     type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -65,12 +65,16 @@ function dimensionValue(dimension: AnalyticsBreakdownDimensionV1) {
 function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
     const through = evidenceThrough(input);
     const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
-    const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
+    // The attribution and arrival scopes reuse the same bound Environment and time window.
+    const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through },
+        'product', ['?1', '?2', '?3']);
     const bind = (value: string | number) => {
         params.push(value);
         return `?${params.length}`;
     };
     const dialect = {
+        arrivalScope: `SELECT name, path, properties, versionContext IS NOT NULL AS hasVersion
+            FROM analyticsEvents WHERE ${where}`,
         scope: `SELECT events.name, events.path, events.properties, events.id AS eventId, events.at AS sampleAt,
             ${field ? `events.${field},` : ''}
             ctx.value ->> 'visitorId' AS visitorId, ctx.value ->> 'version' AS contextVersion,
@@ -90,9 +94,12 @@ function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakd
     return { dialect, params };
 }
 
-function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
+function selection(
+    input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product',
+    [partition, since, until]: readonly [string, string, string] = ['?', '?', '?'],
+) {
     const params: DaemonDatabaseValue[] = [input.partition, input.since, input.until];
-    const clauses = ['partition = ?', 'at >= ?', 'at < ?'];
+    const clauses = [`partition = ${partition}`, `at >= ${since}`, `at < ${until}`];
     if (audience === 'product') clauses.push(productEventPredicate);
     const event = audience === 'bot' ? botVisitEvent : input.event;
     if (input.serviceName !== undefined) { clauses.push('serviceName = ?'); params.push(input.serviceName); }
@@ -408,25 +415,31 @@ export function createSqliteAnalyticsStore(
             const query = comparisonQuery(input, dialect);
             type CohortPageRow = Parameters<typeof query.project>[0][number] & { hasOlder: 0 | 1 };
             const order = 'at, version';
-            const cohortPageSql = `${query.grouped}, candidates AS (
-                SELECT * FROM grouped WHERE (? IS NULL OR (at, version) > (?, ?))
+            const cohortParams = params.slice();
+            const firstPage = withComparisonArrivals(input, dialect, query);
+            const pageSql = (spec: typeof query, source: string) => `${spec.grouped}, candidates AS (
+                SELECT * FROM ${source} WHERE (? IS NULL OR (at, version) > (?, ?))
                 ORDER BY ${order} LIMIT ?
-            ) ${sizedCapturePage(query.fields, '?', order)}`;
-            const cohorts = await database.transaction(async tx => {
-                const snapshot: ReturnType<typeof query.project> = [];
+            ) ${sizedCapturePage(spec.fields, '?', order)}`;
+            const firstPageSql = pageSql(firstPage, firstPage.source);
+            const cohortPageSql = pageSql(query, 'grouped');
+            const { cohorts, arrivals } = await database.transaction(async tx => {
+                const cohorts: ReturnType<typeof query.project> = [];
+                let arrivals: number[] = [];
                 let cursor: CohortPageRow | undefined;
                 for (;;) {
                     // The attribution window and transaction snapshot stay fixed across output pages.
-                    const rows: readonly CohortPageRow[] = await tx.query<CohortPageRow>(cohortPageSql, [
-                        ...params, cursor?.at ?? null, cursor?.at ?? null, cursor?.version ?? null,
+                    const rows: readonly CohortPageRow[] = await tx.query<CohortPageRow>(cursor ? cohortPageSql : firstPageSql, [
+                        ...(cursor ? cohortParams : params), cursor?.at ?? null, cursor?.at ?? null, cursor?.version ?? null,
                         limits.maximumResultRows + 1, limits.maximumResultRows, limits.maximumResultBytes,
                     ], { signal: input.signal });
-                    snapshot.push(...query.project(rows));
-                    if (!rows[0]?.hasOlder) return snapshot;
+                    if (!cursor) arrivals = comparisonArrivals(rows, input);
+                    cohorts.push(...query.project(rows));
+                    if (!rows[0]?.hasOlder) return { cohorts, arrivals };
                     cursor = rows.at(-1)!;
                 }
             }, { signal: input.signal });
-            return compareVersions(input, cohorts);
+            return compareVersions(input, cohorts, arrivals);
         },
         async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
             input.signal?.throwIfAborted();

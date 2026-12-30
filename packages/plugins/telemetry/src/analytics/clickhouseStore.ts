@@ -8,7 +8,7 @@ import { discoveredReferralPostLimit, pageview, projectReferralAttribution, proj
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
 import { goalRateCohort } from './goalRate.js';
-import { comparisonQuery, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
+import { comparisonArrivals, comparisonQuery, withComparisonArrivals, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
     type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -141,6 +141,8 @@ function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakd
         return `{${name}:${typeof value === 'string' ? 'String' : 'Int64'}}`;
     };
     const dialect = {
+        arrivalScope: `SELECT name, path, properties, version_context != '' AS hasVersion
+            FROM analytics_events FINAL WHERE ${where}`,
         scope: `SELECT name, path, properties, id AS eventId, ${millisecond} AS sampleAt,
             ${field ? `${field},` : ''}
             JSONExtractString(ctx, 'visitorId') AS visitorId, JSONExtractString(ctx, 'version') AS contextVersion,
@@ -783,9 +785,10 @@ export function createClickHouseAnalyticsStore(options: {
             const through = evidenceThrough(input);
             if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
             const { dialect, params } = versionDialect(input);
-            const querySpec = comparisonQuery(input, dialect);
-            const rows = await query<Parameters<typeof querySpec.project>[0][number]>(querySpec.sql, params, input.signal);
-            return compareVersions(input, querySpec.project(rows));
+            const querySpec = withComparisonArrivals(input, dialect, comparisonQuery(input, dialect));
+            const rows = await query<Parameters<typeof querySpec.project>[0][number]>(
+                `${querySpec.grouped} SELECT * FROM ${querySpec.source} ORDER BY at, version`, params, input.signal);
+            return compareVersions(input, querySpec.project(rows), comparisonArrivals(rows, input));
         },
         async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
             input.signal?.throwIfAborted();

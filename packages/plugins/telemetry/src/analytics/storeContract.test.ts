@@ -194,6 +194,60 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(checkout.goals[0]?.versions[1]).toMatchObject({ value: 12 });
     });
 
+    it('reports when all arrivals for a test goal or limit lack version context', async () => {
+        const { store } = fixture;
+        const test = { kind: 'test' as const, testId: 'checkout', round: 1, allocationRevision: 1 };
+        const assignment = (version: string) => ({ ...test, version, visitorId: version });
+        const input = {
+            ...test, partition, enrollmentStartsAt: start, enrollmentEndsAt: start + 30,
+            evidenceEndsAt: start + 50, readAt: start + 50, state: 'running' as const, mode: 'concurrent' as const,
+            versions: [{ version: 'A', share: 5000, needed: 1 }, { version: 'B', share: 5000, needed: 1 }],
+            goal: { id: 'orders', kind: 'rate' as const, unit: 'share', direction: 'higher' as const,
+                step: { event: 'order_confirmed' }, windowMs: 40 },
+            furtherGoals: [], gaps: [],
+            limits: [{ permittedWorsening: 0.1, measure: { id: 'errors', kind: 'rate' as const, unit: 'share',
+                direction: 'lower' as const, step: { event: 'failed', propertyFilter: { key: 'checkout', value: true } }, windowMs: 40 } }],
+        };
+        const read = async () => {
+            const before = fixture.queryCount();
+            const result = await store.queryVersionComparison(input);
+            expect(fixture.queryCount() - before).toBe(1);
+            return AnalyticsVersionComparisonResultV1Schema.parse(JSON.parse(JSON.stringify(result)));
+        };
+        await store.ingest(partition, ['A', 'B'].flatMap(version => (['assigned', 'shown'] as const).map((outcome, i) => ({
+            id: version + outcome, at: start + i + 1, name: '$version', actorId: version,
+            versionContext: [{ ...assignment(version), outcome }],
+        }))));
+        const absent = await read();
+        expect(absent.versions.map(row => row.assigned)).toEqual([1, 1]);
+        expect(absent.goals[0]?.unversionedEvents).toBeUndefined();
+        expect(absent.limits[0]?.unversionedEvents).toBeUndefined();
+        expect(absent.case).toBe('too-close');
+        const orders = Array.from({ length: 3 }, (_, i) =>
+            ({ id: 'order-' + i, at: start + 10 + i, name: 'order_confirmed', actorId: 'B' }));
+        await store.ingest(partition, [
+            ...orders, { ...orders[0]!, id: 'at-cutoff', at: input.evidenceEndsAt },
+            { id: 'checkout-failed', at: start + 15, name: 'failed', properties: { checkout: true } },
+            { id: 'other-failed', at: start + 15, name: 'failed', properties: { checkout: false } },
+        ]);
+        await store.ingest(other, [{ ...orders[0]!, versionContext: [assignment('B')] }]);
+        const missing = await read();
+        expect(missing).toMatchObject({ case: 'missing-evidence', keepVersion: null });
+        expect(missing.goals[0]).toMatchObject({ unversionedEvents: 3, versions: [{ value: null }, { value: null }] });
+        expect(missing.limits[0]).toMatchObject({ unversionedEvents: 1 });
+        await store.ingest(partition, [{ ...orders[0]!, id: 'with-version', versionContext: [assignment('B')] }]);
+        const onlyLimitMissing = await read();
+        expect(onlyLimitMissing).toMatchObject({ case: 'missing-evidence', keepVersion: null });
+        expect(onlyLimitMissing.goals[0]?.unversionedEvents).toBeUndefined();
+        expect(onlyLimitMissing.limits[0]?.unversionedEvents).toBe(1);
+        await store.ingest(partition, [{ id: 'tagged-error', at: start + 17, name: 'failed', properties: { checkout: true },
+            versionContext: [{ kind: 'flag', key: 'other-flag', revision: 1, version: 'on' }] }]);
+        const mixed = await read();
+        expect(mixed.goals[0]?.unversionedEvents).toBeUndefined();
+        expect(mixed.goals[0]?.versions).toMatchObject([{ value: 0 }, { value: 1 }]);
+        expect(mixed.limits[0]?.unversionedEvents).toBeUndefined();
+    });
+
     it('reads cumulative test numbers from first assignments and event context', async () => {
         const { store } = fixture;
         const day = Date.UTC(2026, 11, 1);

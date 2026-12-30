@@ -292,6 +292,7 @@ const estimate = { version: text, n: integer, value: z.nullable(z.number()), ran
 const contrast = { version: text, difference: z.nullable(z.number()), range: rangeEstimate };
 const measureResult = {
     id: text, unit: text, direction: measure.direction, versions: z.array(z.strictObject(estimate)),
+    unversionedEvents: z.optional(positive),
 };
 const cohortEvidence = z.enum(['known', 'unavailable']);
 const comparisonResult = z.strictObject({
