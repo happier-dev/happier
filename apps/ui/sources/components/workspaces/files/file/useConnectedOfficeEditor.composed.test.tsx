@@ -203,14 +203,15 @@ it('keeps acceptance in the opening view and follows only its original requester
 });
 
 it.each([
-    ['the computer refuses the call', { errorCode: 'office_editor_document_route_unavailable' }],
-    ['the document is refused', { kind: 'refused', code: 'workspace_target_unavailable', edition: openedEdition, review: recordedReview }],
-])('says the document did not open there when %s before the editor opened', async (_name, answer) => {
+    ['the computer refuses the call', { errorCode: 'action_failed' }, 'cannotLoad'],
+    ['the document is refused', { kind: 'refused', code: 'workspace_target_unavailable', edition: openedEdition, review: recordedReview }, 'cannotLoad'],
+    ['the computer has no private address to give', { errorCode: 'office_editor_document_route_unavailable' }, 'unreachable'],
+])('says the document did not open there when %s before the editor opened', async (_name, answer, why) => {
     const fixture = await arrange(answer);
     const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
     try {
         await act(async () => { await hook.getCurrent().open(connection); });
-        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why: 'cannotLoad' } });
+        expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual({ kind: 'viewer', news: { kind: 'notOpened', why } });
     } finally { fixture.withdraw(); }
 });
 

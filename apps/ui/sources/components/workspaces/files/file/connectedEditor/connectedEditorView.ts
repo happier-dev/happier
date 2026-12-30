@@ -59,6 +59,7 @@ const NOT_OPENED_CODES: Readonly<Record<string, ConnectedEditorNotOpened>> = {
     office_editor_macro_content: 'macro',
     office_editor_load_failed: 'cannotLoad',
     [OFFICE_EDITOR_HOLDER_UNREACHABLE]: 'unreachable',
+    office_editor_document_route_unavailable: 'unreachable',
 };
 
 /** The guarded writer's words for: the file is no longer the one that was opened. */
