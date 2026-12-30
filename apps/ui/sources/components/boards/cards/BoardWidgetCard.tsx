@@ -108,7 +108,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const inputs = useWidgetInputsEditor({
         instance, candidate, scope, admittedViewer, context: surfaceContext, audience: props.audience ?? 'personal', othersCanWrite, setInputs, testID: props.testID,
     });
-    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs,
+    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef,
+        editInputs: readOnly ? undefined : inputs.editInputs,
         snapshotSlot: props.snapshotSlot, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate);
     const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);

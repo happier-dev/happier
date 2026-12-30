@@ -194,6 +194,33 @@ describe('WorkBoard widgets', () => {
         }
     });
 
+    it('lets only an editor go from About to a widget\'s inputs', async () => {
+        const { WidgetAboutPanel } = await import('@/components/widgets/definitions/WidgetAboutPanel');
+        // About speaks for the signed-in Account's own copy.
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const previous = getStorage().getState();
+        onTestFinished(() => getStorage().setState(previous));
+        getStorage().setState({ profileScope: scope });
+        const placed = placement(copy('about', CHECKS, 'main'));
+        const b = boardStore(boardWith([placed]));
+        await b.store.refresh();
+        const about = async (readOnly: boolean) => {
+            const screen = await renderScreen(<BoardWidgetCard boardId="b1" placement={placed} scope={surface} descriptor={CHECKS}
+                size={placed.size} index={0} count={1} dispatch={b.store.queue.dispatch} readOnly={readOnly} active={false}
+                testID="board-widget:about" />, { wrapper: Wrapper });
+            const menu = screen.tree.findAll(node => (node.props as { overflowTriggerTestID?: string }).overflowTriggerTestID === 'board-widget:about.menu').at(-1);
+            const { actions } = menu!.props as { actions: ReadonlyArray<{ id: string; onPress: () => void }> };
+            await act(async () => { actions.find(action => action.id === 'about')!.onPress(); });
+            return { screen, inputs: screen.findByType(WidgetAboutPanel).props.inputs as React.ComponentProps<typeof WidgetAboutPanel>['inputs'] };
+        };
+        const viewer = await about(true);
+        expect(viewer.inputs?.onEdit).toBeUndefined();
+        await viewer.screen.unmount();
+        const editor = await about(false);
+        await act(async () => { editor.inputs!.onEdit!(); });
+        expect(editor.screen.findAllByType(WidgetSetupPopover).at(-1)!.props.open).toBe(true);
+    });
+
     it('offers the Board filter value to a following widget input', async () => {
         const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
         const b = boardStore(boardWith([placed]));
