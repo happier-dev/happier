@@ -453,7 +453,7 @@ export function DesignTokensBody(props: {
    * Write the changed tokens, mode by mode, as one edit. A colour is saved from its form; lengths and type values get a slider,
    * spacing keeps its stepper, and each of these writes once, when its gesture ends.
    */
-  onSetTokens?: (changes: readonly DesignTokenChange[]) => void;
+  onSetTokens?: WriteDesignTokens;
   /** Paint a token's in-gesture value on the frames directly (no React commit, no write) while a control moves. */
   onPreviewToken?: (token: string, value: string) => void;
 }) {
@@ -491,7 +491,8 @@ export function DesignTokensBody(props: {
       modeId={mode.id}
       modes={light || dark ? [light, dark].filter((candidate) => candidate !== undefined) : [mode]}
       onPreview={(id, value) => props.onPreviewToken?.(id, value)}
-      {...(write ? { onSave: (changes: readonly DesignTokenChange[]) => write(changes) } : {})}
+      {...(write ? { onSave: (changes, adding) => adding === undefined
+        ? write(changes) : write(changes, { token: adding, modeId: mode.id }) } : {})}
       onClose={() => { if (token === undefined) setAdding(false); else props.onSelect(null); }}
     />
   ) : null;
@@ -742,6 +743,16 @@ const wholeColor = (value: string) => /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8
 
 type DesignTokenChange = Readonly<{ modeId: string; tokens: Readonly<Record<string, string>> }>;
 
+export type WriteDesignTokens = (
+  changes: readonly DesignTokenChange[],
+  add?: Readonly<{ token: string; modeId: string }>,
+) => void | Promise<'name-in-use' | void>;
+
+export function isDesignTokenNameAvailable(token: string, modes: readonly DesignWorkV1['themeModes'][number][],
+  visibleTokens?: Readonly<Record<string, string>>) {
+  return !modes.some((mode) => token in mode.tokens) && (visibleTokens === undefined || !(token in visibleTokens));
+}
+
 /**
  * One colour token under its row: a value for Light and for Dark, where it is used, and Cancel or Save. A new token
  * also takes its name. The canvas follows the value of the mode in view while it is typed, picked or dragged, with no
@@ -757,7 +768,7 @@ function DesignColorTokenForm(props: {
   modeId: string;
   modes: readonly DesignWorkV1['themeModes'][number][];
   onPreview: (token: string, value: string) => void;
-  onSave?: (changes: readonly DesignTokenChange[], token: string) => void;
+  onSave?: (changes: readonly DesignTokenChange[], add?: string) => ReturnType<WriteDesignTokens>;
   onClose: () => void;
 }) {
   const { token, modes } = props;
@@ -769,7 +780,7 @@ function DesignColorTokenForm(props: {
   const latest = useRef(props);
   latest.current = props;
   const slug = name.trim().replace(/^--(sc-)?/u, '').replace(/[^a-zA-Z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '');
-  const free = slug !== '' && !modes.some((mode) => `--sc-${slug}` in mode.tokens) && !(`--sc-${slug}` in props.tokens);
+  const free = slug !== '' && isDesignTokenNameAvailable(`--sc-${slug}`, modes, props.tokens);
   // What each field opened with: a colleague's change meanwhile is not this person's edit.
   const opened = useRef(new Map<string, string>());
   const start = (mode: DesignWorkV1['themeModes'][number]) => {
@@ -796,7 +807,7 @@ function DesignColorTokenForm(props: {
     if (input) input.value = value;
     show(modeId, value);
   };
-  const save = () => {
+  const save = (form: HTMLFormElement) => {
     const changes: DesignTokenChange[] = [];
     const id = token ?? `--sc-${slug}`;
     for (const mode of modes) {
@@ -810,7 +821,13 @@ function DesignColorTokenForm(props: {
       changes.push({ modeId: mode.id, tokens: { [id]: value } });
     }
     saved.current = true;
-    if (changes.length) props.onSave?.(changes, id);
+    const result = changes.length ? props.onSave?.(changes, token === undefined ? id : undefined) : undefined;
+    if (token === undefined && result) {
+      void result.then((outcome) => {
+        if (outcome !== 'name-in-use' && form.isConnected) props.onClose();
+      });
+      return;
+    }
     props.onClose();
   };
   const oklch = shown === undefined || !props.onSave ? null : parseOklch(shown);
@@ -827,7 +844,7 @@ function DesignColorTokenForm(props: {
   const use = useMemo(() => token === undefined ? null : designTokenUse(props.work, token, props.stylesOf), [props.work, props.stylesOf, token]);
   return (
     <div onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); props.onClose(); } }}>
-    <DesignForm className="dce-tokform" onSubmit={() => { if (props.onSave && (token !== undefined || free)) save(); }}>
+    <DesignForm className="dce-tokform" onSubmit={(form) => { if (props.onSave && (token !== undefined || free)) save(form); }}>
       {token === undefined ? (
         <label className="fld"><span>{say('plugins.design.ui.name2', 'Name')}</span>
           <span className="dce-f"><i>--</i>

@@ -140,6 +140,7 @@ import {
   type DesignMarkupStroke,
   type DesignMarkupStrokeStyle,
   type DesignTouchSheet,
+  type WriteDesignTokens,
 } from './designEditorParts.js';
 import {
   DESIGN_COLLABORATION_CSS,
@@ -270,7 +271,7 @@ export type DesignCanvasEditorProps = Readonly<{
     capture: (scene: SavedMarkupScene) => Promise<DesignMarkupImage>) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
-  onSetTokens?: (changes: readonly Readonly<{ modeId: string; tokens: Readonly<Record<string, string>> }>[]) => void;
+  onSetTokens?: WriteDesignTokens;
   /** The app's appearance: the work opens in its matching mode when it has one. */
   appearance?: 'light' | 'dark';
   /**

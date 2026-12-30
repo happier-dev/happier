@@ -8967,7 +8967,7 @@ describe('Studio editing commands', () => {
 });
 
 describe('Studio Inspector token saves', () => {
-    it.each(['queued colours', 'recovered draft'] as const)('preserves the rest of the mode after %s', async scenario => {
+    it.each(['queued colours', 'recovered draft', 'adding a name taken since the draft'] as const)('preserves the rest of the mode after %s', async scenario => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const { mkdtemp, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
@@ -9030,10 +9030,12 @@ describe('Studio Inspector token saves', () => {
             await execute(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
         );
         const tokenWrites: ReturnType<typeof invoke>[] = [];
+        let sceneReads = 0;
         const executeAction = async (id: string, value: JsonValue) => {
             if (id.startsWith('discussion.')) return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read) sceneReads++;
             const write = invoke(id, value);
-            if (id !== DESIGN_ACTION_IDS.setTokens) return write;
+            if (id !== DESIGN_ACTION_IDS.setTokens && id !== DESIGN_ACTION_IDS.modes) return write;
             tokenWrites.push(write);
             if (scenario === 'queued colours' && tokenWrites.length === 1) {
                 const result = await write;
@@ -9100,7 +9102,37 @@ describe('Studio Inspector token saves', () => {
             await press('Undo');
             expect(layer('headline')?.textContent).toBe('Local draft headline');
             await press('Tokens');
-            await changeColour('--primary', '#112233');
+            if (scenario === 'recovered draft') {
+                await changeColour('--primary', '#112233');
+            } else {
+                const readsBeforeAdd = sceneReads;
+                await press('Add a colour token');
+                const name = host.querySelector<HTMLInputElement>('input[aria-label="Token name"]')!;
+                const typeName = (value: string) => act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, value);
+                    name.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                await typeName('team');
+                expect(button('Add token')?.disabled).toBe(false);
+                await press('Add token');
+                await vi.waitFor(async () => {
+                    await act(async () => {});
+                    expect(tokenWrites.length > 0 || button('Add token')?.disabled).toBe(true);
+                });
+                await act(async () => { await Promise.all(tokenWrites); });
+                const restored = (await read()).work;
+                expect(lightTokens(restored)).toMatchObject({ '--sc-team': '#654321' });
+                expect(button('Add token')?.disabled).toBe(true);
+                expect(tokenWrites).toHaveLength(0);
+                await typeName('fresh');
+                expect(button('Add token')?.disabled).toBe(false);
+                await press('Add token');
+                await act(async () => {
+                    await vi.waitFor(() => expect(tokenWrites).toHaveLength(1));
+                    await Promise.all(tokenWrites);
+                });
+                expect(sceneReads).toBe(readsBeforeAdd);
+            }
         }
 
         await act(async () => {
@@ -9108,10 +9140,12 @@ describe('Studio Inspector token saves', () => {
             await Promise.allSettled(tokenWrites);
         });
         const saved = (await read()).work;
-        expect(lightTokens(saved)).toMatchObject(scenario === 'queued colours'
-            ? { '--sc-primary': '#112233', '--sc-accent': '#445566' }
-            : { '--sc-primary': '#112233', '--sc-team': '#654321' });
-        if (scenario === 'recovered draft') {
+        expect(lightTokens(saved)).toMatchObject({
+            'queued colours': { '--sc-primary': '#112233', '--sc-accent': '#445566' },
+            'recovered draft': { '--sc-primary': '#112233', '--sc-team': '#654321' },
+            'adding a name taken since the draft': { '--sc-team': '#654321', '--sc-fresh': '#808080' },
+        }[scenario]);
+        if (scenario !== 'queued colours') {
             expect(saved.frames[frameId]?.layerTree.nodes.badge).toMatchObject({ styles: { color: 'var(--sc-team)' } });
             expect(layer('headline')?.textContent).toBe('Local draft headline');
         }

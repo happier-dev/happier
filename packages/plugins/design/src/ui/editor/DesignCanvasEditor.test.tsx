@@ -3276,7 +3276,10 @@ describe('Studio visible controls', () => {
       expect(editor.button('Add token')?.disabled).toBe(true);
       await type('brand glow');
       await act(async () => editor.button('Add token')!.click());
-      expect(onSetTokens).toHaveBeenCalledExactlyOnceWith([{ modeId: 'light', tokens: { '--sc-brand-glow': '#808080' } }]);
+      expect(onSetTokens).toHaveBeenCalledExactlyOnceWith(
+        [{ modeId: 'light', tokens: { '--sc-brand-glow': '#808080' } }],
+        { token: '--sc-brand-glow', modeId: 'light' },
+      );
     } finally { sandbox.dispose(); await editor.unmount(); }
   });
 

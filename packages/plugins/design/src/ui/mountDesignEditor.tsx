@@ -93,6 +93,7 @@ import {
 import { createDesignFillDraft, type DesignFillControls, type DesignFillCreateRequest, type DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
+import { isDesignTokenNameAvailable, type WriteDesignTokens } from './editor/designEditorParts.js';
 import { DesignPhotosPage } from './editor/DesignPhotosPage.js';
 import { designFrameViewports, designViewports, designWorkWithEffectiveViewports, readDesignReviewAlbum, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
@@ -3454,20 +3455,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               onCreatePage: addPage,
               onCreateFrame: createFrame,
               onAddViewport: addViewport,
-              onSetTokens: (changes: readonly Readonly<{ modeId: string; tokens: Readonly<Record<string, string>> }>[]) => saveThemes('token', async (snapshot) => {
-                const [only] = changes;
-                if (!only) return;
-                // Only the changed tokens arrive; the rest is what the Work holds now, a colleague's colours too.
-                const themeModes = designWorkWithEffectiveTokens(snapshot, repoTokenModes).themeModes.map((mode) => {
-                  const change = changes.find(({ modeId }) => modeId === mode.id);
-                  return change ? { ...mode, tokens: { ...mode.tokens, ...change.tokens } } : mode;
+              onSetTokens: (async (changes, add) => {
+                let nameInUse = false;
+                await saveThemes('token', async (snapshot) => {
+                  const [only] = changes;
+                  if (!only) return;
+                  const effectiveModes = designWorkWithEffectiveTokens(snapshot, repoTokenModes).themeModes;
+                  if (add && !isDesignTokenNameAvailable(add.token, effectiveModes.filter((mode) =>
+                    mode.id === add.modeId || changes.some(({ modeId }) => modeId === mode.id)))) {
+                    nameInUse = true;
+                    return;
+                  }
+                  // Only the changed tokens arrive; the rest is what the Work holds now, a colleague's colours too.
+                  const themeModes = effectiveModes.map((mode) => {
+                    const change = changes.find(({ modeId }) => modeId === mode.id);
+                    return change ? { ...mode, tokens: { ...mode.tokens, ...change.tokens } } : mode;
+                  });
+                  // Light and Dark together are one edit, so one Undo takes both back.
+                  return changes.length === 1
+                    ? input.executeAction(DESIGN_ACTION_IDS.setTokens, { ...mutationBasis(), modeId: only.modeId,
+                      tokens: { ...(themeModes.find(({ id }) => id === only.modeId)?.tokens ?? only.tokens) } }, options)
+                    : input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options);
                 });
-                // Light and Dark together are one edit, so one Undo takes both back.
-                return changes.length === 1
-                  ? input.executeAction(DESIGN_ACTION_IDS.setTokens, { ...mutationBasis(), modeId: only.modeId,
-                    tokens: { ...(themeModes.find(({ id }) => id === only.modeId)?.tokens ?? only.tokens) } }, options)
-                  : input.executeAction(DESIGN_ACTION_IDS.modes, { ...mutationBasis(), themeModes }, options);
-              }),
+                if (nameInUse) return 'name-in-use';
+              }) satisfies WriteDesignTokens,
             } : {}),
             ...(artifact ? { onDecideProposal: decideProposal,
               ...((input.refinement || input.initialProposalRef) && input.hostApi ? { onAskForAnotherChange: askForAnotherChange, onRefineLatest: refineLatestForProposal }
