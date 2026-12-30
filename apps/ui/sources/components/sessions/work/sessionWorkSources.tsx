@@ -32,7 +32,7 @@ import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubsc
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -502,12 +502,15 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     })), [workerReports]);
     // Every Session this one names, for its header, cards and panels alike: who leads it, who it leads and who
     // reported to it. One read of their list names, whichever of those surfaces is open.
-    const namedSessions = React.useMemo(() => effectiveServerId && params.sessionId
+    const namedSessions = React.useMemo(() => enabled && effectiveServerId && params.sessionId
         ? [...new Set([...selectSessionAncestorIds(relations, params.sessionId), ...reportIds, ...Object.keys(workerUpdates ?? {})])]
             .map(sessionId => ({ serverId: effectiveServerId, sessionId }))
-        : [], [effectiveServerId, params.sessionId, relations, reportIds, workerUpdates]);
-    const presented = useLayoutPresentationActive();
-    useSessionContentDemand(namedSessions, { tag: 'sessionWork.namedSessions', hydrate: 'unsettled', contentDemand: 'list-display', active: enabled && presented });
+        : [], [enabled, effectiveServerId, params.sessionId, relations, reportIds, workerUpdates]);
+    const presentation = useLayoutPresentationSignal();
+    const hasNamedSessions = namedSessions.length > 0;
+    const getNamedSessionsDemandActive = React.useCallback(() => hasNamedSessions && presentation.get(), [hasNamedSessions, presentation]);
+    const namedSessionsDemandActive = React.useSyncExternalStore(presentation.subscribe, getNamedSessionsDemandActive, getNamedSessionsDemandActive);
+    useSessionContentDemand(namedSessions, { tag: 'sessionWork.namedSessions', hydrate: 'unsettled', contentDemand: 'list-display', active: namedSessionsDemandActive });
     const ownTriggerRunIds = React.useMemo(
         () => readOwnTriggerRunIds({ sessionId: params.sessionId, runs: managedRuns.runs }),
         [managedRuns.runs, params.sessionId],

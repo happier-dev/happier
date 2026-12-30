@@ -151,7 +151,6 @@ import { useSessionAddressForSessionId, useSessionPluginRuntime, type SessionPlu
 import { createSessionPaneScopeId } from "@/components/sessions/panes/sessionPaneScopeId";
 import { useSessionChatReveal } from "@/components/sessions/panes/useSessionChatReveal";
 import { SessionBoardControllerProvider, useMountedSessionBoardController } from "@/components/sessions/board/SessionBoardControllerProvider";
-import { SessionScreenTestIdsProvider } from "./sessionScreenTestIds";
 import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
 import { useSessionSurfaceActivation } from "./view/useSessionSurfaceActivation";
 import { useVisibleSessionTranscriptRefresh } from './view/useVisibleSessionTranscriptRefresh';
@@ -384,10 +383,6 @@ const SessionTerminalJumpShortcut = React.memo(function SessionTerminalJumpShort
     useTerminalJumpShortcut(props.paneScopeId);
     return null;
 });
-
-function SessionSurfaceTestIdsProvider(props: Readonly<{ children: React.ReactNode }>) {
-    return <SessionScreenTestIdsProvider enabled={useSessionSurfacePresence().focused}>{props.children}</SessionScreenTestIdsProvider>;
-}
 
 const SessionWorkspaceFileOriginReturn = React.memo(function SessionWorkspaceFileOriginReturn(props: Readonly<{ scopeId: string }>) {
     useWorkspaceFileOriginReturn(props.scopeId, useSessionSurfaceActive());
@@ -2097,7 +2092,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         <SessionWorkSourcesProvider value={sessionWorkSources}>
         <SessionBrowserContextRuntimeProvider runtime={sessionBrowserContextRuntime}>
         <SessionExternalSessionRuntimeProvider value={externalSessionRuntime}>
-        <SessionSurfaceTestIdsProvider>
             {presentsSessionNavigation ? props.navigationPublication : null}
             <SessionSurfaceActivationHost
                 sessionId={sessionId}
@@ -2257,7 +2251,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                   )}
                 </PaneHeaderScrollScope>
             </View>
-        </SessionSurfaceTestIdsProvider>
         </SessionExternalSessionRuntimeProvider>
         </SessionBrowserContextRuntimeProvider>
         </SessionWorkSourcesProvider>
