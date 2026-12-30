@@ -69,6 +69,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         pullRequest: 'Publica el resultat a les pull requests', pullRequestNote: 'Publica el resultat a la pull request que ha iniciat l’execució. Els noms de les proves hi queden visibles.',
         repair: 'Cerca reparacions', repairNote: 'Quan una prova no troba un control de la pàgina, cerca el que l’ha substituït. Tu decideixes si es fa servir. Les execucions d’una pull request d’un fork o iniciades amb un token d’API no ho fan soles.',
+        repairAgent: 'Agent per a les reparacions', repairAgentTest: 'L’agent de la prova', repairAgentTestNote: 'L’agent que fa servir la prova fallida. Si no en té cap, el teu agent predeterminat.', repairAgentStep: 'Agent d’un pas o d’una prova',
+        repairAgentWho: ({ section }) => `Fa servir l’agent triat a «${section}». Si no n’hi ha cap de triat, el d’un pas o el de la prova fallida; si no, el teu agent predeterminat.`,
         result: 'Resultat', posted: 'Es publica a la pull request.', postedWithNames: 'Es publica a la pull request, amb els noms de les proves fallides.', change: 'Canvia',
     },
     publication: {

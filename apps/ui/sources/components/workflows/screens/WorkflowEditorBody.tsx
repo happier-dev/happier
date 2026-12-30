@@ -70,6 +70,7 @@ import {
     type WorkflowDraftValidation,
     type WorkflowExistingSessionOption,
 } from '@/sync/domains/workflows/workflowAuthoring';
+import { readSuiteRepairAgentPlace } from '@/sync/domains/workflows/workflowSuiteRepairAgent';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { WorkflowHowAndWhereCard } from '../editor/WorkflowHowAndWhereCard';
@@ -1225,6 +1226,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const { registerPromptRef, requestPromptFocus } = useWorkflowPromptFocus();
 
     const { blockIds, showsWorkflowAgent, hasSteps, usesApprovalProfile } = useWorkflowEditorSelector(draftStore, readWorkflowBlockShape, sameRetainedValue);
+    // A suite's repairs use the same Agent, so "Who runs it" stays even when each of its own steps chose one.
+    const repairsUseWorkflowAgent = useWorkflowEditorSelector(draftStore, readSuiteRepairAgentPlace) === 'whoRunsIt';
     /**
      * Custody of every step's live prompt document, held here rather than in the
      * recursive list that re-parents the rows. Moving a block between parents is
@@ -2213,7 +2216,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     // How and where it runs: the Steps view's card, and the Sentence view's Workflow options card.
     const howAndWhereCardProps = {
-        draftStore, onChange, documentEditable, showsWorkflowAgent, hasSteps, usesApprovalProfile, approvals: props.approvals,
+        draftStore, onChange, documentEditable, showsWorkflowAgent: showsWorkflowAgent || repairsUseWorkflowAgent, hasSteps, usesApprovalProfile, approvals: props.approvals,
         accountLifetime: props.accountLifetime, whereRef, projectTarget: props.projectTarget, machineName: props.machineName,
         projectMachines: props.projectMachines, onChangeProjectTarget: props.onChangeProjectTarget,
         ...(props.saveStatus?.kind === 'triggerPlacementRequired' ? { whereSaveReason: props.saveStatus.reason } : {}),
@@ -2313,6 +2316,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 onEditSteps={editSuiteSteps}
                 onOpenSuiteSettings={openSuiteSettings}
                 editable={documentEditable}
+                authoringFacts={props.authoringFacts}
                 composerScope={props.composerScope}
                 currentWorkflowRef={props.currentWorkflowRef}
                 accountLifetime={props.accountLifetime}

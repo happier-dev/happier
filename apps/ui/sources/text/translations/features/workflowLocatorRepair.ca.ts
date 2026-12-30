@@ -27,6 +27,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         changedMeanwhile: 'La pàgina ha canviat mentre QA buscava.', noAnswer: 'QA ha acabat sense resposta.',
     },
     searchStopped: { title: 'La cerca no ha acabat', body: 'No s’ha canviat res. Pots tornar a buscar.' },
+    searchStoppedBy: ({ agent }) => `${agent} no ha acabat la cerca`,
     changed: { title: 'Aquest pas s’ha canviat després de l’execució', body: 'Torna a executar la prova per veure si encara s’atura.' },
     conflicting: { title: 'Un mateix pas necessita dues reparacions diferents', body: 'Canvia’l a l’editor.' },
     halfSaved: ({ total, done }) => `Desat a ${done} de ${total} proves`,

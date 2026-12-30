@@ -27,6 +27,8 @@ export type WorkflowLocatorRepairCopy = Readonly<{
     found: Readonly<{ title: (params: Name) => string; titleUnnamed: string; checksStay: string; partly: (params: Readonly<{ count: number; total: number }>) => string }>;
     nothing: Line & Readonly<{ unproven: string; changedMeanwhile: string; noAnswer: string }>;
     searchStopped: Line;
+    /** The search’s own Agent when it is known, unless its sign-in is what’s missing. */
+    searchStoppedBy: (params: Readonly<{ agent: string }>) => string;
     changed: Line;
     conflicting: Line;
     halfSaved: (params: Saved) => string;

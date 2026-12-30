@@ -37,7 +37,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readWorkflowMissingControl } from '../run/workflowLocatorRepair';
 import { WorkflowRunScreen } from './WorkflowRunScreen';
 
@@ -359,10 +359,30 @@ it('says why a search stopped and leads to it, because looking again alone may n
     home.settle(searchId, 'failed', 'agent_signed_out');
     await wake(searchId);
     await says(screen, 'searchStopped.title');
-    expect(said(screen, 'why')).toContain(presentSessionStartupFailureCause('agent_signed_out'));
+    // The search recorded which Agent it ran on, though nobody chose one.
+    expect(said(screen, 'why')).toContain(describeAgentReadinessCause({ title: 'Codex', state: 'needsSignIn' }));
     expect(screen.findByTestId(`${CARD}-search`)).not.toBeNull();
     await screen.pressByTestIdAsync(`${CARD}-open-search`);
     expect(JSON.stringify(routerSpy.push.mock.calls)).toContain(searchId);
+    // Its sign-in is on the Agent's own page, on the computer the search ran on.
+    routerSpy.push.mockClear();
+    await screen.pressByTestIdAsync(`${CARD}-sign-in`);
+    const opened = JSON.stringify(routerSpy.push.mock.calls);
+    expect(opened).toContain('/settings/agents/codex');
+    expect(opened).toContain('machine-1');
+});
+
+it('names the Agent of a search that stopped for another reason, with nothing to sign in to', async () => {
+    const home = createHome({ stops: 1 });
+    await connect(home);
+    const screen = await openStep();
+    await says(screen, 'unsearched.title');
+    await screen.pressByTestIdAsync(`${CARD}-search`);
+    await says(screen, 'looking.title');
+    home.settle(searchId, 'failed', 'step_failed');
+    await wake(searchId);
+    await says(screen, 'searchStoppedBy');
+    expect(screen.findByTestId(`${CARD}-sign-in`)).toBeNull();
 });
 
 it('says the new Run is red when it did not pass', async () => {

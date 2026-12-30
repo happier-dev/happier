@@ -3,7 +3,12 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { createAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -14,6 +19,7 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { Text } from '@/components/ui/text/Text';
 import { WORK_STATUS_WORKING_SPINNER_VARIANT } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
 
@@ -21,7 +27,7 @@ import { describeWorkflowRunState } from '../presentation/workflowLifecyclePrese
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { describeKnownWorkflowRunFailure, resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
-import { useWorkflowLocatorRepair, type WorkflowLocatorRepairController } from './useWorkflowLocatorRepair';
+import { useWorkflowLocatorRepair, type WorkflowLocatorRepairController, type WorkflowLocatorRepairState } from './useWorkflowLocatorRepair';
 import { describeWorkflowLocator, type WorkflowControlWords } from '@happier-dev/plugin-ui/components';
 import type { WorkflowLocatorFindings, WorkflowMissingControl } from './workflowLocatorRepair';
 import { WorkflowRunFailureAgentActions, type WorkflowRunInvestigationSubject } from './WorkflowRunFailureAgentActions';
@@ -51,6 +57,8 @@ type Say = Readonly<{
     title: string;
     body: string | null;
     action?: Readonly<{ id: string; title: string; leads: boolean; onPress: () => void; needsMachine: boolean; loading?: boolean }>;
+    /** The way on that needs no other computer, beside `action`. */
+    onSignIn?: () => void;
     /** The search's own Run, where its cause can be read and repaired. */
     onOpenSearch?: () => void;
 }>;
@@ -61,11 +69,33 @@ type Say = Readonly<{
  */
 export function WorkflowLocatorRepairCard(props: WorkflowLocatorRepairCardProps): React.ReactElement {
     const { control, runId } = props.subject;
-    const repair = useWorkflowLocatorRepair({ runId, control, accountLifetime: useWorkflowAccountLifetime() ?? null });
-    return <WorkflowLocatorRepairView {...props} repair={repair} />;
+    const accountLifetime = useWorkflowAccountLifetime() ?? null;
+    const repair = useWorkflowLocatorRepair({ runId, control, accountLifetime });
+    const searchAgent = useStoppedSearchAgent(repair?.state ?? null, accountLifetime?.scope.serverId ?? null);
+    return <WorkflowLocatorRepairView {...props} repair={repair} searchAgent={searchAgent} />;
 }
 
-export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps & Readonly<{ repair: WorkflowLocatorRepairController | null }>): React.ReactElement {
+/** The Agent of a search that stopped; `onSignIn` opens that Agent's own page on the computer the search ran on. */
+export type WorkflowLocatorRepairSearchAgent = Readonly<{ name: string; onSignIn: (() => void) | null }>;
+
+function useStoppedSearchAgent(state: WorkflowLocatorRepairState | null, serverId: string | null): WorkflowLocatorRepairSearchAgent | null {
+    const router = useRouter();
+    const present = useRoleEnginePresentation(serverId, { recorded: true });
+    if (state?.kind !== 'search_stopped' || state.agentTarget === null) return null;
+    const { agentTarget, errorCode, machineId } = state;
+    const name = present({ agentTargetKey: resolveBackendTargetKeyV2(agentTarget) }).label;
+    if (name === null) return null;
+    // A custom Agent signs in with its own program, so it has no such page.
+    const serverIdentityId = errorCode === 'agent_signed_out' && machineId !== null && serverId !== null && agentTarget.definitionId === undefined
+        ? resolvePortableServerIdentityForRoutingId(serverId) : null;
+    return { name, onSignIn: serverIdentityId === null ? null : () => router.push(createAgentSettingsRoute({
+        agentId: agentTarget.identity.localId, identity: agentTarget.identity, machine: { machineId: machineId!, serverIdentityId } })) };
+}
+
+export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps & Readonly<{
+    repair: WorkflowLocatorRepairController | null;
+    searchAgent: WorkflowLocatorRepairSearchAgent | null;
+}>): React.ReactElement {
     const { theme } = useUnistyles();
     const { repair, subject } = props;
     const { control } = subject;
@@ -74,7 +104,7 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
     const findings = repair !== null && 'findings' in repair.state ? repair.state.findings : null;
     const after = React.useMemo(() => findings?.proposals.map((proposal) => describeWorkflowLocator(proposal.locator)) ?? [], [findings]);
     const nothing = repair?.state.kind === 'nothing';
-    const say = presentAnswer(repair, after, subject);
+    const say = presentAnswer(repair, after, subject, props.searchAgent);
     const count = control.testCount > 1 ? t('workflowLocatorRepair.stoppedTests', { count: control.testCount })
         : control.occurrences.length > 1 ? t('workflowLocatorRepair.stoppedPlaces', { count: control.occurrences.length }) : null;
     const headline = before.name === null
@@ -82,7 +112,13 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
         : t(control.ambiguous ? 'workflowLocatorRepair.ambiguous' : 'workflowLocatorRepair.notFound', { name: before.name });
     const settled = repair?.state.kind === 'accepted';
     const action = say.action === undefined || (say.action.needsMachine && !subject.mayRepair) ? undefined : say.action;
-    const buttons = action !== undefined || say.onOpenSearch !== undefined || (props.onDebugInEditor !== undefined && !settled) ? <>
+    const buttons = action !== undefined || say.onSignIn !== undefined || say.onOpenSearch !== undefined || (props.onDebugInEditor !== undefined && !settled) ? <>
+        {say.onSignIn === undefined ? null : <RoundButton
+            testID={`${testID}-sign-in`}
+            size="small"
+            title={t('machineAgents.actionSignIn')}
+            onPress={say.onSignIn}
+        />}
         {action === undefined ? null : <RoundButton
             testID={`${testID}-${action.id}`}
             size="small"
@@ -156,7 +192,7 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
                         {props.investigationSubject !== null && !settled ? <WorkflowRunFailureAgentActions
                             subject={props.investigationSubject}
                             testIDPrefix={props.testIDPrefix}
-                            emphasis={action?.leads === true || !nothing ? 'secondary' : 'primary'}
+                            emphasis={action?.leads === true || say.onSignIn !== undefined || !nothing ? 'secondary' : 'primary'}
                             actions={buttons}
                         /> : buttons === null ? null : <View style={workflowRunStyles.actions}>{buttons}</View>}
                     </View>
@@ -197,7 +233,7 @@ function ControlTile(props: Readonly<{ caption: string; words: WorkflowControlWo
 }
 
 function presentAnswer(repair: WorkflowLocatorRepairController | null, after: readonly WorkflowControlWords[],
-    subject: WorkflowLocatorRepairSubject): Say {
+    subject: WorkflowLocatorRepairSubject, searchAgent: WorkflowLocatorRepairSearchAgent | null): Say {
     if (repair === null) return { mark: 'working', title: t('common.loading'), body: null };
     const { state, problem, pending } = repair;
     const search = (title: string, leads: boolean) => ({ id: 'search', title, leads, onPress: repair.search, needsMachine: true, loading: pending === 'search' });
@@ -214,10 +250,16 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
         case 'looking': return { mark: 'working', title: t('workflowLocatorRepair.looking.title'), body: t('workflowLocatorRepair.looking.body'),
             onOpenSearch: () => subject.onOpenRun(state.searchRunId) };
         case 'search_stopped': {
-            const cause = state.errorCode === null ? null : describeKnownWorkflowRunFailure(state.errorCode, undefined, subject.offlineMachine)?.message ?? null;
-            return { mark: 'warning-circle', title: t('workflowLocatorRepair.searchStopped.title'),
+            const signedOut = state.errorCode === 'agent_signed_out' && searchAgent !== null;
+            const cause = signedOut ? describeAgentReadinessCause({ title: searchAgent.name, state: 'needsSignIn' })
+                : state.errorCode === null ? null : describeKnownWorkflowRunFailure(state.errorCode, undefined, subject.offlineMachine)?.message ?? null;
+            // Looking again leads only once nothing stands before it. Whoever only reads has no computer to sign in on.
+            const onSignIn = signedOut && subject.mayRepair ? searchAgent.onSignIn : null;
+            return { mark: 'warning-circle',
+                title: searchAgent === null || signedOut ? t('workflowLocatorRepair.searchStopped.title') : t('workflowLocatorRepair.searchStoppedBy', { agent: searchAgent.name }),
                 body: [cause, t('workflowLocatorRepair.searchStopped.body')].filter((line) => line !== null).join('\n'),
-                action: search(t('workflowLocatorRepair.action.again'), true), onOpenSearch: () => subject.onOpenRun(state.searchRunId) };
+                ...(onSignIn === null ? {} : { onSignIn }),
+                action: search(t('workflowLocatorRepair.action.again'), onSignIn === null), onOpenSearch: () => subject.onOpenRun(state.searchRunId) };
         }
         case 'nothing': return { mark: 'magnifying-glass', title: t('workflowLocatorRepair.nothing.title'), body: explainNothing(state.findings),
             action: search(t('workflowLocatorRepair.action.again'), false) };

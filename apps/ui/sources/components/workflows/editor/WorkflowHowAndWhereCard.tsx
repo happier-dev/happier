@@ -10,11 +10,7 @@ import {
   useSessionAuthoringEngineSummary,
   useSessionAuthoringFieldSummary,
 } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
-import {
-  readSessionAuthoringAgentTargetValue,
-  retireUnavailableSessionAuthoringRuntimeDescriptor,
-  type SessionAuthoringControlFacts,
-} from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -22,7 +18,6 @@ import { Typography } from '@/constants/Typography';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { workflowDefaultsChooseAgent, type WorkflowExistingSessionOption } from '@/sync/domains/workflows/workflowAuthoring';
-import { withWorkflowAuthoringEngine, withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
@@ -49,6 +44,7 @@ import {
 } from './WorkflowProjectTargetControl';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { useWorkflowDefaultEngineWriters } from './useWorkflowDefaultEngineWriters';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
 import { WorkflowDocumentGridContext, workflowEditorStyles } from './workflowEditorStyles';
 import { useUnsetWorkflowApproval } from './useInheritedWorkflowStepApproval';
@@ -272,36 +268,9 @@ export function WorkflowHowAndWhereCard(
   }), [defaults.workspace, onChange, readDraft, readOnly]);
 
   // Who runs it: the composer's own chips and writers, as the Workflow settings agent group wrote them.
-  const changeEngine = React.useCallback<NonNullable<React.ComponentProps<typeof SessionAuthoringControls>['onChangeEngine']>>((engine) => {
-    if (readOnly) return;
-    const draft = readDraft();
-    onChange({ ...draft, defaults: withWorkflowAuthoringEngine(draft.defaults, engine) });
-  }, [onChange, readDraft, readOnly]);
-  const changeFields = React.useCallback<NonNullable<React.ComponentProps<typeof SessionAuthoringControls>['onChangeFields']>>((fields) => {
-    if (readOnly) return;
-    const draft = readDraft();
-    let next = { ...draft, defaults: withWorkflowAuthoringEngineFields(draft.defaults, fields) };
-    const retired = retireUnavailableSessionAuthoringRuntimeDescriptor({
-      runtimeDescriptorV1: draft.defaults.runtimeDescriptorV1,
-      agentTarget: fields.agentTarget ?? draft.defaults.agentTarget, facts: props.authoringFacts,
-    });
-    if (retired !== draft.defaults.runtimeDescriptorV1) next = setWorkflowDefaultField(next, 'runtimeDescriptorV1', retired);
-    onChange(next);
-  }, [onChange, props.authoringFacts, readDraft, readOnly]);
-  const changeField = React.useCallback<React.ComponentProps<typeof SessionAuthoringControls>['onChangeField']>((field, value) => {
-    if (readOnly) return;
-    const draft = readDraft();
-    let next = setWorkflowDefaultField(draft, field, value);
-    if (field === 'agentTarget') {
-      const retired = retireUnavailableSessionAuthoringRuntimeDescriptor({
-        runtimeDescriptorV1: draft.defaults.runtimeDescriptorV1,
-        agentTarget: readSessionAuthoringAgentTargetValue(value),
-        facts: props.authoringFacts,
-      });
-      if (retired !== draft.defaults.runtimeDescriptorV1) next = setWorkflowDefaultField(next, 'runtimeDescriptorV1', retired);
-    }
-    onChange(next);
-  }, [onChange, props.authoringFacts, readDraft, readOnly]);
+  const { changeEngine, changeFields, changeField } = useWorkflowDefaultEngineWriters({
+    draftStore: props.draftStore, onChange, editable: props.documentEditable, authoringFacts: props.authoringFacts,
+  });
 
   return (
     <WorkflowCardGutterRow icon={props.gutter === false ? null : 'laptop'} {...(props.hasSteps === true ? { spineTo: 'steps' as const } : {})}

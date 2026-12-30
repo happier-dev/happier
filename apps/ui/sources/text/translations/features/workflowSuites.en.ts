@@ -69,6 +69,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         pullRequest: 'Post result on pull requests', pullRequestNote: 'Posts the result on the pull request that started the run. Test names become visible on the pull request.',
         repair: 'Look for repairs', repairNote: 'When a test can’t find a control on the page, looks for the one that replaced it. You decide whether to use it. Runs for a pull request from a fork or started with an API token don’t do this by themselves.',
+        repairAgent: 'Agent for repairs', repairAgentTest: 'The test’s own Agent', repairAgentTestNote: 'The Agent the failed test uses. If it has none, your default Agent.', repairAgentStep: 'Agent of a step or test',
+        repairAgentWho: ({ section }) => `Uses the Agent chosen under “${section}”. If none is chosen there, that of a step or of the failed test, otherwise your default Agent.`,
         result: 'Result', posted: 'Posted on the pull request.', postedWithNames: 'Posted on the pull request, with the names of failed tests.', change: 'Change',
     },
     publication: {

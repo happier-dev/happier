@@ -69,6 +69,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         pullRequest: 'Publicar el resultado en las pull requests', pullRequestNote: 'Publica el resultado en la pull request que inició la ejecución. Los nombres de las pruebas quedan visibles allí.',
         repair: 'Buscar reparaciones', repairNote: 'Cuando una prueba no encuentra un control de la página, busca el que lo sustituyó. Tú decides si se usa. Las ejecuciones de una pull request de un fork o iniciadas con un token de API no lo hacen por sí solas.',
+        repairAgent: 'Agente para los arreglos', repairAgentTest: 'El agente de la prueba', repairAgentTestNote: 'El agente que usa la prueba fallida. Si no tiene ninguno, tu agente predeterminado.', repairAgentStep: 'Agente de un paso o prueba',
+        repairAgentWho: ({ section }) => `Usa el agente elegido en «${section}». Si ahí no hay ninguno, el de un paso o el de la prueba fallida; si no, tu agente predeterminado.`,
         result: 'Resultado', posted: 'Se publica en la pull request.', postedWithNames: 'Se publica en la pull request, con los nombres de las pruebas fallidas.', change: 'Cambiar',
     },
     publication: {

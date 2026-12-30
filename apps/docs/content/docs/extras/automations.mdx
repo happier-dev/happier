@@ -2137,6 +2137,12 @@ that replaced it after the Run. You decide whether to use what it found. Runs fo
 fork's pull request, or started with an API token, don't look by themselves. To
 turn this off for a suite, use **Look for repairs** under **More settings**.
 
+**Agent for repairs**, below that setting, says which Agent looks. Until you choose
+one, it is the Agent of the failed test, or your default Agent if the test has none.
+A suite that has Agent steps of its own uses the Agent chosen under **Who runs it**.
+If a search stops because its Agent needs sign-in, the Run names that Agent and
+offers **Sign in**.
+
 To take an approval back, choose **Withdraw approval**. This withdraws the
 approval of the Project's setup and of all its Workflow files, earlier versions
 included. Schedules and pull requests then wait until you approve again.

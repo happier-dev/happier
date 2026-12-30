@@ -32,7 +32,9 @@ import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { readSuiteRepairAgentPlace } from '@/sync/domains/workflows/workflowSuiteRepairAgent';
 import { t } from '@/text';
 
 import {
@@ -138,6 +140,7 @@ const readChosenDraftFields = (draft: WorkflowEditorDraft): string => [
   ...(draft.purpose === 'test' && (draft.pathPatterns?.length ?? 0) > 0 ? ['testFiles'] : []),
   ...(draft.purpose !== undefined && !readWorkflowPullRequestPolicyV1(draft.pullRequests).posts ? ['noResults'] : []),
   ...(draft.purpose === 'suite' && draft.automaticLocatorRepair === false ? ['noRepair'] : []),
+  ...(readSuiteRepairAgentPlace(draft) === 'repairs' && workflowDefaultsChooseAgent(draft.defaults) ? ['repairAgent'] : []),
 ].join(' ');
 
 function roleNames(roles: WorkflowEditorDraft['roles']): string {
@@ -181,6 +184,7 @@ export function useWorkflowMoreSettingsSummary(
     ...(chosenFields.includes('testFiles') ? [t('workflows.page.sections.testFiles')] : []),
     ...(chosenFields.includes('noResults') ? [`${t('workflowSuites.settings.pullRequest')}: ${t('common.off')}`] : []),
     ...(chosenFields.includes('noRepair') ? [`${t('workflowSuites.settings.repair')}: ${t('common.off')}`] : []),
+    ...(chosenFields.includes('repairAgent') ? [t('workflowSuites.settings.repairAgent')] : []),
     ...(props.description?.trim() ? [t('workflows.page.descriptionLabel')] : []),
   ];
   return {
@@ -299,7 +303,7 @@ export function WorkflowMoreSettings(
             editable={!readOnly} testID={`${id}-observation`} />
           <WorkflowTestFilesField draftStore={props.draftStore} onChange={onChange}
             editable={!readOnly} testID={`${id}-test-files`} />
-          <WorkflowSuiteSettingsFields draftStore={props.draftStore} onChange={onChange}
+          <WorkflowSuiteSettingsFields draftStore={props.draftStore} onChange={onChange} authoringFacts={props.authoringFacts}
             editable={!readOnly} reveal={reveal} testIDPrefix={id} />
           {props.description === undefined && props.onChangeDescription === undefined ? null
             : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),

@@ -69,6 +69,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         pullRequest: 'Publier le résultat sur les pull requests', pullRequestNote: 'Publie le résultat sur la pull request qui a lancé l’exécution. Les noms des tests y deviennent visibles.',
         repair: 'Chercher une réparation', repairNote: 'Quand un test ne trouve plus un élément de la page, cherche celui qui l’a remplacé. Vous décidez de l’utiliser ou non. Les exécutions pour une pull request venant d’un fork ou lancées avec un jeton d’API ne le font pas d’elles-mêmes.',
+        repairAgent: 'Agent pour les réparations', repairAgentTest: 'L’agent du test', repairAgentTestNote: 'L’agent utilisé par le test en échec. S’il n’en a pas, votre agent par défaut.', repairAgentStep: 'Agent d’une étape ou d’un test',
+        repairAgentWho: ({ section }) => `Utilise l’agent choisi sous « ${section} ». Si aucun n’y est choisi, celui d’une étape ou du test en échec, sinon votre agent par défaut.`,
         result: 'Résultat', posted: 'Publié sur la pull request.', postedWithNames: 'Publié sur la pull request, avec les noms des tests échoués.', change: 'Modifier',
     },
     publication: {

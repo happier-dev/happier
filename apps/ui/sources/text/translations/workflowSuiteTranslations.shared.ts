@@ -72,6 +72,8 @@ export type WorkflowSuiteCopy = Readonly<{
     settings: Readonly<{
         pullRequest: string; pullRequestNote: string;
         repair: string; repairNote: string;
+        repairAgent: string; repairAgentTest: string; repairAgentTestNote: string; repairAgentStep: string;
+        repairAgentWho: (params: Readonly<{ section: string }>) => string;
         /** The line beside the trigger. */
         result: string; posted: string; postedWithNames: string; change: string;
     }>;

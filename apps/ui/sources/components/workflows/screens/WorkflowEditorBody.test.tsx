@@ -5614,6 +5614,36 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         await wide.unmount();
     });
 
+    it('says on the suite page who looks for repairs, and has one place to choose it', async () => {
+        viewport.window = { width: 1440, height: 1000 };
+        const harness = await loadHarness();
+        const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const draft = { ...buildDraft(harness), purpose: 'suite' as const };
+        const props = { onRunNow: () => {}, currentWorkflowRef: null, onChangeProjectTarget: () => {}, projectMachines: [], projectTarget: null };
+        const tests = [{ kind: 'workflow' as const, id: 'sign-in', workflowRef: 'builtin:keep-going', input: {} }];
+        const open = async (changes: Partial<typeof draft>) => {
+            const screen = await renderBody(harness, { ...props, draft: { ...draft, ...changes } });
+            const said = String(screen.findHostByTestId('workflow-editor-suite-repairs')?.props.accessibilityLabel);
+            await screen.pressByTestIdAsync('workflow-editor-suite-repairs');
+            const places = ['header-engine-agentTarget', 'more-settings-locator-repair-agent-agentTarget']
+                .map((place) => screen.findByTestId(`workflow-editor-settings-drawer-${place}`) !== null);
+            await screen.unmount();
+            return { said, places };
+        };
+        const unchosen = await open({ blocks: tests, defaults: {} });
+        expect(unchosen.said).toContain('workflowSuites.settings.repairAgentTest');
+        expect(unchosen.places).toEqual([false, true]);
+        const chosen = await open({ blocks: tests, defaults: { agentTarget: codex } });
+        expect(chosen.said).toContain('common.on');
+        expect(chosen.said).not.toContain('repairAgentTest');
+        // A step of its own that already has its Agent: the suite's choice still stands at "Who runs it".
+        const stepped = await open({ blocks: [...draft.blocks.map((block) => block.kind === 'step' ? { ...block, execution: { agentTarget: codex } } : block), ...tests], defaults: {} });
+        expect(stepped.places).toEqual([true, false]);
+        const off = await open({ blocks: tests, defaults: {}, automaticLocatorRepair: false });
+        expect(off.said).not.toContain('repairAgent');
+        expect(off.places).toEqual([false, false]);
+    });
+
     it('shows a phone one page with one level of tabs, Input | Step | Settings | Output', async () => {
         viewport.window = { width: 390, height: 844 };
         paneState.detailsAvailable = false;

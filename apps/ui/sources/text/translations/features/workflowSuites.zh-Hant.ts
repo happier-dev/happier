@@ -69,6 +69,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         pullRequest: '將結果發佈到拉取請求', pullRequestNote: '將結果發佈到啟動本次執行的拉取請求。測試名稱會在那裡可見。',
         repair: '尋找修復', repairNote: '當測試在頁面上找不到某個控制項時，會尋找取代它的控制項。是否採用由你決定。來自分支複本的拉取請求或以 API 權杖啟動的執行不會自動這樣做。',
+        repairAgent: '用於修復的代理', repairAgentTest: '測試自己的代理', repairAgentTestNote: '失敗的測試所用的代理。如果測試沒有指定，則使用你的預設代理。', repairAgentStep: '步驟或測試的代理',
+        repairAgentWho: ({ section }) => `使用在「${section}」中選擇的代理。如果那裡沒有選擇，則使用步驟或失敗測試的代理，否則使用你的預設代理。`,
         result: '結果', posted: '發佈到拉取請求。', postedWithNames: '發佈到拉取請求，並附上未通過測試的名稱。', change: '變更',
     },
     publication: {

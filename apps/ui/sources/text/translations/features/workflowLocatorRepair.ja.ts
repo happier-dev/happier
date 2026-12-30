@@ -27,6 +27,7 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
         changedMeanwhile: '調べている間にページが変わりました。', noAnswer: 'QA は答えを出さずに終了しました。',
     },
     searchStopped: { title: '検索が完了しませんでした', body: '何も変更されていません。もう一度探せます。' },
+    searchStoppedBy: ({ agent }) => `${agent} は検索を完了しませんでした`,
     changed: { title: 'このステップは実行後に変更されました', body: 'まだ停止するか、テストをもう一度実行して確かめてください。' },
     conflicting: { title: '1 つのステップに 2 つの異なる修復が必要です', body: 'エディターで変更してください。' },
     halfSaved: ({ total, done }) => `${total} 件中 ${done} 件のテストに保存しました`,

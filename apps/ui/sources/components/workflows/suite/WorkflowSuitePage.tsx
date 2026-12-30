@@ -4,6 +4,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
+import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -21,13 +22,13 @@ import { WorkflowSentenceWhenHeadingContext } from '../sentence/WorkflowSentence
 import { useWorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
 import { SHOWN_SUITE_RUNS, WorkflowSuiteLastRuns } from './WorkflowSuiteLastRuns';
 import type { SuitePlace } from './suiteStartingStateSources';
+import { WorkflowSuiteRepairsItem } from './WorkflowSuiteRepairsItem';
 import { WorkflowSuiteStartingState } from './WorkflowSuiteStartingState';
 import { WorkflowSuiteTests } from './WorkflowSuiteTests';
 
 const NO_ISSUES: ReadonlyMap<string, string> = new Map();
 const NO_RUNS: WorkflowRunWindow['rows'] = [];
 const readPosts = (draft: WorkflowEditorDraft) => readWorkflowPullRequestPolicyV1(draft.pullRequests).posts;
-const readRepairs = (draft: WorkflowEditorDraft) => draft.automaticLocatorRepair !== false;
 const sameEntries = (left: ReadonlyMap<string, string>, right: ReadonlyMap<string, string>) => left.size === right.size
     && [...left].every(([id, text]) => right.get(id) === text);
 
@@ -59,6 +60,8 @@ export function WorkflowSuitePage(props: Readonly<{
     /** Opens the one place of what the suite does by itself after its tests. */
     onOpenSuiteSettings: () => void;
     editable: boolean;
+    /** Names the Agents the suite's settings choose between. */
+    authoringFacts: SessionAuthoringControlFacts | undefined;
     composerScope: AuthoringComposerScope;
     /** A saved suite's own reference; its Runs are read by it. */
     currentWorkflowRef: string | null | undefined;
@@ -88,7 +91,6 @@ export function WorkflowSuitePage(props: Readonly<{
     const results = useWorkflowSuiteRunResults({ finishedRunIds: wanted, accountLifetime: runs?.accountLifetime ?? null });
     const issues = useWorkflowEditorSelector(draftStore, (draft) => revealIssues ? readBlockIssues(draft, readValidation(draft)) : NO_ISSUES, sameEntries);
     const posts = useWorkflowEditorSelector(draftStore, readPosts);
-    const repairs = useWorkflowEditorSelector(draftStore, readRepairs);
     return (
         <View testID={prefix}>
             <ListPresentationProvider value="page" pageInsets="contained">
@@ -109,8 +111,7 @@ export function WorkflowSuitePage(props: Readonly<{
                 <ItemGroup title={t('workflowSuites.page.afterwards')} constrainToContentWidth={false}>
                     <Item testID={`${prefix}-pull-requests`} title={t('workflowSuites.settings.pullRequest')}
                         detail={t(posts ? 'common.on' : 'common.off')} onPress={props.onOpenSuiteSettings} />
-                    <Item testID={`${prefix}-repairs`} title={t('workflowSuites.settings.repair')}
-                        detail={t(repairs ? 'common.on' : 'common.off')} onPress={props.onOpenSuiteSettings} />
+                    <WorkflowSuiteRepairsItem testID={`${prefix}-repairs`} draftStore={draftStore} authoringFacts={props.authoringFacts} onPress={props.onOpenSuiteSettings} />
                 </ItemGroup>
             </ListPresentationProvider>
         </View>

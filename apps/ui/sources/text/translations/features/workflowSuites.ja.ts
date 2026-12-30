@@ -69,6 +69,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         pullRequest: '結果をプルリクエストに投稿', pullRequestNote: '実行を開始したプルリクエストに結果を投稿します。テスト名がそこに表示されます。',
         repair: '修復を探す', repairNote: 'テストがページの操作部品を見つけられないとき、代わりのものを探します。使うかどうかはあなたが決めます。フォークからのプルリクエストやAPIトークンで開始した実行では、自動では行いません。',
+        repairAgent: '修復に使うエージェント', repairAgentTest: 'テストのエージェント', repairAgentTestNote: '失敗したテストが使うエージェントです。テストにない場合は、既定のエージェントを使います。', repairAgentStep: 'ステップまたはテストのエージェント',
+        repairAgentWho: ({ section }) => `「${section}」で選んだエージェントを使います。選ばれていない場合は、ステップまたは失敗したテストのエージェント、それもなければ既定のエージェントを使います。`,
         result: '結果', posted: 'プルリクエストに投稿されます。', postedWithNames: '不合格のテスト名とともに、プルリクエストに投稿されます。', change: '変更',
     },
     publication: {

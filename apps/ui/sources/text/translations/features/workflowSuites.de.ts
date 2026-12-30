@@ -69,6 +69,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     settings: {
         pullRequest: 'Ergebnis in Pull Requests posten', pullRequestNote: 'Zeigt das Ergebnis am Pull Request, der den Lauf gestartet hat. Die Testnamen werden dort sichtbar.',
         repair: 'Reparatur suchen', repairNote: 'Findet ein Test ein Bedienelement nicht mehr, wird das neue dafür gesucht. Ob es übernommen wird, entscheidest du. Bei Läufen für einen Pull Request aus einem Fork oder mit API-Token geschieht das nicht von selbst.',
+        repairAgent: 'Agent für Reparaturen', repairAgentTest: 'Agent des Tests', repairAgentTestNote: 'Der Agent, den der fehlgeschlagene Test verwendet. Hat er keinen, dein Standard-Agent.', repairAgentStep: 'Agent eines Schritts oder Tests',
+        repairAgentWho: ({ section }) => `Verwendet den Agent, der unter „${section}“ gewählt ist. Ist dort keiner gewählt, den eines Schritts oder des fehlgeschlagenen Tests, sonst deinen Standard-Agent.`,
         result: 'Ergebnis', posted: 'Erscheint am Pull Request.', postedWithNames: 'Erscheint am Pull Request, mit den Namen fehlgeschlagener Tests.', change: 'Ändern',
     },
     publication: {

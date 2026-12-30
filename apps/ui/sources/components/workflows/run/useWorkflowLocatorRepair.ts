@@ -11,6 +11,7 @@ import {
     type WorkflowLocatorRepairResultV1,
 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { readWorkflowStepResult } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import * as React from 'react';
 
@@ -26,9 +27,11 @@ import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowR
 
 import { readWorkflowLocatorFindings, type WorkflowLocatorFindings, type WorkflowMissingControl } from './workflowLocatorRepair';
 
+/** The Agent the search's own Run recorded. */
+export type WorkflowLocatorRepairAgentTarget = NonNullable<WorkflowMaterializedLeafV1['selection']['agentTarget']>;
 type Targets = NonNullable<ReturnType<typeof readWorkflowLocatorRepairSearchStepV1>>['marker']['targets'];
 /** The search that looked for the open control: its stored question and, once it is over, its stored answer. */
-type OpenedSearch = Readonly<{ targets: Targets; result: WorkflowLocatorRepairResultV1 | null }>;
+type OpenedSearch = Readonly<{ targets: Targets; result: WorkflowLocatorRepairResultV1 | null; agentTarget: WorkflowLocatorRepairAgentTarget | null }>;
 type Waiting = Readonly<{ artifactId: string; serverId: string }>;
 type Problem = Readonly<{
     during: 'search' | 'accept' | 'read';
@@ -41,7 +44,8 @@ export type WorkflowLocatorRepairState =
     | Readonly<{ kind: 'checking' }>
     | Readonly<{ kind: 'unsearched' }>
     | Readonly<{ kind: 'looking'; searchRunId: string }>
-    | Readonly<{ kind: 'search_stopped'; searchRunId: string; errorCode: string | null }>
+    | Readonly<{ kind: 'search_stopped'; searchRunId: string; errorCode: string | null;
+        agentTarget: WorkflowLocatorRepairAgentTarget | null; machineId: string | null }>
     | Readonly<{ kind: 'found' | 'nothing'; searchRunId: string; findings: WorkflowLocatorFindings }>
     | Readonly<{ kind: 'accepted'; run: WorkflowRunSummaryV1; findings: WorkflowLocatorFindings }>;
 
@@ -125,12 +129,14 @@ export function useWorkflowLocatorRepair(params: Readonly<{
         const controller = new AbortController();
         const actions = createWorkflowRunDetailActions({ accountLifetime });
         void (async () => {
-            const { authoredDefinition } = await actions.getRun(wanted, controller.signal, { includeUsage: false });
+            const { authoredDefinition, acceptedContext } = await actions.getRun(wanted, controller.signal, { includeUsage: false });
             const read = readWorkflowLocatorRepairSearchStepV1(authoredDefinition);
             if (read === null) throw new WorkflowActionError({ message: 'content_unavailable', rawCode: 'content_unavailable' });
             const result = wanted === chosen ? await readResult(actions, wanted, read.step, controller.signal) : null;
             if (controller.signal.aborted) return;
-            setOpened((previous) => new Map(previous).set(wanted, { targets: read.marker.targets, result }));
+            const agentTarget = acceptedContext?.materializedLeaves.find((leaf) => leaf.blockId === WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1)?.selection.agentTarget
+                ?? read.step.execution?.agentTarget ?? null;
+            setOpened((previous) => new Map(previous).set(wanted, { targets: read.marker.targets, result, agentTarget }));
         })().catch((error: unknown) => {
             if (!controller.signal.aborted) report({ during: 'read', error, saved: null });
         });
@@ -232,12 +238,13 @@ export function useWorkflowLocatorRepair(params: Readonly<{
         if (chosen === undefined) return complete && unopened === undefined ? { kind: 'unsearched' } : { kind: 'checking' };
         if (search === null) return { kind: 'checking' };
         if (!searchOver) return { kind: 'looking', searchRunId: chosen };
-        if (search.state !== 'succeeded') return { kind: 'search_stopped', searchRunId: chosen, errorCode: search.errorCode ?? null };
+        if (search.state !== 'succeeded') return { kind: 'search_stopped', searchRunId: chosen, errorCode: search.errorCode ?? null,
+            agentTarget: answer?.agentTarget ?? null, machineId: search.machineId ?? null };
         if (findings === null) return { kind: 'checking' };
         if (findings.accepted.length === 0) return { kind: 'nothing', searchRunId: chosen, findings };
         if (newRow?.summary) return { kind: 'accepted', run: newRow.summary, findings };
         return newRunChecked === newRunId ? { kind: 'found', searchRunId: chosen, findings } : { kind: 'checking' };
-    }, [chosen, findings, held, identity, newRow?.summary, newRunChecked, newRunId, next, nextExists, search, searchOver, unopened]);
+    }, [answer?.agentTarget, chosen, findings, held, identity, newRow?.summary, newRunChecked, newRunId, next, nextExists, search, searchOver, unopened]);
     const currentProblem = problem !== null && problem.identity === identity ? problem : null;
     // A search that exists by now answers a refusal to start one.
     const shownProblem = currentProblem?.during === 'search' && state.kind !== 'unsearched' && state.kind !== 'nothing' && state.kind !== 'search_stopped'

@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import type { WorkflowLocatorRepairController, WorkflowLocatorRepairState } from '@/components/workflows/run/useWorkflowLocatorRepair';
-import { WorkflowLocatorRepairView } from '@/components/workflows/run/WorkflowLocatorRepairCard';
+import { WorkflowLocatorRepairView, type WorkflowLocatorRepairSearchAgent } from '@/components/workflows/run/WorkflowLocatorRepairCard';
 import { readWorkflowMissingControl } from '@/components/workflows/run/workflowLocatorRepair';
 import { WorkflowRunContent, type WorkflowRunDetailView } from '@/components/workflows/run/WorkflowRunContent';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -29,11 +29,12 @@ const refused = (errorCode: 'currentness_conflict' | 'artifact_write_unavailable
 
 const FOUND: WorkflowLocatorRepairState = { kind: 'found', searchRunId: 'run-search', findings: verified };
 type Scene = Readonly<{ state: WorkflowLocatorRepairState }> & Partial<Pick<WorkflowLocatorRepairController, 'pending' | 'waiting' | 'problem'>>
-    & Readonly<{ mayRepair?: false; offline?: true }>;
+    & Readonly<{ mayRepair?: false; offline?: true; searchAgent?: WorkflowLocatorRepairSearchAgent }>;
 const SCENES = {
     unsearched: { state: { kind: 'unsearched' } },
     looking: { state: { kind: 'looking', searchRunId: 'run-search' } },
-    stopped: { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'agent_signed_out' } },
+    stopped: { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'agent_signed_out', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: () => {} } },
+    'stopped-other': { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'step_timeout', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: null } },
     found: { state: FOUND },
     nothing: { state: { kind: 'nothing', searchRunId: 'run-search', findings: { proposals: [], accepted: [], unresolved: STOPS.map((occurrence) => (
         { kind: 'no_repair' as const, occurrence, source: undefined as never, reason: 'no_replacement' as const, explanation: 'The filter bar no longer has a control that saves.' })) } } },
@@ -112,6 +113,7 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
                     onDebugInEditor={() => {}}
                     testIDPrefix="workflow-run"
                     repair={repair}
+                    searchAgent={scene.searchAgent ?? null}
                 />}
             />
         </View>
