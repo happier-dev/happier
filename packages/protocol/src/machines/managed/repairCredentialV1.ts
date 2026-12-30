@@ -3,6 +3,7 @@ import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MachineInstallationProofV1Schema } from '../identity/installationKeySchemas.js';
+import { BROKER_SSH_CUSTODY_UNVERIFIED } from './managedRefusalCodeV1.js';
 
 export const MANAGED_REPAIR_SSH_USER = 'happier-repair';
 export const MANAGED_REPAIR_PUBLIC_KEY_PATTERN = '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}(?![\\s\\S])';
@@ -75,7 +76,7 @@ export const MachineRepairSetupRequestV1Schema = lazyZodSchema(() => z.discrimin
 
 export const MachineRepairRefusalV1Schema = lazyZodSchema(() => z.strictObject({
     ok: z.literal(false),
-    error: z.enum(['broker_unavailable', 'ssh_unavailable', 'target_invalid', 'machine_unavailable',
+    error: z.enum(['broker_unavailable', BROKER_SSH_CUSTODY_UNVERIFIED, 'ssh_unavailable', 'target_invalid', 'machine_unavailable',
         'machine_access_denied', 'repair_off', 'host_key_changed', 'authentication_failed', 'management_off', 'foreign_home',
         'setup_stale', 'setup_proof_invalid', 'custody_unavailable', 'target_mismatch',
         'repair_unavailable', 'daemon_online', 'repair_in_progress', 'service_failure_required', 'policy_off',

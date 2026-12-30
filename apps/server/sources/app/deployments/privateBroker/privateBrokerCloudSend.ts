@@ -22,10 +22,10 @@ function digestSend(homeId: string, startOperationId: string, sessionId: string,
     message: string, pictureIds: readonly string[] | undefined,
     sessionSelection: Extract<SessionRequest, { kind: 'send' }>['sessionSelection'],
 ) {
-    return computeCanonicalDomainSeparatedDigest('happier:broker:cloud-session-send:v1', [
-        homeId, startOperationId, sessionId, pressDigest, localId, message, ...(pictureIds ? [pictureIds] : []),
-        ...(sessionSelection ? [createCanonicalJsonSigningInput({ sessionSelection })] : []),
-    ]);
+    const parts = [homeId, startOperationId, sessionId, pressDigest, localId, message];
+    if (pictureIds) parts.push(createCanonicalJsonSigningInput({ pictureIds }));
+    if (sessionSelection) parts.push(createCanonicalJsonSigningInput({ sessionSelection }));
+    return computeCanonicalDomainSeparatedDigest('happier:broker:cloud-session-send:v1', parts);
 }
 
 /** Admit the signed Send before Home queues it, then use its operation row at vendor dispatch. */

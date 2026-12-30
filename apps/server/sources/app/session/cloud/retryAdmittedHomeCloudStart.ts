@@ -77,7 +77,7 @@ async function openRetainedStart(params: OpenStart, retained: RetainedStart, job
             async beforeOpen(authority) {
                 if (previousOperationId === operationId) return;
                 const publication = bindHomeCloudMetadataPublication({
-                    publisher: authority, agentId: selection.identity.agentId, reportPublicationFailure: reportCleanupFailure,
+                    publisher: authority, agentId: prepared.agent.identity.agentId, reportPublicationFailure: reportCleanupFailure,
                 });
                 await publication.replaceBrokerStartOperation(previousOperationId, operationId, expiresAt);
                 const result = await updatePendingRequestedAction({

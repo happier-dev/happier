@@ -1,3 +1,4 @@
+import { BROKER_SSH_CUSTODY_UNVERIFIED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { MACHINE_REPAIR_ACTION_IDS_V1, type MachineRepairActionIdV1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 
 import { admitManagedRepairReboot, beginManagedServiceRestart, eraseManagedRepairReturnInTx, readManagedRepairReturn,
@@ -53,9 +54,10 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
     const privateBroker = managedRepairHasPrivateBroker();
     const admitted = await inReadSnapshot(async tx => {
         const target = await readTargetInTx(tx, input);
-        if (!target.ok || !privateBroker) return target;
+        if (!target.ok) return target;
+        if (!privateBroker) return succeed({ ...target.value, broker: undefined });
         const { source, repair, managed } = target.value;
-        if (managed?.controllerMachineId === null && isHomeProvidedMachine(managed)) return refuse('broker_ssh_custody_unverified');
+        if (managed?.controllerMachineId === null && isHomeProvidedMachine(managed)) return refuse(BROKER_SSH_CUSTODY_UNVERIFIED);
         if (input.actorAccountId !== source.accountId) return refuse('machine_access_denied');
         if (actionId !== ids.get) return refuse('broker_unavailable');
         const installationId = await readPersonalBrokerRepairEnrolmentInTx(tx, source);
@@ -65,9 +67,8 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
         return succeed({ ...target.value, broker: { installationId, ...(brokerTarget ? { target: brokerTarget } : {}) } });
     });
     if (!admitted.ok) return admitted;
-    const { source, repair } = admitted.value;
-    if ('broker' in admitted.value && admitted.value.broker) {
-        const { broker } = admitted.value;
+    const { source, repair, broker } = admitted.value;
+    if (broker) {
         return succeed({ state: broker.target ? 'ready' as const : 'off' as const, broker });
     }
     if (actionId === ids.get) {

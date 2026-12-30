@@ -33,7 +33,9 @@ import { openBrokerNdjson } from './privateBrokerNdjson';
 import type { createBrokerEntryRenewal } from './privateBrokerEntryRenewal';
 import { createPrivateBrokerCloudSend } from './privateBrokerCloudSend';
 import { bindPrivateBrokerCloudInvocation, openPrivateBrokerCloudRuntime, reportBrokerCloudCleanupFailure } from './openPrivateBrokerCloudRuntime';
-import { privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema, privateBrokerStartRetryAdmissionSchema } from './privateBrokerSessionContract';
+import { privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema,
+    privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema, privateBrokerStartRetryAdmissionSchema,
+    type privateBrokerSessionAcceptedSchema } from './privateBrokerSessionContract';
 import type { admitBrokerPress, readBrokerSignedPressDigest, registerPrivateBrokerJobRoutes } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
@@ -48,6 +50,7 @@ const startRecord = z.strictObject({
     }),
 });
 type StartRecord = z.output<typeof startRecord>['result'];
+type ConnectionConfiguration = NonNullable<AgentSessionOpenRequest['configuration']>;
 type Opened = Awaited<ReturnType<typeof openPrivateBrokerCloudRuntime>>;
 type JobSettings = Parameters<typeof registerPrivateBrokerJobRoutes>[2];
 type BrokerStore = Parameters<typeof registerPrivateBrokerJobRoutes>[1];
@@ -99,7 +102,7 @@ export function createPrivateBrokerSessions(
 ) {
     type Connection = Pick<StartRecord, 'homeId' | 'sessionId'> & {
         opened: Opened;
-        configuration: NonNullable<AgentSessionOpenRequest['configuration']>;
+        configuration: ConnectionConfiguration;
         signal: AbortSignal;
         close(): void;
         readProviderSessionId(): string | undefined;
@@ -130,7 +133,7 @@ export function createPrivateBrokerSessions(
         operationId: string, stream: ReturnType<typeof openBrokerNdjson>,
         record: Omit<StartRecord, 'providerSessionId' | 'configuration'> & {
             providerSessionId?: string;
-            configuration: AgentSessionOpenRequest['configuration'];
+            configuration: ConnectionConfiguration;
         },
         row: Parameters<typeof openPrivateBrokerCloudRuntime>[0]['row'],
         suppliedAgent?: Parameters<typeof openPrivateBrokerCloudRuntime>[0]['agent'],

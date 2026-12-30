@@ -14,6 +14,7 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { allowsBrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
@@ -174,8 +175,9 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             const { provider } = terms.data;
             const { providerId, presetLaunchDigest } = body.entries[entryIndex]!;
             const { size } = body.funding;
-            const sizeChoices = readAllowedNewHomeComputerSize(provider, size);
-            const allowedLaunch = presetLaunchDigest === undefined ? Boolean(sizeChoices && sizeChoices !== 'policy_excluded')
+            const sizeOptions = readAllowedNewHomeComputerSize(provider, size);
+            const sizeChoices = sizeOptions === 'policy_excluded' ? undefined : sizeOptions;
+            const allowedLaunch = presetLaunchDigest === undefined ? sizeChoices !== undefined
                 : allowsBrokerRentalPresetLaunchV1(terms.data, size, { ownsEntry, digest: presetLaunchDigest });
             if (provider.id !== providerId || provider.state !== 'active' || !allowedLaunch
                 || (body.region !== undefined && !terms.data.allowedRegions?.includes(body.region))
@@ -246,7 +248,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                                 preset: { v: 1, name: opened.localId, funding: body.funding,
                                     ...(opened.schemaVersion !== undefined ? { launch: {
                                         name: opened.localId, provider: { pluginId: opened.pluginId, localId: opened.localId },
-                                        schemaVersion: opened.schemaVersion, choices: selectedChoices,
+                                        schemaVersion: opened.schemaVersion, choices: PluginJsonValueV2Schema.parse(selectedChoices),
                                     } } : {}) },
                                 descriptor: body.home, applicationUrl: homeUrl, accountId,
                                 correlation: { homeId, managedId, expectedIntentRevision: 1, requestId: operationId },

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
+import { BROKER_SSH_CUSTODY_UNVERIFIED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { deriveEd25519SigningSeed } from '@/app/crypto/derivedEd25519SigningKey';
 import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
@@ -9,7 +10,7 @@ export function createHostedSshKeyPairFromSeed(seed: Uint8Array) {
     return createManagedBootstrapSshKeyPair({ randomBytes: size => size === seed.length ? seed : randomBytes(size) });
 }
 
-export const BROKER_SSH_CUSTODY_UNVERIFIED = 'broker_ssh_custody_unverified';
+export { BROKER_SSH_CUSTODY_UNVERIFIED };
 
 const SERVER_LOGIN_PURPOSE = 'happier.managed-server.ssh-login.v1';
 const SERVER_HOST_PURPOSE = 'happier.managed-server.ssh-host.v1';

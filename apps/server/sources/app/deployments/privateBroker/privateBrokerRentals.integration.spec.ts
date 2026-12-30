@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import {
-    BROKER_MACHINE_REPAIR_SETUP_ANSWER_V1, BrokerMachineRepairSetupAnswerV1Schema, BROKER_MACHINE_REPAIR_SETUP_PATH_V1, BROKER_MACHINE_REPAIR_RESTART_PATH_V1,
+    BROKER_MACHINE_REPAIR_SETUP_ANSWER_V1, BrokerMachineRepairSetupAnswerV1Schema, BrokerMachineRepairSetupReplyV1Schema, BROKER_MACHINE_REPAIR_SETUP_PATH_V1, BROKER_MACHINE_REPAIR_RESTART_PATH_V1,
     HOME_BROKER_MACHINE_REPAIR_SETUP_PATH_V1, HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1,
     brokerMachineRepairOperandContextV1, brokerMachineRepairSetupSigningInputV1, brokerMachineRepairRestartSigningInputV1,
 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
@@ -55,6 +55,8 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { it, expect, vi } from 'vitest';
 
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { registerManagedRepairActions } from '@/app/api/routes/machines/registerManagedRepairActions';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import * as serverRelease from '@/app/runtime/serverRelease';
 import { BROKER_RENTAL_LEASE_KIND } from '@/app/sandboxes/homeComputeProviderStorage';
@@ -77,6 +79,37 @@ vi.mock('@happier-dev/cli-common/ssh', async importOriginal => ({
     ...await importOriginal<typeof import('@happier-dev/cli-common/ssh')>(),
     runOpenSshRemoteCommand: sshRemote,
 }));
+
+it('serializes the SSH repair refusal for an older rental at the Home route', async () => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const home = await createLightSqliteHarness({ tempDirPrefix: 'broker-older-rental-', initAuth: true,
+        env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://localhost' } });
+    const api = createAuthenticatedTestApp({ authentication: 'real' });
+    try {
+        registerManagedRepairActions(api);
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}',
+            kind: 'persistent', installationId: randomUUID() } });
+        await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id, enrolledMachineId: machineId,
+            admittedActionRequestId: randomUUID(), admittedInput: { homeFunding: { kind: 'home', size: 'small' } },
+            launch: {}, allocation: 'bound', wakeOnAcceptedMessage: false, retention: { kind: 'until-delete' } } });
+
+        const bearer = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const response = await api.inject({
+            method: 'POST', url: homeDomainActionPathForMethod(MACHINE_REPAIR_ACTION_IDS_V1.get, 'POST'),
+            headers: { authorization: `Bearer ${bearer}` }, payload: { machineId },
+        });
+        expect(response.statusCode, response.body).toBe(409);
+        expect(response.json()).toEqual({ ok: false, error: 'broker_ssh_custody_unverified' });
+    } finally {
+        try {
+            await api.close();
+        } finally {
+            await home.close();
+        }
+    }
+});
 
 it('lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', async () => {
     const homeId = `srv_${'a'.repeat(32)}`;
@@ -214,11 +247,11 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             const prepared = await setupPress(renter, machineId);
             const response = await send(HOME_BROKER_MACHINE_REPAIR_SETUP_PATH_V1, prepared.request, renter.bearer);
             expect(response.statusCode, response.body).toBe(200);
-            const { publicKey, sealedAnswer } = response.json();
+            const { publicKey, sealedAnswer } = BrokerMachineRepairSetupReplyV1Schema.parse(response.json());
             expect(openBrokerAnswerV1(prepared.answerKey, prepared.request.operationId, BROKER_MACHINE_REPAIR_SETUP_ANSWER_V1, sealedAnswer, BrokerMachineRepairSetupAnswerV1Schema))
                 .toEqual({ homeId, accountId: renter.accountId, machineId, publicKey });
             prepared.answerKey.fill(0);
-            return publicKey as string;
+            return publicKey;
         };
         const press = async (machine: Awaited<ReturnType<typeof createEnrolment>>, publicKey: string) => {
             const issuedAt = Date.now();
@@ -237,7 +270,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         // This Home database enforces global Machine ID uniqueness, so the two cannot be enrolled here together.
         const brokerFacingOtherSetup = await toBroker(BROKER_MACHINE_REPAIR_SETUP_PATH_V1, otherSetup.request);
         expect(brokerFacingOtherSetup.status).toBe(200);
-        const { publicKey: otherPublicKey } = await brokerFacingOtherSetup.json();
+        const { publicKey: otherPublicKey } = BrokerMachineRepairSetupReplyV1Schema.parse(await brokerFacingOtherSetup.json());
         expect(otherPublicKey).not.toBe(freshPublicKey);
         otherSetup.answerKey.fill(0);
         const authentic = await press(fresh, freshPublicKey);

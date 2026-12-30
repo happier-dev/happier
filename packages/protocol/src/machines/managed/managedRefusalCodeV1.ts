@@ -10,6 +10,7 @@ export const CLOUD_ACCOUNT_NOT_CONNECTED = 'cloud_account_not_connected';
 export const HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET = 'hosted_launch_requires_plain_preset';
 export const POOL_KEEP_READY_MET = 'pool_keep_ready_met';
 export const CONCURRENT_COMPUTER_LIMIT_REACHED = 'concurrent_computer_limit_reached';
+export const BROKER_SSH_CUSTODY_UNVERIFIED = 'broker_ssh_custody_unverified';
 
 export function readHostedPresetLaunchRefusalV1(mode: 'plain' | 'e2ee' | null) {
   return mode === 'e2ee' ? HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET : null;
@@ -22,6 +23,7 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'home_compute_policy_excluded', 'team_compute_policy_excluded',
   'broker_operation_unavailable',
   'broker_rental_entry_changed',
+  BROKER_SSH_CUSTODY_UNVERIFIED,
   'controller_unavailable', 'controller_retired', 'automation_rearm_required', 'automation_resource_consent_required',
   'no_trusted_machine_online', 'full_access_required', 'credential_unavailable', 'provider_unavailable',
   'request_conflict', 'intent_changed', 'managed_not_found', 'enrollment_retired', 'resource_mismatch',

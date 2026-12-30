@@ -77,7 +77,9 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
                 : admitted && cause === 'connectionLost' ? { code: HOME_BROKER_REPLY_STREAM_LOST, severity: 'warning' } as const : undefined;
             ready.resolve(unavailable(refusalCode ?? 'broker_operation_outcome_uncertain'));
             if (request.kind === 'start' && !signal.aborted && !reportedFirstInput) {
-                const firstInput = { sessionId, sequence: sequence + 1, emittedAtMs: Date.now(), inputIds: [request.inputId] };
+                const firstInput = {
+                    sessionId, sequence: sequence + 1, emittedAtMs: Date.now(), inputIds: [request.inputId],
+                } satisfies Pick<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sessionId' | 'sequence' | 'emittedAtMs' | 'inputIds'>;
                 if (definitelyNotStarted && diagnostic) {
                     // This signed Start is settled. A person's next press creates a new operation.
                     publish({ ...firstInput, kind: 'input-rejected', diagnostic, retryable: false });
