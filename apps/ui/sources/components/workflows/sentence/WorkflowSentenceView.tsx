@@ -419,7 +419,7 @@ function useWorkflowSentenceLine(props: WorkflowSentenceLineProps) {
   return (line: WorkflowSentenceLine): SentenceLine => ({
     depth: line.depth,
     ...(line.clause === undefined ? {} : { testID: `${props.testIDPrefix}-sentence-clause:${line.clause.blockId}:${line.clause.list}` }),
-    nodes: line.parts.map((part) => {
+    nodes: line.parts.map((part, index) => {
       if (part.kind === 'word') return <WorkflowSentenceWord key={part.key}>{part.text}</WorkflowSentenceWord>;
       if (part.kind === 'condition') {
         const shown = part.topLevel ? part.block.id === props.shownBlockId : props.shownBlockId !== null;
@@ -440,6 +440,10 @@ function useWorkflowSentenceLine(props: WorkflowSentenceLineProps) {
         );
       }
       const chip = stepChip(part.block, part.topLevel ? part.block.id === props.shownBlockId : nestedSelected(part.block.id));
+      // A lane's line opens with the lane's own name, not with a word of the sentence.
+      if (part.word !== null && index === 0 && line.clause?.list.startsWith('branches.') === true) {
+        return <WorkflowSentenceUnit key={part.key}><Text style={styles.laneName}>{part.word}</Text>{chip}</WorkflowSentenceUnit>;
+      }
       return part.word === null
         ? <React.Fragment key={part.key}>{chip}</React.Fragment>
         : <WorkflowSentenceUnit key={part.key} word={part.word}>{chip}</WorkflowSentenceUnit>;
@@ -472,7 +476,9 @@ function useWorkflowSentenceStepChip(
     return (
       <WorkflowSentenceChip
         kind="step"
-        label={formatWorkflowSummaryStepName(block)}
+        label={block.kind === 'parallel'
+          ? `${formatWorkflowSummaryStepName(block)} · ${t('workflows.page.inspector.laneCount', { count: block.branches.length })}`
+          : formatWorkflowSummaryStepName(block)}
         {...(mark === null
           ? { icon: workflowBlockGlyph(block) }
           : { mark })}
@@ -495,12 +501,12 @@ function WorkflowSentenceEndRows(
   const toSentenceLine = useWorkflowSentenceLine(props);
   return (
     <>
-      {projectWorkflowSentenceEndLines(props, props.conditionalDraft ?? { blocks: NO_BLOCKS }).map((section) => (
+      {projectWorkflowSentenceEndLines(props, props.conditionalDraft ?? { blocks: NO_BLOCKS }).map((section, sectionIndex) => (
         <React.Fragment key={section.list}>
           {section.lines.map(toSentenceLine).map((line, index) => (
             <View
               key={index}
-              style={line.depth === 0 ? workflowSentenceStyles.line : [workflowSentenceStyles.line, workflowSentenceStyles.nested(line.depth)]}
+              style={line.depth === 0 ? [workflowSentenceStyles.line, sectionIndex === 0 && index === 0 ? workflowSentenceStyles.endLead : null] : [workflowSentenceStyles.line, workflowSentenceStyles.nested(line.depth)]}
               testID={index === 0 ? `${props.testIDPrefix}-sentence-end:${section.list}` : line.testID}
             >
               {line.nodes}
@@ -578,5 +584,6 @@ const styles = StyleSheet.create((theme) => ({
   card: {
     marginTop: theme.space.s24,
   },
+  laneName: { ...Typography.variant('reading', 'semiBold'), color: theme.colors.text.primary },
   placeNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
 }));
