@@ -135,7 +135,7 @@ import type { PluginUiSessionPartPresentation, PluginUiWidgetAreaPresentation } 
 import type { FindSurfaceRegistrationHost } from '@happier-dev/plugin-ui/advanced';
 import { createPluginUiPrivateFocusPresentation } from './pluginUiPrivateFocusPresentation';
 import type { DragSourceProps, DropTargetProps, ItemProps, NavigationListDestination } from '@happier-dev/plugin-ui';
-import type { HappierDisclosureCaretDensity, HappierPageChrome, HappierStateSize, HappierLiveStreamProps } from '@happier-dev/plugin-ui/presentation';
+import type { HappierDisclosureCaretDensity, HappierStateSize, HappierLiveStreamProps } from '@happier-dev/plugin-ui/presentation';
 import type { DetailsPaneSlotBinding } from '@/components/appShell/panes/details/DetailsPaneSlot';
 import type { usePaneHeaderSlotBinding } from '@/components/appShell/panes/paneHeaderSlot';
 import { readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -234,12 +234,8 @@ const LazyCodeEditor = retryableLazy(async () => ({
     default: (await import('@/components/ui/code/editor/CodeEditor')).CodeEditor,
 }));
 
-type PluginPageLentMenu = import('./pluginPageHeaderActions').PluginPageLentMenu;
-
-type PluginUiPrivatePageChrome = HappierPageChrome & Readonly<{
-    renderNavigationActions?: (actions: React.ReactNode, placement?: 'navigation' | 'page', more?: PluginPageLentMenu) => React.ReactNode;
-    renderListScope?: (list: React.ReactNode, state: Readonly<{ answered: boolean }>) => React.ReactNode;
-}>;
+// Named, because the mounted host's own type is written out from this one and plugin-ui doesn't export its parts.
+export interface PluginUiPrivatePageChrome extends NonNullable<PluginUiPresentationHost['pageChrome']> {}
 
 const MATCHING_PLUGIN_POPOVER_PORTAL_OPTIONS = Object.freeze({
     web: true,
