@@ -699,14 +699,12 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             ) return false;
         } else if (heldIntent) {
             const landing = readHeldIntentLanding(heldIntent);
-            const residual = landing?.basis === 'native-physical'
-                ? landing.rawResidual ?? landing.residual
-                : landing?.rawResidual ?? landing?.residual;
+            const keyedEntry = heldIntent.kind === 'index' && readEntryPlacementItemId(heldIntent) !== null;
             if (
                 !landing
                 || landing.estimateBasis === true
-                || typeof residual !== 'number'
-                || Math.abs(residual) >= LEGEND_HELD_INTENT_ALIGNMENT_EPSILON_PX
+                || (keyedEntry && (landing.basis !== 'web-dom' || !landing.viewportLength))
+                || Math.abs(landing.rawResidual ?? landing.residual) >= LEGEND_HELD_INTENT_ALIGNMENT_EPSILON_PX
             ) return false;
         }
         // Held targets are confirmed against their physical landing above. With no held
@@ -1030,6 +1028,23 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             // re-launch it (S-D boundary vibration).
             if (isLegendLandingSettledByPhysicalClamp(landing)) {
                 pendingLargeResidualConfirmationRef.current = null;
+                const presentation = pendingInitialPresentationSettlementRef.current;
+                if (
+                    presentation?.request.dataKey === dataKey
+                    && intent.kind === 'index'
+                    && entryPlacementActive
+                    && landing.basis === 'web-dom'
+                    && landing.estimateBasis !== true
+                    && landing.viewportLength
+                    && previousObservation?.intent === intent
+                    && geometryStableSinceLastRead
+                    && Math.abs(landing.rawResidual ?? landing.residual) >= LEGEND_HELD_INTENT_ALIGNMENT_EPSILON_PX
+                ) {
+                    // A stable physical boundary can settle an unreachable saved offset.
+                    // End this entry's write authority before presenting the clamped view.
+                    finishEntryPlacement(intent, 'settled');
+                    return true;
+                }
                 const confirmationResidual = landing.basis === 'native-physical'
                     ? landing.rawResidual ?? landing.residual
                     : landing.residual;
@@ -1163,7 +1178,11 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
                 heldIntentSettleFrameRef.current = null;
             }
             if (heldScrollIntentRef.current !== intent) return;
-            if (Date.now() > heldIntentSettleUntilRef.current) {
+            const pendingPresentation = pendingInitialPresentationSettlementRef.current;
+            const settleUntil = intent.kind === 'index' && entryPlacementActive && pendingPresentation?.request.dataKey === dataKey
+                ? Math.min(heldIntentSettleUntilRef.current, pendingPresentation.deadlineAtMs)
+                : heldIntentSettleUntilRef.current;
+            if (Date.now() >= settleUntil) {
                 finishHeldIntentSettle(
                     lastEntryPlacementExactAlignmentRef.current ? 'settled' : 'deadline',
                 );
@@ -1183,6 +1202,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             };
             if (isWebFrame) withWebTranscriptScrollMetricsScope(runSettleChecks);
             else runSettleChecks();
+            if (heldScrollIntentRef.current !== intent) return;
             if (settledInFrame) {
                 // Stop only the poll. The held intent and provenance deadline remain live;
                 // later committed geometry requests verification through this same owner.
@@ -1251,7 +1271,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         }
 
         resumeHeldIntentSettle(options?.deferFirstVerification === true);
-    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, dataLength, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, dataKey, dataLength, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
 
     const observeInitialPresentationSettlement = React.useCallback((
         request: TranscriptInitialPresentationSettlementRequest,
