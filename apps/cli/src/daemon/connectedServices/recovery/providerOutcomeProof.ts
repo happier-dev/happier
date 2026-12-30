@@ -1,3 +1,5 @@
+import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
+
 // Shared, provider-agnostic provider-outcome proof contract.
 //
 // THE SUCCESS BOUNDARY IS THE ROOT CAUSE. Across Codex, Pi, and Claude the live
@@ -33,8 +35,9 @@
  *   or accepted in-flight steer AFTER the recovery boundary and matching the
  *   recovery identity. The applicable recovery owner consumes the proof through
  *   this shared vocabulary.
- * - `quota_probe_fresh`: a provider quota probe proves the selected profile is
- *   not exhausted for the same service/fingerprint.
+ * - `quota_probe_fresh`: the selected account has fresh quota. This can settle a
+ *   quota-only wait when automatic continuation is off. With continuation
+ *   enabled, quota is readiness evidence and the provider still needs to accept work.
  * - `fresh_candidate_selected`: the adopted connected-service profile/account is
  *   genuinely DIFFERENT from the exhausted/failed one (and not known-exhausted
  *   for the same fingerprint). This is useful evidence, but it is still
@@ -69,11 +72,6 @@ export type ProviderOutcomeTerminalProofKind = Extract<
   'terminal_action_required' | 'terminal_exhausted'
 >;
 
-const RECOVERED_PROOF_KINDS: ReadonlySet<ProviderOutcomeProofKind> = new Set<ProviderOutcomeProofKind>([
-  'provider_activity',
-  'quota_probe_fresh',
-]);
-
 const TERMINAL_PROOF_KINDS: ReadonlySet<ProviderOutcomeProofKind> = new Set<ProviderOutcomeProofKind>([
   'terminal_action_required',
   'terminal_exhausted',
@@ -104,12 +102,13 @@ export const NON_PROOF_LOCAL_SUBSTEPS = [
 export type NonProofLocalSubstep = (typeof NON_PROOF_LOCAL_SUBSTEPS)[number];
 
 /**
- * True when the proof means the provider actually recovered (clear-as-recovered).
+ * True when the proof can settle the recovery in the current continuation mode.
  */
 export function isRecoveredProviderOutcomeProof(
   kind: ProviderOutcomeProofKind | null | undefined,
+  resumePromptMode?: SessionContinuationResumePromptModeV1,
 ): kind is ProviderOutcomeRecoveredProofKind {
-  return kind !== null && kind !== undefined && RECOVERED_PROOF_KINDS.has(kind);
+  return kind === 'provider_activity' || (kind === 'quota_probe_fresh' && resumePromptMode === 'off');
 }
 
 /**

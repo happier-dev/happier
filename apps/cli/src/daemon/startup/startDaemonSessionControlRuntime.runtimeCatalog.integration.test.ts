@@ -17967,11 +17967,12 @@ describe('startDaemonSessionControlRuntime', () => {
         } finally { cancellation.abort(); transport.mockRestore(); readCredential.mockRestore(); writeUsage.mockRestore(); await runtime.stopControlServer(); }
     });
 
-    it.each(['provider-clock', 'receipt-clock', 'provider-blocked', 'rounded-spend-cap'] as const)(
+    it.each(['provider-clock', 'receipt-clock', 'provider-blocked', 'rounded-spend-cap', 'rounded-spend-cap-with-continuation'] as const)(
       'normalizes qualified account usage to the current registered generation before persistence and quota policy (%s)',
       async (clockSource) => {
         const rawZero = clockSource === 'receipt-clock';
-        const codexRecoveryCase = clockSource === 'provider-blocked' || clockSource === 'rounded-spend-cap';
+        const automaticContinuation = clockSource === 'rounded-spend-cap-with-continuation';
+        const codexRecoveryCase = clockSource === 'provider-blocked' || clockSource === 'rounded-spend-cap' || automaticContinuation;
         const codexRawUsage = clockSource === 'provider-blocked'
             ? { ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 20 } } }
             : { rateLimits: { limitId: 'gateway', limitName: 'Gateway', primary: null, secondary: null,
@@ -18195,7 +18196,8 @@ describe('startDaemonSessionControlRuntime', () => {
             const resetsAtMs = 100_000;
             const clock = vi.spyOn(Date, 'now').mockReturnValue(800);
             onTestFinished(() => { clock.mockRestore(); });
-            const { attemptId } = await scheduler.beginClassifiedFailure({ sessionId, switchesThisTurn: 0,
+            const { attemptId } = await scheduler.beginClassifiedFailure({
+                sessionId, switchesThisTurn: 0, resumePromptMode: automaticContinuation ? 'standard' : 'off',
                 classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, groupId, profileId, groupGeneration: 7,
                     resetsAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: null, action: null, planType: null,
                     rateLimits: null, expectedCredentialRevision: credentialRevision, source: 'structured_provider_error' },
@@ -18239,6 +18241,15 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(settleProof).not.toHaveBeenCalled();
                 expect(scheduler.readForSession(sessionId)).toEqual([waiting]);
             } else {
+                await vi.waitFor(() => expect(settleProof).toHaveBeenCalledOnce());
+                await settleProof.mock.results[0]?.value;
+                if (automaticContinuation) {
+                    expect(scheduler.readForSession(sessionId)).toEqual([waiting]);
+                    await scheduler.markProviderOutcomeProofByIdentity({
+                        sessionId, serviceId, groupId, profileId, groupGeneration: 7, credentialRevision,
+                        proofKind: 'provider_activity', observedAtMs: nowMs,
+                    });
+                }
                 await vi.waitFor(() => expect(scheduler.readForSession(sessionId)).toEqual([]));
             }
             return;

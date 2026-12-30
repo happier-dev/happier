@@ -1076,6 +1076,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     await scheduler.enqueueHandlerFailure({
       sessionId: 'session-auth-proof-scope',
       switchesThisTurn: 0,
+      resumePromptMode: 'off',
       classification: usageLimitClassification({
         kind: 'auth_expired',
         groupGeneration: 3,
@@ -1087,6 +1088,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     await scheduler.markProviderOutcomeProofByIdentity({
       sessionId: 'session-auth-proof-scope',
       proofKind: 'quota_probe_fresh',
+      observedAtMs: 1_001,
       serviceId: 'happier.agent.codex/openai-codex',
       profileId: 'primary',
       groupId: 'codex-main',
@@ -1095,6 +1097,36 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     });
 
     expect(scheduler.read('session-auth-proof-scope')).not.toMatchObject({ status: 'recovered' });
+  });
+
+  it.each(['standard', 'off'] as const)('settles fresh quota according to the continuation mode (%s)', async (resumePromptMode) => {
+    const { RuntimeAuthRecoveryScheduler } = await loadModule();
+    const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000, recover: async () => ({ status: 'wait' }) });
+    const target = {
+      sessionId: 'session-quota-continuation',
+      serviceId: 'happier.agent.codex/openai-codex',
+      profileId: 'primary',
+      groupId: 'codex-main',
+      observedAtMs: 1_001,
+    } as const;
+    await scheduler.beginClassifiedFailure({
+      reportId: 'runtime-auth-report:quota-continuation',
+      sessionId: target.sessionId,
+      switchesThisTurn: 0,
+      classification: usageLimitClassification(),
+      resumePromptMode,
+    });
+
+    const settled = await scheduler.markProviderOutcomeProofByIdentity({ ...target, proofKind: 'quota_probe_fresh' });
+    if (resumePromptMode === 'standard') {
+      expect(settled).toEqual([]);
+      expect(scheduler.readForSession(target.sessionId)).toEqual([expect.objectContaining({ status: 'waiting' })]);
+      await expect(scheduler.markProviderOutcomeProofByIdentity({ ...target, proofKind: 'provider_activity' }))
+        .resolves.toEqual([expect.objectContaining({ status: 'recovered' })]);
+    } else {
+      expect(settled).toEqual([expect.objectContaining({ status: 'recovered' })]);
+    }
+    scheduler.dispose();
   });
 
   it('does not let pre-boundary quota proof clear the current recovery attempt', async () => {
@@ -1110,6 +1142,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       reportId: 'runtime-auth-report:post-boundary',
       sessionId: 'session-post-boundary',
       switchesThisTurn: 0,
+      resumePromptMode: 'off',
       classification: usageLimitClassification({ groupId: 'team' }),
     });
 
@@ -1139,6 +1172,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       reportId: 'runtime-auth-report:proof-time',
       sessionId: 'session-proof-time',
       switchesThisTurn: 0,
+      resumePromptMode: 'off',
       classification: usageLimitClassification({
         groupGeneration: 3,
         expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',

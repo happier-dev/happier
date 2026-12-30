@@ -873,7 +873,8 @@ function isApplicableRuntimeAuthRecoveryProof(
   intent: RuntimeAuthRecoveryIntent,
   proof: RuntimeAuthRecoveryProofByIdentityInput,
 ): boolean {
-  return matchesRuntimeAuthRecoveryIdentity(intent, proof)
+  return isRecoveredProviderOutcomeProof(proof.proofKind, intent.resumePromptMode)
+    && matchesRuntimeAuthRecoveryIdentity(intent, proof)
     && typeof proof.observedAtMs === 'number'
     && Number.isFinite(proof.observedAtMs)
     && proof.observedAtMs >= intent.armedAtMs
@@ -2574,7 +2575,6 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   async markProviderOutcomeProofByIdentity(
     input: RuntimeAuthRecoveryProofByIdentityInput,
   ): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
-    if (!isRecoveredProviderOutcomeProof(input.proofKind)) return [];
     const matches = this.#readForSession(input.sessionId).filter((intent) => (
       (isPendingRuntimeAuthRecoveryStatus(intent.status) || intent.status === 'exhausted')
       && isApplicableRuntimeAuthRecoveryProof(intent, input)
