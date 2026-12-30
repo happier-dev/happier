@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { LeveledSettingChoicesV1 } from './leveledSettingChoicesV1.js';
-import { ACCOUNT_SETTING_DEFINITIONS, type AccountSettingKey } from '../account/settings/accountSettings.js';
+import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS } from '../sessions/messages/autonomousExchangeV1.js';
 
 export { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from './leveledSettingChoicesV1.js';
 
@@ -10,33 +10,29 @@ type LeveledSettingScopeV1 = 'job' | 'agent';
 
 type LeveledSettingTargetV1 = 'home' | 'project' | 'team' | 'group';
 
-function accountLeveledSetting<Id extends AccountSettingKey, Scope extends LeveledSettingScopeV1>(
-  id: Id, scope: Scope, settingsTargets: readonly LeveledSettingTargetV1[] = [],
+function leveledSetting<Schema extends z.ZodMiniType, Scope extends LeveledSettingScopeV1>(
+  schema: Schema, defaultValue: z.output<Schema>, scope: Scope, settingsTargets: readonly LeveledSettingTargetV1[] = [],
 ) {
-  // Resolve lazily: Account settings also consume declarations from this module.
-  return {
-    get schema(): (typeof ACCOUNT_SETTING_DEFINITIONS)[Id]['mutationSchema'] {
-      return ACCOUNT_SETTING_DEFINITIONS[id].mutationSchema;
-    },
-    get defaultValue(): (typeof ACCOUNT_SETTING_DEFINITIONS)[Id]['default'] {
-      return ACCOUNT_SETTING_DEFINITIONS[id].default;
-    },
-    scope,
-    settingsTargets,
-  };
+  return { schema, defaultValue, scope, settingsTargets };
 }
+
+export const COORDINATOR_KEEP_VALUES = ['list_pin', 'none'] as const;
+export const COORDINATOR_KEEP_DEFAULT_VALUES = ['suggest', ...COORDINATOR_KEEP_VALUES] as const;
 
 export const HELPER_QUIET_REPORT_SETTING_ID = 'coordinationHelperQuietReport';
 
-/** Work settings that may also stand outside a person's own preferences. The id is the Account setting's key. */
+/** Work settings that may also stand outside a person's own preferences. The id is the Account setting's key,
+ * and Account settings take their schema and default from here. */
 export const LEVELED_SETTINGS_V1 = {
-  [HELPER_QUIET_REPORT_SETTING_ID]: accountLeveledSetting(HELPER_QUIET_REPORT_SETTING_ID, 'agent', ['home', 'project', 'team', 'group']),
-  coordinationAutonomousCheckIn: accountLeveledSetting('coordinationAutonomousCheckIn', 'job'),
-  coordinationCoordinatorRoleId: accountLeveledSetting('coordinationCoordinatorRoleId', 'job'),
-  coordinationCoordinatorKeep: accountLeveledSetting('coordinationCoordinatorKeep', 'job'),
-  coordinationCoordinatorSuggestProjectRule: accountLeveledSetting('coordinationCoordinatorSuggestProjectRule', 'job'),
-  coordinationCoordinatorSuggestHomeRule: accountLeveledSetting('coordinationCoordinatorSuggestHomeRule', 'job'),
-  coordinationCoordinatorAnswersWorkerQuestions: accountLeveledSetting('coordinationCoordinatorAnswersWorkerQuestions', 'agent'),
+  [HELPER_QUIET_REPORT_SETTING_ID]: leveledSetting(z.strictObject({ afterMinutes: z.nullable(z.int().check(z.positive())) }),
+    Object.freeze({ afterMinutes: 10 }), 'agent', ['home', 'project', 'team', 'group']),
+  coordinationAutonomousCheckIn: leveledSetting(z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),
+    Object.freeze({ afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS }), 'job'),
+  coordinationCoordinatorRoleId: leveledSetting(z.string().check(z.minLength(1)), 'orchestrator', 'job'),
+  coordinationCoordinatorKeep: leveledSetting(z.enum(COORDINATOR_KEEP_DEFAULT_VALUES), 'suggest', 'job'),
+  coordinationCoordinatorSuggestProjectRule: leveledSetting(z.boolean(), true, 'job'),
+  coordinationCoordinatorSuggestHomeRule: leveledSetting(z.boolean(), true, 'job'),
+  coordinationCoordinatorAnswersWorkerQuestions: leveledSetting(z.boolean(), true, 'agent'),
 } as const satisfies Readonly<Record<string, Readonly<{ schema: z.ZodMiniType; defaultValue: unknown; scope: LeveledSettingScopeV1 }>>>;
 export type LeveledSettingIdV1 = keyof typeof LEVELED_SETTINGS_V1;
 export type LeveledSettingValueV1<Id extends LeveledSettingIdV1> = z.infer<(typeof LEVELED_SETTINGS_V1)[Id]['schema']>;

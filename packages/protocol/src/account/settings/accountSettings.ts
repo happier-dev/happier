@@ -154,7 +154,8 @@ import {
   DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING,
   SessionPendingQueueDeliveryTimingSchema,
 } from './sessionPendingQueueDeliveryTiming.js';
-import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS } from '../../sessions/messages/autonomousExchangeV1.js';
+import { COORDINATOR_KEEP_DEFAULT_VALUES, COORDINATOR_KEEP_VALUES, LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
+export { COORDINATOR_KEEP_DEFAULT_VALUES, COORDINATOR_KEEP_VALUES } from '../../teams/leveledSettingsV1.js';
 import { SESSION_PERMISSION_MODES } from '../../sessions/metadata/sessionPermissionModes.js';
 import {
   DEFAULT_WORKSPACE_FILE_VIEWER_PREFERENCES_V1,
@@ -842,8 +843,6 @@ export const TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES = [
 export type TranscriptMessageTimestampDisplayMode =
   typeof TRANSCRIPT_MESSAGE_TIMESTAMP_DISPLAY_MODE_VALUES[number];
 
-export const COORDINATOR_KEEP_VALUES = ['list_pin', 'none'] as const;
-export const COORDINATOR_KEEP_DEFAULT_VALUES = ['suggest', ...COORDINATOR_KEEP_VALUES] as const;
 export type CoordinatorKeepDefault = typeof COORDINATOR_KEEP_DEFAULT_VALUES[number];
 
 export function resolveCoordinatorKeepDefault(preference: CoordinatorKeepDefault): typeof COORDINATOR_KEEP_VALUES[number] {
@@ -2434,21 +2433,13 @@ const ACCOUNT_SETTING_CANDIDATES = {
     }),
     sessionAgentStartAllowListsV1: accountCatalogDefinition(z._default(SessionAgentStartAllowListsV1Schema, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1), DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, { semanticDomain: 'agent start allow-lists', classification: 'policy', maximumSerializedValueBytes: 8 * 1024, recoverMalformed: false, mutationSchema: SessionAgentStartAllowListsV1StrictSchema }),
     approvalReviewerEnabled: accountCatalogDefinition(z.catch(z._default(z.boolean(), false), false), false, { semanticDomain: 'approval reviewer', classification: 'policy', maximumSerializedValueBytes: 64 }),
-    coordinationAutonomousCheckIn: accountPreference(
-        z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),
-        { afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS },
-        'autonomous exchange check-in',
-    ),
-    coordinationHelperQuietReport: accountPreference(
-        z.strictObject({ afterMinutes: z.nullable(z.int().check(z.positive())) }),
-        Object.freeze({ afterMinutes: 10 }),
-        'report about a quiet helper',
-    ),
-    coordinationCoordinatorRoleId: accountPreference(z.string().check(z.minLength(1)), 'orchestrator', 'new coordinator role'),
-    coordinationCoordinatorKeep: accountPreference(z.enum(COORDINATOR_KEEP_DEFAULT_VALUES), 'suggest', 'new coordinator placement'),
-    coordinationCoordinatorSuggestProjectRule: accountPreference(z.boolean(), true, 'new coordinator project rule suggestion'),
-    coordinationCoordinatorSuggestHomeRule: accountPreference(z.boolean(), true, 'new coordinator Home rule suggestion'),
-    coordinationCoordinatorAnswersWorkerQuestions: accountPreference(z.boolean(), true, 'new coordinator worker questions'),
+    coordinationAutonomousCheckIn: accountPreference(LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.schema, LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.defaultValue, 'autonomous exchange check-in'),
+    coordinationHelperQuietReport: accountPreference(LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema, LEVELED_SETTINGS_V1.coordinationHelperQuietReport.defaultValue, 'report about a quiet helper'),
+    coordinationCoordinatorRoleId: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.defaultValue, 'new coordinator role'),
+    coordinationCoordinatorKeep: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.defaultValue, 'new coordinator placement'),
+    coordinationCoordinatorSuggestProjectRule: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.defaultValue, 'new coordinator project rule suggestion'),
+    coordinationCoordinatorSuggestHomeRule: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestHomeRule.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestHomeRule.defaultValue, 'new coordinator Home rule suggestion'),
+    coordinationCoordinatorAnswersWorkerQuestions: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorAnswersWorkerQuestions.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorAnswersWorkerQuestions.defaultValue, 'new coordinator worker questions'),
     workDepthLimit: accountCatalogDefinition(WorkDepthLimitV1Schema, null, { semanticDomain: 'agent delegation depth', classification: 'policy', maximumSerializedValueBytes: 64 }),
     multiProviderPoolsV1: accountPreference(MultiProviderPoolsV1Schema, [], 'multi-provider pool definitions', 64 * 1024),
     defaultMultiProviderPoolIdV1: accountPreference(z.nullable(MultiProviderPoolIdV1Schema), null, 'default multi-provider pool'),
