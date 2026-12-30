@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
+import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { buildTranscriptTurnsCached } from '../turnGrouping/buildTranscriptTurns';
 import { buildTranscriptTurnUnits } from '../turnGrouping/buildTranscriptTurnUnits';
@@ -70,6 +71,20 @@ describe('Pending presentation: one section docked at the tail', () => {
         expect(project([unopened])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [unopened] }]);
         const refused = { ...kept, discardedAt: 6, discardedReason: 'question_answer_mismatch' as const };
         expect(project([], [refused])).toMatchObject([{ kind: 'pending-queue', discardedMessages: [refused] }]);
+    });
+
+    it('draws no waiting row for a person who wrote to a helper, only for what the helper reports', () => {
+        const update = (id: string, original: object, event: object): PendingMessage => ({ id, localId: id, createdAt: 5, updatedAt: 5, text: 'for the Agent',
+            source: 'server_pending', rawRecord: { meta: { happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' } } },
+            pendingHostFollowInput: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', original: { sourceSessionId: 'page', ...original }, event }) });
+        const wrote = update('wrote', { sourceMessage: { localId: 'words', seq: 3 } }, { kind: 'person_wrote' });
+        const finished = update('finished', { sourceTurn: { id: 'turn', status: 'completed' } }, { kind: 'finished' });
+        const project = (pendingMessages: PendingMessage[]) =>
+            projectPendingTranscriptItems({ items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages });
+        expect(project([wrote])).toEqual([]);
+        expect(project([wrote, finished])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [finished] }]);
+        const held = { ...wrote, pendingDeliveryStatus: 'blocked' as const };
+        expect(project([held])).toMatchObject([{ kind: 'pending-queue', pendingMessages: [held] }]);
     });
 
     it('docks discarded recovery controls in the tail section without an empty turn or duplicate tail', () => {

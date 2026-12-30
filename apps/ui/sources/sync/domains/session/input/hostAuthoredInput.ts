@@ -19,6 +19,11 @@ export function followInputNeedsYou(input: SessionFollowInputV1): boolean {
     return 'requestEvents' in input || input.event.kind === 'needs_you';
 }
 
+/** That a person wrote to a helper is told to the Agent; the person who did reads it in the App's own line. */
+export function isPersonWroteFollowInput(input: SessionFollowInputV1 | null): boolean {
+    return input !== null && 'event' in input && input.event.kind === 'person_wrote';
+}
+
 /** An answer that goes along with the next turn and starts none itself. */
 export function isNextTurnReturnedAnswer(message: PendingMessage): boolean {
     return readReturnedAnswerInputMeta(message.rawRecord?.meta)?.delivery === 'next_turn';

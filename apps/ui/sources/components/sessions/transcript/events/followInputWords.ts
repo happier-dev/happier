@@ -30,11 +30,12 @@ function followInputStateWord(input: SessionFollowInputV1): string | null {
         const { status } = input.original.sourceTurn;
         return word(status === 'completed' ? 'settled' : status);
     }
-    return 'event' in input && input.event.kind === 'finished' ? word('settled') : null;
+    if (!('event' in input)) return null;
+    return input.event.kind === 'finished' ? word('settled') : input.event.kind === 'stalled' ? word('stalled') : null;
 }
 
 /**
- * One line for a followed update where its row is only named (the jump marks): the head of its report card,
+ * One line for a followed update where its row is only named (the jump marks, the queue): the head of its report card,
  * "Prepare the weekend itinerary finished". The input's own text is written for the Agent.
  */
 export function describeFollowInputLine(

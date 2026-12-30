@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildRuntimeAuthSignInRecoveredLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { readHostFollowInputMeta, type Message } from '@happier-dev/session-core/messages';
+import { isPersonWroteFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import { isWorkflowRunNoticeRepresentedByStart } from '../turnGrouping/workflowTranscriptTurns';
@@ -74,11 +75,8 @@ function readRuntimeIssueRepeatKey(
   ]);
 }
 
-/** That a person wrote to a helper is told to the Agent; the person who did reads it in the App's own line. */
 function isPersonWroteNotice(message: Message | undefined): boolean {
-  if (message?.kind !== 'user-text') return false;
-  const input = readHostFollowInputMeta(message.meta);
-  return input !== null && 'event' in input && input.event.kind === 'person_wrote';
+  return message?.kind === 'user-text' && isPersonWroteFollowInput(readHostFollowInputMeta(message.meta));
 }
 
 function createRuntimeIssueRowReader() {

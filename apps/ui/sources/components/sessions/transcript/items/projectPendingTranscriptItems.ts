@@ -11,13 +11,16 @@ import {
     readLocalIdWaitingForComputer,
     resolvePendingTranscriptCrossover,
 } from '@/sync/domains/pending/pendingTranscriptProjection';
+import { isPersonWroteFollowInput, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { resolvePendingMessagesPresentationByRecipient } from '@/components/sessions/pending/pendingMessageVisualState';
 
 type PendingQueueItem = Extract<ChatListItem, { kind: 'pending-queue' }>;
 
-function isPendingToolAnswerDelivery(message: PendingMessage): boolean {
-    return isSessionToolAnswerDeliveryMeta(message.rawRecord?.meta)
+/** What the App already says in a row of its own waits without a second one, until it can't be delivered. */
+function isPendingToldElsewhere(message: PendingMessage): boolean {
+    return (isSessionToolAnswerDeliveryMeta(message.rawRecord?.meta)
+            || isPersonWroteFollowInput(readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)))
         && message.pendingDeliveryStatus !== 'blocked'
         && message.sendState !== 'failed';
 }
@@ -83,7 +86,7 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
         waitingLocalId: readLocalIdWaitingForComputer(params.computerUnreachable, params.messageIdsOldestFirst, params.messagesById),
     });
     // An answer the Home keeps for the computer stands on its question's own row; one this App can't open has only this row.
-    const pending = params.pendingMessages.filter((message) => !message.pendingNativeAnswer && !isPendingToolAnswerDelivery(message)
+    const pending = params.pendingMessages.filter((message) => !message.pendingNativeAnswer && !isPendingToldElsewhere(message)
         && !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
     const discarded = (params.discardedMessages ?? []).filter((message) => !isPendingTranscriptMessageHiddenByCrossover(message, crossover));
 

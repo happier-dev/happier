@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import type { Message, UserTextMessage } from "@happier-dev/session-core/messages";
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -528,6 +529,26 @@ describe('MessageView Account attribution', () => {
             expect(screen.getTextContent()).toContain('message.provenanceFrom(source=Rollback review)');
             expect(screen.getTextContent()).not.toContain('session.pendingMessages.deliveryStatus.nextTurn');
         } else expect(screen.getTextContent()).toContain(text);
+    });
+
+    it('says what a queued report is about: who, and what became of it', async () => {
+        const { PendingMessagesTranscriptBlock } = await import('../pending/PendingMessagesTranscriptBlock');
+        storage.getState().applySessions([createSessionFixture({ id: 'checkout',
+            metadata: { path: '/work', host: 'test', summary: { text: 'Checkout', updatedAt: 1 } } })]);
+        const words = async (original: object, event: object) => {
+            const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="lead">
+                <PendingMessagesTranscriptBlock sessionId="lead" discardedMessages={[]} pendingMessages={[{ id: 'report', localId: 'report',
+                    text: 'for the Agent', createdAt: 1, updatedAt: 1, rawRecord: {}, pendingHostFollowInput: SessionFollowInputV1Schema.parse({
+                        v: 1, delivery: 'next_turn', original: { sourceSessionId: 'checkout', ...original }, event }) }]} />
+            </AppSessionTranscriptSourceProvider>);
+            const text = screen.getTextContent();
+            await screen.unmount();
+            return text;
+        };
+        const quiet = { sourceMessage: { localId: 'quiet', seq: 4 } };
+        expect(await words({ sourceTurn: { id: 'turn', status: 'cancelled' } }, { kind: 'failed_or_stopped' })).toContain('Checkout sessionWork.workerUpdate.state.stopped');
+        expect(await words({ sourceTurn: { id: 'turn', status: 'completed' } }, { kind: 'finished' })).toContain('Checkout sessionWork.workerUpdate.state.finished');
+        expect(await words(quiet, { kind: 'stalled' })).toContain('Checkout sessionWork.workerUpdate.state.stalled');
     });
 
     it('keeps the LIVE-11B app turn distinct from an adjacent workflow-injected turn', async () => {

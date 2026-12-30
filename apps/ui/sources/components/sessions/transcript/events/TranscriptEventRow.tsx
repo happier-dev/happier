@@ -67,7 +67,7 @@ import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
 import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { describeFollowInputSource } from './followInputWords';
+import { describeFollowInputLine, describeFollowInputSource } from './followInputWords';
 import { describeWorkerUpdateState } from '@/components/work/status/resolveWorkStatusTone';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { followInputNeedsYou } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -134,8 +134,13 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
     const { original } = props.followInput;
     const sourceSessionId = 'sourceSessionId' in original ? original.sourceSessionId : '';
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
-    return <TranscriptEventRow event={{ type: 'message', message: describeFollowInputSource(props.followInput, sessionDisplayTitle(source, props.serverId)) }}
-        noticeState={followInputNeedsYou(props.followInput)
+    const title = sessionDisplayTitle(source, props.serverId);
+    const needsYou = followInputNeedsYou(props.followInput);
+    // What needs the person stands beside the name, and several updates have no one state.
+    const message = needsYou || (props.count ?? 1) > 1 ? describeFollowInputSource(props.followInput, title)
+        : describeFollowInputLine(props.followInput, title, undefined);
+    return <TranscriptEventRow event={{ type: 'message', message }}
+        noticeState={needsYou
             ? describeWorkerUpdateState({ workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }) : undefined}
         noticeCount={props.count}
         messageId={props.messageId} sessionId={props.sessionId} serverId={props.serverId} createdAt={props.createdAt} />;

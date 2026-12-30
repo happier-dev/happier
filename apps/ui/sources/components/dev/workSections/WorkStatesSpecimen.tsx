@@ -13,6 +13,7 @@ import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sess
 import { SessionWorkMapView } from '@/components/sessions/work/SessionWorkMapView';
 import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
 import { WorkSection } from '@/components/sessions/work/WorkSection';
+import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { projectSessionWorkMap } from '@/components/sessions/work/workMapProducer';
 import {
   groupWorkByState,
@@ -113,6 +114,22 @@ const projection = projectWork({
     entry.status === 'running' ? 'Running' : 'Done',
   describeProgress: ({ completed, total }) => `${completed} of ${total}`,
 });
+/** A helper of the gift card job whose new work somebody paused until Sam has read the letter (lab s=12, Pause one part). */
+const EMAIL_PIECES = [['The words', 'completed'], ['The code at the top', 'completed'], ['Every mail program', 'unstarted'], ['The reminder', 'unstarted']] as const;
+const pausedJob = projectWork({
+  sessionId: 'coordinator',
+  reportSessions: [report('email', 'Email', 'completed', 12)],
+  pieceSources: EMAIL_PIECES.map(([title, state], index) => ({
+    ref: { kind: 'task', ownerAccountId: 'nora', taskId: `email-${index}` }, title, href: '/dev/work-sections',
+    classification: { state, readiness: { ready: false, reason: 'task_terminal' } }, workerKeys: ['session:email'],
+    ...(state === 'unstarted' ? { pause: 'held', pauseReason: 'Until Sam has read the letter', pausedByMe: true } : {}),
+  })),
+  agentEntries: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+  describeAgentStatus: (entry) => entry.status,
+  describeProgress: ({ completed, total }) => `${completed} of ${total}`,
+});
+const pausedSources = { sessionId: 'coordinator', serverId: 'specimen', projection: pausedJob,
+  operationBinding: { scope: { serverId: 'specimen', accountId: 'nora' }, isCurrent: () => true } } as unknown as SessionWorkSources;
 const groups = groupWorkByState(projection);
 const map = projectSessionWorkMap({
   managerSessionId: 'coordinator',
@@ -238,6 +255,11 @@ function WorkPane(props: Readonly<{ wide?: boolean }>) {
     <View style={[styles.pane, props.wide ? styles.paneWide : null]}>
       <View style={styles.paneBody}>
         <TopRows />
+        <SessionWorkSourcesProvider value={pausedSources}>
+          <WorkSection testID="specimen-work-paused" title="Paused" count={1} countMode="quiet">
+            {pausedJob.sessions.map((item) => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}
+          </WorkSection>
+        </SessionWorkSourcesProvider>
         {groups.working.length > 0 ? (
           <WorkSection
             testID="specimen-work-working"
