@@ -117,6 +117,7 @@ function ImageWellPicture(
           imageHeight: natural.height,
           wellWidth: props.well.width,
           wellHeight: props.well.height,
+          enlarge: props.layout === 'slot',
         })
       : null;
   const { onImageInfo } = props;

@@ -29,6 +29,7 @@ export function QuestionPicture(props: Readonly<{
   const stage = useMediaStage();
   const originRef = React.useRef<View | null>(null);
   const { description, phase, uri } = props.picture;
+  const [proportions, setProportions] = React.useState(4 / 3);
   const source = React.useMemo(() => ({
     source: { kind: 'uri' as const, uri: uri ?? '' }, enabled: uri !== null, cacheKey: null,
   }), [uri]);
@@ -41,7 +42,7 @@ export function QuestionPicture(props: Readonly<{
     );
   }
   return (
-    <View testID={props.testID} style={styles[props.role]}>
+    <View testID={props.testID} style={[styles[props.role], props.role === 'choice' && { aspectRatio: proportions }]}>
       {phase === 'ready' && uri !== null ? (
         <ImageWell
           kind="image"
@@ -50,6 +51,7 @@ export function QuestionPicture(props: Readonly<{
           alphaCapable={false}
           layout="slot"
           originRef={originRef}
+          onImageInfo={({ width, height }) => setProportions(width / height)}
           onOpenStage={() => stage.open([{ kind: 'image', title: description, source, originRef }], 0)}
           testID={`${props.testID}.image`}
         />
@@ -63,9 +65,13 @@ export function QuestionPicture(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // One height for every choice: the pictures are compared, and nothing moves when they arrive.
+  // Lab `.oa6`: as wide as its choice in the picture's own proportions (4:3 until it is there), so no edge shows.
+  // A tall one stays in view beside its label: at most as high as 4:3 across half of the Inbox.
   choice: {
-    height: 168,
+    width: '100%',
+    maxHeight: 324,
+    // Small beside a listed answer it keeps to that box.
+    flexShrink: 1,
     backgroundColor: theme.colors.surface.inset,
   },
   // Lab `.qa`: a small picture beside the question's words; a press opens it large.

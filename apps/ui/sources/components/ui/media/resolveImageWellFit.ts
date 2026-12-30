@@ -8,6 +8,8 @@ export function resolveImageWellFit(input: Readonly<{
     imageHeight: number;
     wellWidth: number;
     wellHeight: number;
+    /** The picture fills its box: one smaller than the box is drawn larger. */
+    enlarge?: boolean;
 }>): Readonly<{ width: number; height: number; scale: number; pixelated: boolean }> {
     const { imageWidth, imageHeight, wellWidth, wellHeight } = input;
     if (![imageWidth, imageHeight, wellWidth, wellHeight].every(value => Number.isFinite(value) && value > 0)) {
@@ -17,6 +19,6 @@ export function resolveImageWellFit(input: Readonly<{
     const availableScale = Math.min(wellWidth / imageWidth, wellHeight / imageHeight);
     const scale = pixelated && availableScale >= 1
         ? Math.min(4, Math.floor(availableScale))
-        : Math.min(1, availableScale);
+        : input.enlarge ? availableScale : Math.min(1, availableScale);
     return { width: imageWidth * scale, height: imageHeight * scale, scale, pixelated };
 }

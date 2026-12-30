@@ -10,7 +10,7 @@ import type { QuestionFormState } from '@/components/tools/renderers/workflow/us
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
-export const QUESTION_PICTURE_SCENES = ['pictures', 'picturesLoading', 'picturesUnavailable', 'subject', 'subjectUnavailable', 'page', 'pageHeld', 'pageUnavailable'] as const;
+export const QUESTION_PICTURE_SCENES = ['pictures', 'picturesProminent', 'picturesListed', 'picturesMixed', 'picturesLoading', 'picturesUnavailable', 'subject', 'subjectUnavailable', 'page', 'pageHeld', 'pageUnavailable'] as const;
 export type QuestionPictureScene = (typeof QUESTION_PICTURE_SCENES)[number];
 
 const svg = (body: string, width = 640, height = 400) =>
@@ -23,6 +23,7 @@ const PICTURES: Readonly<Record<string, string>> = {
   exact: priceList([['Breakfast mug', '€19.20'], ['Soup bowl', '€22.40', true], ['Tall vase', '€39.20'], ['Teapot', '€54.40']]),
 };
 const PARCEL = svg('<rect width="640" height="480" fill="#a9bfc9"/><rect x="160" y="133" width="320" height="254" rx="20" fill="#c99a68"/><rect x="293" y="133" width="54" height="254" fill="#e2c092"/><rect x="193" y="253" width="80" height="87" rx="8" fill="#fffdf8"/><text x="233" y="312" font-size="42" text-anchor="middle" fill="#33291f">NO</text>', 640, 480);
+const COVER = svg('<rect width="300" height="400" fill="#e8b287"/><text x="30" y="60" font-size="34" font-weight="600">Little Kiln</text><circle cx="150" cy="260" r="60" fill="#fffdf8"/>', 300, 400);
 const PAGE = svg('<rect width="640" height="400" fill="#fbf7ef"/><rect x="130" y="30" width="220" height="220" rx="16" fill="#e8b287"/><rect x="362" y="30" width="104" height="104" rx="12" fill="#b9c6a4"/><rect x="362" y="146" width="104" height="104" rx="12" fill="#db8c78"/><rect x="130" y="262" width="104" height="104" rx="12" fill="#a9bfcc"/><rect x="246" y="262" width="104" height="104" rx="12" fill="#e8cd8a"/><rect x="362" y="262" width="104" height="104" rx="12" fill="#9db596"/>');
 const ORDER = 'Tall vase, breakfast mug, soup bowl, dinner plate, teapot and planter.';
 
@@ -60,7 +61,7 @@ export function QuestionPictureSpecimen(props: Readonly<{ scene: QuestionPicture
   const picturePhase = scene === 'picturesLoading' ? 'loading' : scene === 'picturesUnavailable' || scene === 'subjectUnavailable' ? 'unavailable' : 'ready';
   const drawPicture = (picture: QuestionArtifactReference, role: 'choice' | 'subject', testID: string) => (
     <QuestionPicture role={role} testID={testID} picture={{ description: picture.description, phase: picturePhase,
-      uri: picturePhase === 'ready' ? picture.artifactId === 'parcel' ? PARCEL : PICTURES[picture.artifactId] ?? null : null }} />
+      uri: picturePhase === 'ready' ? picture.artifactId === 'parcel' ? PARCEL : scene === 'picturesMixed' && picture.artifactId === 'exact' ? COVER : PICTURES[picture.artifactId] ?? null : null }} />
   );
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content} testID="dev-question-picture">
@@ -69,6 +70,8 @@ export function QuestionPictureSpecimen(props: Readonly<{ scene: QuestionPicture
           questions={paged ? [START_PAGE] : scene.startsWith('subject') ? [NORWAY] : [PRICES]}
           form={form}
           canInteract
+          prominent={scene === 'picturesProminent'}
+          listed={scene === 'picturesListed'}
           onChange={setForm}
           noteInFoot={paged}
           renderPicture={drawPicture}

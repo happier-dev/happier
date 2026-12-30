@@ -373,7 +373,7 @@ const styles = StyleSheet.create((theme) => ({
     boxShadow: `inset 0 0 0 1px ${theme.colors.border.default}`,
   },
   pairSelected: { boxShadow: `inset 0 0 0 1.5px ${theme.colors.text.primary}` },
-  pairPicture: { width: 34, height: 44, borderRadius: 6, overflow: 'hidden' },
+  pairPicture: { width: 34, height: 44, borderRadius: 6, overflow: 'hidden', justifyContent: 'center' },
   pairLabel: { ...Typography.variant('body', 'medium') },
   // Lab `.rad`: an open ring that fills from its edge.
   mark: { width: 18, height: 18, borderRadius: 9, borderWidth: 1.75, borderColor: theme.colors.text.tertiary },
