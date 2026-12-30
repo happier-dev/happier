@@ -47,6 +47,7 @@ import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { startBillingReconciliationWorker } from "./billingReconciliationWorker";
 import { clearProviderPlanCandidatesInTx, readDueAccountBillingIds, readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { billingRoutes } from "./registerBillingRoutes";
+import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { createRevenueCatClient } from "./revenueCatClient";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
@@ -2488,32 +2489,80 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
-    it("revokes a detached Supporter purchase from its refund webhook, like its order webhook granted it", async () => {
+    it("books a detached Supporter sale and refund in Economics without attributing the payment to an Account", async () => {
         const previous = await db.account.create({ data: { encryptionMode: "plain" } });
+        const buyer = await db.account.create({ data: { encryptionMode: "plain" } });
         const polar = createFakePolar();
         const code = "abcdefabcdefabcdefabcdefabcdef03";
-        const purchase: FakeItem = { ...order(code, "supporter", "paid"), paid: true, net_amount: 1000, currency: "usd", refunded_amount: 0,
-            customer: { external_id: previous.id } };
+        const purchase: FakeItem = {
+            ...order(code, "supporter", "paid"),
+            paid: true, net_amount: 1000, currency: "usd", refunded_amount: 0,
+            created_at: "2025-09-11T12:00:00.000Z",
+            customer: { external_id: previous.id },
+        };
         polar.state.orders.push(purchase);
         const app = await buildApp(CLOUD_ENV, async (input, init) =>
             new URL(String(input)).pathname === `/v1/orders/${purchase.id}` ? Response.json(purchase) : polar.fetchImpl(input, init));
-        const deliver = (type: string, data: object) => {
+        const selfHosted = createAuthenticatedTestApp();
+        const delivery = (type: string, data: object) => {
             const body = JSON.stringify({ type, data });
-            return app.inject({ method: "POST", url: "/v1/billing/polar", headers: signedWebhookHeaders(body), payload: body });
+            const headers = signedWebhookHeaders(body);
+            return () => app.inject({ method: "POST", url: "/v1/billing/polar", headers, payload: body });
         };
-        const lookup = async () => (await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } })).json();
+        const lookup = async () => {
+            const response = await app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
+            expect(response.statusCode).toBe(200);
+            return response.json();
+        };
+        const expectEconomics = async (grossCents: number) => {
+            const analysis = await readOperatorEconomicsAnalysis({
+                view: "byPlan", fromDay: "2025-09-11", toDay: "2025-09-13",
+            }, CLOUD_ENV);
+            expect.soft(analysis.groups.find(group => group.key === "supporter")).toMatchObject({
+                attribution: "addOn", observedAccounts: 0, accountsWithPositiveRevenue: 0,
+                revenue: [{ currency: "usd", grossCents, netCents: grossCents }],
+            });
+        };
         try {
-            expect((await deliver("order.paid", { metadata: purchase.metadata })).statusCode).toBe(200);
-            expect(await lookup()).toMatchObject({ kind: "supporter_once", revokedAt: null });
+            const deliverPaid = delivery("order.paid", { metadata: purchase.metadata });
+            expect((await deliverPaid()).statusCode).toBe(200);
+            const facts = await lookup();
+            expect(facts).toMatchObject({ kind: "supporter_once", revokedAt: null });
+            await expectEconomics(1000);
+
+            expect((await deliverPaid()).statusCode).toBe(200);
+            await expectEconomics(1000);
+
+            registerSupporterRoutes(selfHosted, { billingConfigured: false, fetchImpl: polar.fetchImpl });
+            const binding = await selfHosted.inject({
+                method: "PUT", url: "/v1/account/supporter", headers: { "x-test-user-id": buyer.id }, payload: { code, facts },
+            });
+            expect(binding.statusCode).toBe(200);
+            expect(AccountSupporterResponseV1Schema.parse(binding.json()).record).toMatchObject({ code, number: facts.number });
+            expect((await deliverPaid()).statusCode).toBe(200);
+            await expectEconomics(1000);
+
             Object.assign(purchase, { status: "refunded", refunded_amount: 1000 });
-            const refund = { id: randomUUID(), order_id: purchase.id, status: "succeeded", amount: 1000, currency: "usd",
-                created_at: new Date().toISOString() };
-            expect.soft((await deliver("refund.created", refund)).statusCode).toBe(200);
-            expect.soft((await lookup()).revokedAt).toEqual(expect.any(Number));
-            // A Supporter code is not an Account, and the stale external ID never becomes the payer.
-            await expect.soft(db.billingRevenueEntry.findUnique({ where: { id: `polar:refund:${refund.id}` }, select: { accountId: true, grossCents: true } }))
-                .resolves.toEqual({ accountId: null, grossCents: -1000 });
+            const refund = {
+                id: randomUUID(), order_id: purchase.id, status: "succeeded", amount: 1000, currency: "usd",
+                created_at: "2025-09-12T12:00:00.000Z",
+            };
+            const deliverRefund = delivery("refund.created", refund);
+            expect((await deliverRefund()).statusCode).toBe(200);
+            expect(await lookup()).toMatchObject({ number: facts.number, revokedAt: expect.any(Number) });
+            expect((await deliverRefund()).statusCode).toBe(200);
+            await expectEconomics(0);
+            // The code holder and the historical Polar customer ID are not evidence of the payer.
+            await expect(db.billingRevenueEntry.findMany({
+                where: { provider: "polar", externalId: { in: [String(purchase.id), refund.id] } },
+                orderBy: { grossCents: "asc" },
+                select: { accountId: true, grossCents: true },
+            })).resolves.toEqual([
+                { accountId: null, grossCents: -1000 },
+                { accountId: null, grossCents: 1000 },
+            ]);
         } finally {
+            await selfHosted.close();
             await app.close();
         }
     });

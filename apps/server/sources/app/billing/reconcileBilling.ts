@@ -612,7 +612,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     now,
                 });
                 changed ||= supporter.changed;
-                if (!account) continue;
+                if (!account) {
+                    await recordVerifiedPolarOrdersInTx(tx, orders, null, deps.env);
+                    continue;
+                }
                 if (deps.onVerifiedYearlyRenewalReadback && account.id === first) verifiedPolarSubscriptions = subscriptions;
                 if (account.planSource === "team" && account.plan && account.planEndsAt) {
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,

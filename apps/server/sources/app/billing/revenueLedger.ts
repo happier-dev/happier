@@ -461,7 +461,7 @@ export async function recordVerifiedPolarDispute(
 
 /** Purchase sync obtains exact order IDs from Polar, including separate orders on one subscription. */
 export async function recordVerifiedPolarOrdersInTx(
-    tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv, customer?: PolarCustomerProof,
+    tx: Tx, orders: readonly PolarOrder[], accountId: string | null, env: NodeJS.ProcessEnv, customer?: PolarCustomerProof,
 ): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
