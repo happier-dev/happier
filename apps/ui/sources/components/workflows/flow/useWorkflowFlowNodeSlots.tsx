@@ -288,7 +288,7 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         presentNode: ((): HappierWorkMapNodePresentation => {
             const grammar = resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
-            const layout = props.notTaken || props.unreached ? { ...grammar, muted: true }
+            const layout: HappierWorkMapNodePresentation = props.notTaken || props.unreached ? { ...grammar, muted: true }
                 : props.reached && (grammar.failurePath === true || grammar.afterRun !== undefined) ? { ...grammar, reached: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;

@@ -1,4 +1,4 @@
-import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionGetInputV1Schema, DiscussionReadInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type CanvasEditDecisionInputV1Schema, type PluginAccountActionContext, type PluginActionInputById, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
@@ -123,7 +123,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         return designProposalActions[DESIGN_ACTION_IDS.proposalsDecide].run(input, { accountScope, signal, services: {
             decideCanvasEditProposal: (decision: CanvasEditDecisionInputV1, prepare: PrepareCanvasEditCandidateV1) => executeCanvasEditDecisionV1(decision,
                 { serverId, serverIdentityId: serverId, surface: 'ui', authority: 'present_user' }, {
-                    readDiscussion: async ({ actionId, input: read }) => actions.execute(actionId, read),
+                    readDiscussion: async ({ actionId, input: read }) => nativeActions.execute(actionId, read),
                     async accept({ proposalRef, expectedRevision }, proposal) {
                         if (!proposal) throw new Error('The proposal was already decided');
                         const { artifactId } = proposal.target.ref;
@@ -192,7 +192,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
         invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
     });
     // Work data lives at the Home transport boundary. Handoff goes through the production host.
-    const actions = {
+    const nativeActions = {
         async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
             if (beforeAction) await beforeAction(id);
             switch (id) {
@@ -305,17 +305,17 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                         discussions: state === 'archived' ? [] : [...threads.values()].map(({ discussion, messages }) => {
                             const { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } = messages.at(-1)!;
                             return { ...discussion, messageSeq: seq, firstMessage: messages[0],
-                                newestOpenCanvasProposal: messages.findLast(message => message.docEditProposalDispositionV1?.state === 'open') ?? null,
+                                newestOpenCanvasProposal: messages.slice().reverse().find(message => message.docEditProposalDispositionV1?.state === 'open') ?? null,
                                 latestMessage: { id, seq, createdAt, localId, authorAccountId, accountActor, producerV1 } };
                         }) });
                 }
                 case 'discussion.get': {
-                    const { discussionId } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.get'].parse(value);
+                    const { discussionId } = DiscussionGetInputV1Schema.parse(value);
                     const { discussion, messages } = threads.get(discussionId)!;
                     return { v: 1, serverId, discussion: { ...discussion, messageSeq: messages.length } };
                 }
                 case 'discussion.read': {
-                    const read = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.read'].parse(value);
+                    const read = DiscussionReadInputV1Schema.parse(value);
                     const { messages } = threads.get(read.discussionId)!;
                     const { messageId, afterSeq = 0, throughSeq = messages.length } = read;
                     return DiscussionReadResultV1Schema.parse({ v: 1, serverId, discussionId: read.discussionId,
@@ -329,7 +329,8 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                 default: throw new Error(`Unexpected native action: ${id}`);
             }
         },
-    } as ActionsService;
+    };
+    const actions = nativeActions as ActionsService;
     const storage = { account: { kv: { async get() { return null; } } } } as unknown as StorageService;
     const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, storage, ...(designBuilds ? { designBuilds } : {}) } });
     return {
