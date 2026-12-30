@@ -40,7 +40,9 @@ const v2History = ({ info, parts }: Message) => {
   const entry = { id, time, type: role };
   if (role === 'model-switched') return { ...entry, model };
   if (role === 'idle') return { ...entry, outcome };
-  if (role === 'user' || role === 'synthetic') return { ...entry, text: parts.map(part => part.text).join(''), metadata: info.metadata };
+  if (role === 'synthetic') return { ...entry, text: parts.map(part => part.text).join(''), metadata: info.metadata,
+    ...(info.description === undefined ? {} : { description: info.description }) };
+  if (role === 'user') return { ...entry, text: parts.map(part => part.text).join(''), metadata: info.metadata };
   return {
     ...entry, agent: 'build', model: v2Model(info), finish, rawFinish: finish, tokens: tokens ?? EMPTY_TOKENS, cost: 0,
     ...(error ? { error } : {}),
@@ -68,7 +70,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   readonly modelNotices: readonly string[];
   launchBackgroundShell(command: string): string;
   finishBackgroundShell(callId: string, result: Readonly<{
-    state: 'completed' | 'error' | 'cancelled'; exit?: number; output?: string;
+    state: 'completed' | 'error' | 'cancelled'; exit?: number; signal?: string; output?: string;
   }>, delivery?: 'history-only' | 'wake'): void;
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(untilNextAssistant: Promise<void>): void;
@@ -778,19 +780,27 @@ export const withOpenCodeEngine = (
         server.emit('session.tool.success', { ...call, content: [{ type: 'text', text: output }], metadata, executed: false });
         return callID;
       },
-      finishBackgroundShell(callId, { state, exit, output }, delivery) {
+      finishBackgroundShell(callId, { state, exit, signal, output }, delivery) {
         const entry = [...backgroundShells].find(([, shell]) => shell.callId === callId);
         if (!entry) throw new Error(`No OpenCode shell for ${callId}`);
         const [shellID, { server, sessionID, command }] = entry;
-        const text = `<background-result kind="shell" id="${shellID}" state="${state}" command="${command}">\n${output === undefined ? '' : `${output}\n`}</background-result>`;
+        // Match OpenCode 2.7.0's background job notification and inbox payload.
+        const stdout = output ?? (exit === 0 ? '(no output, exit code 0)' : '(no output)');
+        const exitNotice = signal === 'SIGTERM' && exit === undefined ? 'Exit code: 143 (SIGTERM)'
+          : exit !== undefined && exit !== 0 ? `Exit code: ${exit}` : undefined;
+        const body = state === 'cancelled' ? 'Cancelled'
+          : state === 'error' ? 'Command failed' : [stdout, exitNotice].filter(Boolean).join('\n\n');
+        const text = `<background-result kind="shell" id="${shellID}" state="${state}" command="${command}">\n${body}\n</background-result>`;
         const id = nextId('msg');
-        // OpenCode 2.7.0 native shell completion, LIVE47 row 4.
         const metadata = { source: 'shell', shellID, jobID: shellID, state,
-          ...(exit === undefined ? {} : { exit }), truncated: false, outputLength: output?.length ?? 0 };
-        const user = store(server, sessionID, { role: 'synthetic', metadata }, [{ type: 'text', text }], id);
+          ...(state === 'completed' ? {
+            ...(exit === undefined ? {} : { exit }), ...(signal === undefined ? {} : { signal }),
+            truncated: false, outputLength: stdout.length,
+          } : {}) };
+        const user = store(server, sessionID, { role: 'synthetic', description: command, metadata }, [{ type: 'text', text }], id);
         if (delivery !== 'history-only') {
           server.emit('session.inbox.enqueued', { sessionID, inboxID: id,
-            item: { type: 'synthetic', payload: { text, metadata }, delivery: 'steer' } });
+            item: { type: 'synthetic', payload: { text, description: command, metadata }, delivery: 'steer' } });
         }
         backgroundShells.delete(shellID);
         if (delivery === 'wake') {

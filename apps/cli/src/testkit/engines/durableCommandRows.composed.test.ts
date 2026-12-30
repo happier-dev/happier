@@ -262,6 +262,68 @@ it.each([
   }));
 });
 
+it('opens the detached stdout from the settled OpenCode V2 background shell card', async () => {
+  await runInHostedSessionScope({ environment: {} }, async () => withOpenCodeEngine(async engine => {
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const fixture = await home.createSession('Run a background command', {
+        enqueueViaAccountHttp: true,
+        metadata: { path: engine.cwd },
+      });
+      try {
+        const session = await openSession(engine, null, undefined, undefined, fixture);
+        try {
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+          const callId = engine.vendor.launchBackgroundShell('echo SHELL_FIRST; echo SHELL_LAST');
+          const stdout = 'SHELL_FIRST\nSHELL_LAST\n';
+          await engine.vendor.say('The shell has started.');
+          await engine.vendor.finishTurn();
+          const readPage = async (query?: URLSearchParams) =>
+            SessionMessagesPageV1Schema.parse(await fixture.readTranscriptPage(query)).messages;
+          await vi.waitFor(async () => {
+            const rows = await readPage();
+            expect(rows.some(row => row.content.t === 'plain' && JSON.stringify(row.content.v).includes(callId))).toBe(true);
+          }, { timeout: 15_000 });
+          engine.vendor.finishBackgroundShell(callId, { state: 'completed', exit: 0, output: stdout }, 'wake');
+          await engine.vendor.say('The shell has finished.');
+          await engine.vendor.finishTurn();
+
+          const tool = await vi.waitFor(async () => {
+            const rows = await readPage();
+            const normalized = normalizeRawMessages(rows.flatMap(row => row.content.t === 'plain' ? [{
+              id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+              raw: row.content.v as RawRecord, messageRole: row.messageRole ?? undefined,
+            }] : []));
+            for (const message of normalized) applyTranscriptObservationMetadata(message, rows.find(row => row.id === message.id));
+            const tools = reducer(createReducer(), normalized).messages.flatMap(message =>
+              message.kind === 'tool-call' && message.tool.id === callId ? [message.tool] : []);
+            expect(tools).toMatchObject([{
+              state: 'completed',
+              result: { metadata: { status: 'completed', exit: 0 } },
+              toolOutputAvailability: { status: 'available' },
+            }]);
+            return tools[0]!;
+          }, { timeout: 15_000 });
+          expect(tool.toolOutputMessageId).toBeDefined();
+          const [row] = await readPage(new URLSearchParams({
+            messageId: tool.toolOutputMessageId!, scope: 'all', includeToolOutput: 'true',
+          }));
+          if (row?.content.t !== 'plain') throw new Error('Expected the settled command row');
+          const shell = row.content.v;
+          const details = readSessionToolOutputResult(shell, openPlainToolOutput(fixture.sessionId, row, shell), callId);
+          expect(details).toMatchObject({ status: 'available', result: { stdout } });
+        } finally {
+          await session.dispose();
+        }
+      } finally {
+        await fixture.close();
+      }
+    } finally {
+      await home.close();
+    }
+  }, 'managed-v2'));
+});
+
 it('projects the WALK19 Claude MCP failure from the stored tool row', async () => {
   // Retain the recorded MCP call and result frame. Substitute the failure fields from WALK19.
   const reason = 'connection refused by sample store';

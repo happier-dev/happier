@@ -2358,7 +2358,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   }
 
   function readHistoryBackgroundShellResult(info: Readonly<Record<string, unknown>> | null): OpenCodeV2BackgroundShellResult | null {
-    return info?.synthetic === true ? readOpenCodeV2BackgroundShellResult(info.metadata, info.backgroundShellText) : null;
+    return info?.synthetic === true
+      ? readOpenCodeV2BackgroundShellResult(info.metadata, info.backgroundShellText, info.backgroundShellDescription)
+      : null;
   }
 
   // Shared initial resume snapshot for recovering background commands and native children.

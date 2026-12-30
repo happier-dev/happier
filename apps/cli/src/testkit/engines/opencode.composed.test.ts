@@ -199,28 +199,39 @@ const startBackgroundShellRun = (engine: Parameters<typeof startRun>[0], text: s
 
 describe.each([['Session', openSession], ['Run', startBackgroundShellRun]] as const)('OpenCode V2 background shell in a %s', (_surface, start) => {
   it.each([
-    { state: 'completed', exit: 0, cardState: 'completed', output: 'SHELL_DONE\n' },
-    { state: 'completed', exit: 7, cardState: 'error' },
-    { state: 'cancelled', exit: 143, cardState: 'error' },
-  ] as const)('settles the original card on $state (exit $exit)', result => withOpenCodeV2Engine(async engine => {
+    { label: 'success', state: 'completed', exit: 0, cardState: 'completed', body: 'SHELL_DONE\n' },
+    { label: 'nonzero exit', state: 'completed', exit: 7, cardState: 'error' },
+    { label: 'cancellation', state: 'cancelled', exit: undefined, cardState: 'error' },
+    { label: 'SIGTERM without exit', state: 'completed', exit: undefined, signal: 'SIGTERM', cardState: 'error' },
+    {
+      label: 'multiline command', state: 'completed', exit: 0, cardState: 'completed',
+      command: 'printf "%s\\n" SHELL_FIRST_LINE # ">\nprintf "%s\\n" SHELL_SECOND_LINE',
+      body: 'SHELL_FIRST_LINE\nSHELL_SECOND_LINE\n',
+    },
+  ] as const)('settles the original card after $label', result => withOpenCodeV2Engine(async engine => {
     const conversation = await start(engine, 'Launch a background command');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-      const callId = engine.vendor.launchBackgroundShell('echo SHELL_DONE');
+      const callId = engine.vendor.launchBackgroundShell('command' in result ? result.command : 'echo SHELL_DONE');
       await engine.vendor.say('The shell has started.');
       await engine.vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
       await vi.waitFor(async () => expect(await readBackgroundShellCards(conversation, callId)).toMatchObject([
         { result: { metadata: { status: 'running' } } },
       ]));
-      const output = 'output' in result ? result.output : undefined;
-      engine.vendor.finishBackgroundShell(callId, { state: result.state, exit: result.exit, output });
-      await vi.waitFor(async () => expect(await readBackgroundShellCards(conversation, callId)).toMatchObject([
-        { state: result.cardState, result: { metadata: { status: result.state, exit: result.exit } } },
-      ]));
-      const [card] = await readBackgroundShellCards(conversation, callId);
-      expect(card?.result).toMatchObject({ aggregated_output: output ?? '' });
-      if (result.state === 'cancelled') expect(resolveToolStatusIndicatorKind(card!)).toBe('stopped');
+      const output = 'body' in result ? result.body : undefined;
+      const signal = 'signal' in result ? result.signal : undefined;
+      engine.vendor.finishBackgroundShell(callId, { state: result.state, exit: result.exit, signal, output });
+      const stopped = signal !== undefined || result.state === 'cancelled';
+      const [card] = await vi.waitFor(async () => {
+        const cards = await readBackgroundShellCards(conversation, callId);
+        expect(cards).toMatchObject([{ state: result.cardState, result: { metadata: {
+          status: stopped ? 'cancelled' : result.state, ...(result.exit === undefined ? {} : { exit: result.exit }),
+        } } }]);
+        return cards;
+      });
+      if (output !== undefined) expect(card?.result).toMatchObject({ aggregated_output: output });
+      if (stopped) expect(resolveToolStatusIndicatorKind(card!)).toBe('stopped');
     } finally { await conversation.dispose(); }
   }));
 });
@@ -229,18 +240,20 @@ it('replays a shell result from OpenCode history into the same Session card afte
   const first = await openSession(engine, 'Launch a background command');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-    const callId = engine.vendor.launchBackgroundShell('true');
+    const command = 'printf "%s\\n" HISTORY_FIRST\nprintf "%s\\n" HISTORY_LAST';
+    const output = 'HISTORY_FIRST\nHISTORY_LAST\n';
+    const callId = engine.vendor.launchBackgroundShell(command);
     await engine.vendor.say('The shell has started.');
     await engine.vendor.finishTurn();
     expect(await first.outcome()).toEqual(COMPLETED);
     await vi.waitFor(async () => expect(await readBackgroundShellCards(first, callId)).toMatchObject([
       { result: { metadata: { status: 'running' } } },
     ]));
-    engine.vendor.finishBackgroundShell(callId, { state: 'completed', exit: 0 }, 'history-only');
+    engine.vendor.finishBackgroundShell(callId, { state: 'completed', exit: 0, output }, 'history-only');
     const reopened = await first.reopen(null);
     try {
       await vi.waitFor(async () => expect(await readBackgroundShellCards(reopened, callId)).toMatchObject([
-        { state: 'completed', result: { metadata: { status: 'completed', exit: 0 } } },
+        { state: 'completed', result: { aggregated_output: output, metadata: { status: 'completed', exit: 0 } } },
       ]));
       expect(engine.vendor.syntheticPosts).toHaveLength(0);
       await reopened.send('What happened?');
