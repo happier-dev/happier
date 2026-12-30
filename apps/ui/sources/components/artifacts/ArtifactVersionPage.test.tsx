@@ -390,6 +390,19 @@ describe('What can be done with an opened result', () => {
         }
     });
 
+    it('closes a result shared with somebody by saying that an agent made it, not that its conversation is unavailable', async () => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', otherHome: true,
+            returns: { earlier: maker, later: maker } });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:madeBy')).not.toBeNull());
+        const made = () => screen.getTextContent(screen.findByTestId('artifact:madeBy')!);
+        const words = `${t('artifacts.browser.provenance.agentWork')} · `;
+        expect(made().startsWith(words)).toBe(true);
+        act(() => getStorage().getState().deleteSession(maker));
+        expect(made().startsWith(words)).toBe(true);
+        expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+        await screen.unmount();
+    });
+
     it('says who can see a page, and asks for that once', async () => {
         const { screen, paths } = await openVersion({ v2: '<p>Old</p>', v3: '<p>New</p>', page: true, bodyVersion: 3 });
         await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId('artifact:facts')!)).toContain(t('memoryContext.memory.accessPrivate')));

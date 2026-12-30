@@ -22,25 +22,31 @@ import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useServerScopedMachineName, useSessionDisplayNameSource, useSessionReferenceTarget, useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
 import type { ArtifactProvenance as Provenance } from './artifactBrowserModel';
+
+const isSharedReader = (access: string | null | undefined) => Boolean(access && access !== 'owner');
 
 /**
  * What to say about an artifact no producer recorded a source for: that someone shared it, or nothing when
  * it is simply the viewer's own (a word repeated on every row says nothing).
  */
 export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: string | null }>): string | null {
-    return artifact.access && artifact.access !== 'owner' ? t('artifacts.browser.provenance.sharedWithYou') : null;
+    return isSharedReader(artifact.access) ? t('artifacts.browser.provenance.sharedWithYou') : null;
 }
 
 /** The session and machine names a provenance names, from the store's narrow display projections. */
-function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined): Readonly<{ sessionId: string | null; session: string; machine: string | null; named: boolean }> {
+function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined, reader: boolean): Readonly<{ sessionId: string | null; session: string; machine: string | null; named: boolean }> {
     const sessionId = (provenance && 'sessionId' in provenance ? provenance.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) ?? null : null);
     const source = useSessionDisplayNameSource(sessionId ?? '', serverId);
     const homeId = serverId ?? source?.serverId;
     const { deleted } = useSessionReferenceTarget(sessionId ?? '', homeId);
+    // Somebody it was shared with can't tell a deleted conversation from one they may not see: neither is said, neither opens.
+    const retired = deleted && !reader;
+    const unknown = reader && (deleted || source === null);
     useSessionContentDemand(sessionId && homeId && !deleted ? [{ sessionId, serverId: homeId }] : [],
         { tag: 'artifacts.provenanceSession', hydrate: 'unsettled', contentDemand: 'list-display' });
     const isSessionVisible = useSessionRecordingVisibility();
@@ -48,13 +54,14 @@ function useProvenanceNames(provenance: Provenance | null, returned: ArtifactRet
     const run = useReturnedRunName(returned);
     const machine = useServerScopedMachineName(homeId, identityVisible ? provenance?.machineId : null, { loadHistorical: false });
     return {
-        sessionId: deleted ? null : sessionId,
+        sessionId: deleted || unknown ? null : sessionId,
         // An agent's work whose conversation isn't known: a list has nothing to say about it.
-        named: deleted || !identityVisible || run !== null || source !== null || !returned || returned.by.kind === 'account',
-        session: deleted ? t('message.sessionReferenceUnavailable')
-            : !identityVisible || (provenance === null && !source && run === null) ? t('message.provenanceSession')
+        named: retired || !identityVisible || run !== null || (source !== null && !unknown) || !returned || returned.by.kind === 'account',
+        session: retired ? t('message.sessionReferenceUnavailable')
+            : unknown && identityVisible && returned?.by.kind === 'account' ? t('artifacts.browser.provenance.sharedWithYou')
+            : !identityVisible || (returned?.by.kind === 'account' && provenance === null && !source) ? t('message.provenanceSession')
             // An Automation's work is known by the Automation's name, not by the one conversation a step worked in.
-            : run ?? (source ? getSessionName(source)
+            : run ?? (source && !unknown ? getSessionName(source)
             // What an agent gave back came from its work, not from the file it wrote.
             : returned ? t('artifacts.browser.provenance.agentWork')
                 : t('artifacts.browser.provenance.fromFile', { name: provenance?.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance?.path ?? '' })),
@@ -72,29 +79,43 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
     fallback: string;
     /** Who gave it back, for an artifact that is a result: said while its Session's name isn't known. */
     returned?: ArtifactReturnedV1 | null;
+    /** The viewer's access to the artifact. Only its owner is told that a conversation is gone. */
+    access: string | null | undefined;
+    /** When it was handed over, for a chip that closes an opened result with who made it, and when. */
+    madeAt?: number;
     presentation: 'line' | 'chip';
     serverId?: string | null;
     testID?: string;
 }>) {
     // A posted snapshot has no source file; it came from the conversation whose page it shows.
-    if (props.provenance === null && props.returned?.by.kind !== 'account') return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
-    return <SourcedProvenance provenance={props.provenance} returned={props.returned ?? null} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
+    if (props.provenance === null && props.returned?.by.kind !== 'account' && props.madeAt === undefined) return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
+    return <SourcedProvenance provenance={props.provenance} returned={props.returned ?? null} reader={isSharedReader(props.access)} madeAt={props.madeAt} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
 });
 
-function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; returned: ArtifactReturnedV1 | null; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
+function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; returned: ArtifactReturnedV1 | null; reader: boolean; madeAt?: number; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
     // A list has read its Runs already; an opened result reads its own.
     const alone = React.useMemo(() => [{ returned: props.returned }], [props.returned]);
     useReturnedRunsRead(alone, props.presentation === 'chip');
-    const names = useProvenanceNames(props.provenance, props.returned, props.serverId);
+    const names = useProvenanceNames(props.provenance, props.returned, props.serverId, props.reader);
     const sessionId = names.sessionId;
     const router = useRouter();
     if (props.presentation === 'line' && !names.named) return null;
-    return <ProvenanceText icon="chat-circle" session={names.session} machine={names.machine}
+    const made = props.madeAt === undefined ? null : formatRelativeTimeShort(props.madeAt, Date.now());
+    // Nobody to name and nothing to open: a plain line, not a chip.
+    if (!names.named && sessionId === null) return <Text variant="meta" style={stylesheet.quiet} testID={props.testID}>
+        {[names.session, made].filter(Boolean).join(' · ')}
+    </Text>;
+    const source = <ProvenanceText icon="chat-circle" session={names.session} machine={names.machine}
         presentation={props.presentation} chevron={props.presentation === 'chip' && sessionId !== null} testID={props.testID}
         {...(props.presentation === 'chip' && sessionId ? {
             accessibilityLabel: t('artifacts.browser.provenance.openSession', { session: names.session }),
             onPress: () => router.push(buildScopedSessionRouteHref({ sessionId, serverId: props.serverId }) as never),
         } : {})} />;
+    return made === null ? source : <>
+        <Text variant="meta" style={stylesheet.quiet}>{t('sessionWork.allResults.madeBy')}</Text>
+        {source}
+        <Text variant="meta" style={stylesheet.quiet}>{made}</Text>
+    </>;
 }
 
 const copyDateFormat: Intl.DateTimeFormatOptions = { dateStyle: 'medium' };
@@ -217,6 +238,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     chipText: {
         color: theme.colors.text.primary,
     },
+    quiet: { color: theme.colors.text.secondary },
     machine: {
         flexShrink: 0,
         ...Typography.variant('meta'),

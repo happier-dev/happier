@@ -1838,6 +1838,23 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('tells a reader that an agent made it, without a way into a Session they do not have', async () => {
+        const row = workspaceCopy('work-home');
+        const artifact = Object.assign(row, {
+            access: 'view' as const,
+            header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } } },
+            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+                machineId: 'machine', path: 'report.txt', sessionId: 'worker-session', sha: 'a'.repeat(64),
+            } },
+        });
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            const { t } = await import('@/text');
+            expect(screen.getTextContent()).toContain(t('artifacts.browser.provenance.agentWork'));
+            expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('names the Workflow that gave a file back once its Run is known, and an agent until then', async () => {
         const row = workspaceCopy();
         const artifact = Object.assign(row, {

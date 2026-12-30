@@ -9,7 +9,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { resolveSessionActionDefaultBackendTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useSessionListPreferredMetadata, useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 export type VersionChecks = NonNullable<ArtifactRevisionProvenanceV1['checks']>;
@@ -49,8 +49,11 @@ export const ResultChecks = React.memo(function ResultChecks(props: Readonly<{
 }>) {
     const { checks, bodyVersion: n } = props;
     const by = checks?.by;
-    const agent = useSessionSelector(by?.kind === 'agent' ? by.sessionId ?? '' : '', props.serverId, session => session
-        ? resolveSessionActionDefaultBackendTitle({ session, fallbackTitle: resolveAgentCatalogTitle(resolveAgentIdFromSessionMetadata(session.metadata) ?? '') }) : '');
+    const sessionId = by?.kind === 'agent' ? by.sessionId ?? '' : '';
+    // A device that has only listed the Session knows its Agent too, not only one that has opened it.
+    const agentId = resolveAgentIdFromSessionMetadata(useSessionListPreferredMetadata(sessionId && props.serverId ? { serverId: props.serverId, sessionId } : null));
+    const agent = useSessionSelector(sessionId, props.serverId, session => resolveSessionActionDefaultBackendTitle({ session }))
+        || (agentId ? resolveAgentCatalogTitle(agentId) : '');
     if (!checks) return null;
     // Who checked is only what the document's writers say. An Agent's name is as strong as "Made by" on the same page; a person is never named, least of all the reader.
     const heading = agent ? t('sessionWork.cameBack.checks.by', { name: agent, n }) : t('sessionWork.cameBack.checks.onVersion', { n });

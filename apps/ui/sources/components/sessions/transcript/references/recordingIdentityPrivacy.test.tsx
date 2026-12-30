@@ -76,7 +76,7 @@ describe('incidental Session identity during recording', () => {
         const { ArtifactProvenanceLabel } = await import('@/components/artifacts/ArtifactProvenance');
         const screen = await renderScreen(<ArtifactProvenanceLabel provenance={{ sha: 'a'.repeat(64),
             sessionId: address.sessionId, machineId: 'machine-1', path: '/private/report.md' }}
-            fallback="" presentation="chip" testID="source" />);
+            fallback="" access="owner" presentation="chip" testID="source" />);
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(title);
         expect(screen.findByTestId('source:open')).not.toBeNull();
     });

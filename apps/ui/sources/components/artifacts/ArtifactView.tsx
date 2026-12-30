@@ -489,7 +489,7 @@ type ArtifactFactsProps = Readonly<{
     result?: boolean;
 }>;
 
-function ArtifactProvenanceChip(props: ArtifactFactsProps) {
+function ArtifactProvenanceChip(props: ArtifactFactsProps & Readonly<{ dated?: boolean }>) {
     if (!showsProvenanceChip(props.artifact, props.collaboration)) return null;
     const provenance = readArtifactProvenance(props.artifact);
     const header = props.artifact.rawHeader ?? props.artifact.header;
@@ -505,6 +505,9 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps) {
             provenance={provenance}
             fallback={readArtifactProvenanceFallback(props.artifact) ?? ''}
             returned={returned}
+            access={props.artifact.access}
+            // A file that was copied says from where and when by itself.
+            madeAt={props.dated && returned !== null && returned.by.kind !== 'account' ? returned.at : undefined}
             presentation="chip"
             serverId={props.provenanceAddress.serverId}
             testID="artifact:provenance"
@@ -560,14 +563,8 @@ export function ArtifactResultFactsLine(props: Pick<ArtifactFactsProps, 'artifac
 /** Who made an opened result, and when: the last thing on it (lab agents-at-work, story 2 "Look at one"). */
 function ArtifactMadeBy(props: ArtifactFactsProps) {
     if (!showsProvenanceChip(props.artifact, props.collaboration)) return null;
-    const header = props.artifact.rawHeader ?? props.artifact.header;
-    const returned = header == null ? null : readArtifactReturnedV1(header);
-    // A file that was copied says from where and when by itself.
-    const made = returned !== null && returned.by.kind !== 'account';
     return <View style={stylesheet.madeBy} testID="artifact:madeBy">
-        {made ? <Text variant="meta" style={stylesheet.madeByWords}>{t('sessionWork.allResults.madeBy')}</Text> : null}
-        <ArtifactProvenanceChip {...props} />
-        {made ? <Text variant="meta" style={stylesheet.madeByWords}>{formatRelativeTimeShort(returned.at, Date.now())}</Text> : null}
+        <ArtifactProvenanceChip {...props} dated />
     </View>;
 }
 
@@ -951,7 +948,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderTopWidth: StyleSheet.hairlineWidth,
         borderTopColor: theme.colors.border.subtle,
     },
-    madeByWords: { color: theme.colors.text.secondary },
     paneRule: {
         height: 1,
         backgroundColor: theme.colors.border.subtle,

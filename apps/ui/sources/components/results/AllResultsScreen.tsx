@@ -264,7 +264,7 @@ function ResultMadeBy({ row }: Readonly<{ row: ReturnedResultRow }>) {
     const provenance = readArtifactProvenance(row.artifact);
     const fallback = readArtifactProvenanceFallback(row.artifact);
     return !hasOrigin(row) ? null
-        : <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} returned={row.returned} serverId={row.serverId} presentation="line" testID={`${rowTestID(row)}:by`} />;
+        : <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} returned={row.returned} access={row.artifact.access} serverId={row.serverId} presentation="line" testID={`${rowTestID(row)}:by`} />;
 }
 
 const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;

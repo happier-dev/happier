@@ -506,7 +506,7 @@ function ArtifactListFacts(props: Readonly<{ row: ArtifactBrowserRow; fact: stri
     const provenance = readArtifactProvenance(row.artifact);
     const fallback = readArtifactProvenanceFallback(row.artifact);
     const source = provenance === null && fallback === null ? null : (
-        <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line"
+        <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} access={row.artifact.access} presentation="line"
             serverId={row.artifact.sourceServerId ?? props.serverId} testID={`artifacts:row:${row.key}:provenance`} />
     );
     return (
@@ -805,7 +805,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
             const provenance = readArtifactProvenance(row.artifact);
             const fallback = readArtifactProvenanceFallback(row.artifact);
             if (provenance === null && fallback === null) return undefined;
-            return <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line"
+            return <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} access={row.artifact.access} presentation="line"
                 serverId={row.artifact.sourceServerId ?? serverId} testID={`artifacts:row:${row.key}:provenance`} />;
         },
         // Shared card anatomy composes the held kind, age and provenance as quiet facts; a card's foot adds the size. A phone

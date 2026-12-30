@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, createSessionListRenderableSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { ResultChecks, type VersionChecks } from './ResultChecks';
 
@@ -36,6 +36,13 @@ describe('ResultChecks', () => {
             expect(person).toContain(t('sessionWork.cameBack.checks.onVersion', { n: 1 }));
             expect(person).not.toContain(accountId);
         }
+    });
+
+    it('names the Agent of a Session this device has only listed, as after opening the result anew', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const row = createSessionListRenderableSessionFixture({ id: 'listed', serverId: 'home', metadata: { path: '/shop', host: 'dev', flavor: 'claude' } });
+        storage.setState({ sessionListRowsByServerId: { home: { listed: row } } });
+        expect(await show({ kind: 'agent', accountId: 'nora', sessionId: 'listed' })).toContain(t('sessionWork.cameBack.checks.by', { name: 'Claude', n: 1 }));
     });
 
     it('is not there when nothing was checked', async () => {

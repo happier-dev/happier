@@ -28,7 +28,7 @@ describe('ArtifactProvenanceLabel', () => {
         const wrongHomeWorker = { id: 'worker', metadata: { name: 'Wrong Home’s worker', path: '/wrong', host: 'wrong' } };
         storage.setState({ sessions: { worker: createSessionFixture({ ...wrongHomeWorker, serverId: 'home-b' }) },
             sessionListRowsByServerId: { 'home-b': { worker: createSessionListRenderableSessionFixture(wrongHomeWorker) } } });
-        const screen = await renderScreen(<ArtifactProvenanceLabel presentation="chip" fallback="" serverId="home-a" testID="maker"
+        const screen = await renderScreen(<ArtifactProvenanceLabel presentation="chip" fallback="" access="owner" serverId="home-a" testID="maker"
             provenance={{ ...(kind === 'session' ? { sessionId: 'worker' } : { rootPath: '/repo' }),
                 machineId: 'machine', path: 'report.md', sha: 'a'.repeat(64) }}
             returned={{ v: 1, at: 1, by: kind === 'session' ? { kind, id: 'worker' } : { kind, id: 'report-run', sessionId: 'worker' },
@@ -58,7 +58,7 @@ describe('ArtifactProvenanceLabel', () => {
             archived: createSessionListRenderableSessionFixture({ id: 'archived', active: false, archivedAt: 1 }),
         } } });
         const screen = await renderScreen(<>{['unloaded', 'offline', 'archived'].map(sessionId =>
-            <ArtifactProvenanceLabel key={sessionId} presentation="chip" fallback="" serverId="home-a" testID={sessionId}
+            <ArtifactProvenanceLabel key={sessionId} presentation="chip" fallback="" access="owner" serverId="home-a" testID={sessionId}
                 provenance={{ sessionId, machineId: 'machine', path: 'report.md', sha: 'a'.repeat(64) }} />
         )}</>);
         expect(screen.findByTestId('unloaded:open')).not.toBeNull();
@@ -69,12 +69,40 @@ describe('ArtifactProvenanceLabel', () => {
         await screen.unmount();
     });
 
+    it.each(['not seen here', 'gone'] as const)('tells a reader it was shared with that an agent made it, when its Session is %s', async session => {
+        storage.getState().activateProfileScope({ serverId: 'home-a', accountId: 'account-a' });
+        const label = (presentation: 'chip' | 'line') => <ArtifactProvenanceLabel presentation={presentation} fallback="" access="view" serverId="home-a" testID="maker"
+            madeAt={presentation === 'chip' ? Date.now() - 7 * 3_600_000 : undefined}
+            provenance={{ sessionId: 'worker', machineId: 'machine', path: 'report.md', sha: 'a'.repeat(64) }}
+            returned={{ v: 1, at: 1, by: { kind: 'session', id: 'worker' } }} />;
+        if (session === 'gone') await act(async () => { storage.getState().deleteSession('worker', 'home-a'); });
+        const opened = await renderScreen(label('chip'));
+        expect(opened.getTextContent()).toBe(`${t('artifacts.browser.provenance.agentWork')} · 7h ago`);
+        expect(opened.findByTestId('maker:open')).toBeNull();
+        await opened.unmount();
+        const listed = await renderScreen(label('line'));
+        expect(listed.getTextContent()).toBe('');
+        await listed.unmount();
+    });
+
+    it('names and opens the Session for a reader who has it too', async () => {
+        storage.getState().activateProfileScope({ serverId: 'home-a', accountId: 'account-a' });
+        storage.setState({ sessionListRowsByServerId: { 'home-a': {
+            worker: createSessionListRenderableSessionFixture({ id: 'worker', metadata: { name: 'Stall photos', path: '/repo', host: 'desk' } }),
+        } } });
+        const screen = await renderScreen(<ArtifactProvenanceLabel presentation="chip" fallback="" access="view" serverId="home-a" testID="maker"
+            provenance={{ sessionId: 'worker', machineId: 'machine', path: 'report.md', sha: 'a'.repeat(64) }} />);
+        expect(screen.getTextContent()).toContain('Stall photos');
+        expect(screen.findByTestId('maker:open')).not.toBeNull();
+        await screen.unmount();
+    });
+
     it('asks for the name of the Session it shows, so a result opened first is not from an "Untitled session"', async () => {
         storage.getState().activateProfileScope({ serverId: 'home-a', accountId: 'account-a' });
         storage.setState({ sessionListRowsByServerId: { 'home-a': {
             source: createSessionListRenderableSessionFixture({ id: 'source', encryptionMode: 'e2ee', encryptedContentAvailability: undefined }),
         } } });
-        const screen = await renderScreen(<ArtifactProvenanceLabel presentation="chip" fallback="" serverId="home-a"
+        const screen = await renderScreen(<ArtifactProvenanceLabel presentation="chip" fallback="" access="owner" serverId="home-a"
             provenance={{ sessionId: 'source', machineId: 'machine', path: 'plan.html', sha: 'a'.repeat(64) }} />);
         expect(hydrateSessionListRows.mock.calls.flatMap(([addresses]) => addresses)).toEqual([
             expect.objectContaining({ sessionId: 'source', serverId: 'home-a' })]);
