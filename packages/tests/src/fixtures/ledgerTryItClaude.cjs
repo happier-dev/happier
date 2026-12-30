@@ -4,15 +4,23 @@ const { pathToFileURL } = require('node:url');
 
 async function tryLedger({ prompt, address: { sessionId, serverId, machineId, operand = 'AC/DC?', omitFinding = false }, callSessionMcpTool }) {
   const targets = prompt.match(/^Try only these targets in this Session's Browser: (.+)\.$/m);
-  const app = prompt.match(/^Open (\S+) on each listed viewId/m);
-  if (!targets || !app) throw new Error('Review prompt did not identify its app and Browser view');
+  if (!targets) throw new Error('Review prompt did not identify its Browser view');
   const [{ targetId, viewId }] = JSON.parse(targets[1]);
-  const url = app[1];
+  // The prompt hands the tester finished calls. Use them as they stand, so this proves what a real tester receives.
+  function readyCall(label, replacements = {}) {
+    const start = `- ${JSON.stringify(targetId)}, ${label}: `;
+    const line = prompt.split('\n').find(candidate => candidate.startsWith(start));
+    if (!line) throw new Error(`Review prompt has no call to ${label}`);
+    const [, actionId, json] = line.slice(start.length).match(/^(\S+) (.+)$/);
+    const input = JSON.parse(json, (_key, value) => value === '<this Session ID>' ? sessionId : replacements[value] ?? value);
+    return { actionId, input };
+  }
+  const open = readyCall('open');
+  const { url } = open.input.target;
   const root = path.resolve(__dirname, '../../..', '..');
   await import(pathToFileURL(path.join(root, 'packages/cli-common/registerSourceRuntime.mjs')).href);
   const { ACTION_OPERATION_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/operations/actionIdsV1');
   const { readActionOperationTerminalResultV1 } = await import('@happier-dev/protocol/actions/operations/v1');
-  const { BROWSER_RECORDING_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/recordingActionIds');
   const view = { browserSessionId: sessionId, viewId };
   async function action(actionId, input) {
     const reply = await callSessionMcpTool({ id: randomUUID(), name: 'action_execute', arguments: { actionId, input } });
@@ -28,17 +36,11 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId, op
     if (!terminal?.ok) throw new Error(`${actionId}: ${terminal?.errorCode ?? 'operation failed'}`);
     return terminal.result;
   }
-  const opened = await action('browser.view.open', {
-    ...view, kind: 'openView', commandId: randomUUID(), platform: 'web', engineOverride: 'managed',
-    target: { kind: 'externalUrl', targetId, url },
-  });
+  const opened = await action(open.actionId, open.input);
   if (opened.status !== 'dispatched') throw new Error(`Browser open failed: ${opened.error?.code ?? opened.kind ?? opened.status}`);
   let generation = opened.events.findLast(event => event.kind === 'navigationStateChanged')?.navigationGeneration ?? 0;
-  const recording = await action(BROWSER_RECORDING_ACTION_IDS_V1.start, {
-    ...view, targetKind: 'externalUrl', adapterKind: 'chromiumSidecar',
-    renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: generation,
-    mimeType: 'video/mp4', retentionClass: 'preSend', mediaTarget: { sessionId, messageLocalId: randomUUID() },
-  });
+  const record = readyCall('record before the first step');
+  const recording = await action(record.actionId, { ...record.input, navigationGeneration: generation });
   if (recording.status !== 'started') throw new Error('Ledger recording did not start');
   function automationInput(kind, payload, automationRequestId) {
     return {
@@ -82,9 +84,8 @@ async function tryLedger({ prompt, address: { sessionId, serverId, machineId, op
   if (first.at(-1).result.check?.met !== true || second.at(-1).result.check?.met !== false) {
     throw new Error('Browser check did not reproduce the Ledger regression');
   }
-  const stopped = await action(BROWSER_RECORDING_ACTION_IDS_V1.stop, {
-    recordingId: recording.recording.recordingId, expectedView: view, navigationGenerationEnd: generation,
-  });
+  const stop = readyCall('after its last step', { '<recordingId from the start>': recording.recording.recordingId });
+  const stopped = await action(stop.actionId, { ...stop.input, navigationGenerationEnd: generation });
   if (stopped.status !== 'finalized' || !stopped.recording.mediaRef) throw new Error('Ledger recording did not finalize');
   const round = prompt.match(/"text":"Review [^,]+, round (\d+)\\n/)?.[1];
   if (!round) throw new Error('Review prompt did not identify its round');
