@@ -64,15 +64,23 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
     const requestEarlierProjectedHistory = remoteHistory.requestNextPage;
     const canLoadEarlier = isLoaded && sync.getSessionTranscriptHasOlder(sessionId)
         && (!useProjectedHistory || remoteHistory.hasMore);
-    const [loadingEarlier, setLoadingEarlier] = React.useState(false);
+    const [earlierStatus, setEarlierStatus] = React.useState<'idle' | 'loading' | 'error'>('idle');
     const loadEarlier = React.useCallback(() => {
-        setLoadingEarlier(true);
-        const request: Promise<unknown> = useProjectedHistory ? requestEarlierProjectedHistory() : sync.loadOlderMessagesForkAware(sessionId);
+        if (earlierStatus === 'loading') return;
+        setEarlierStatus('loading');
+        const request = useProjectedHistory
+            ? requestEarlierProjectedHistory(true)
+            : sync.loadOlderMessagesForkAware(sessionId).then((result) => result.status);
         fireAndForget(
-            request.finally(() => setLoadingEarlier(false)),
+            request.then((status) => {
+                setEarlierStatus(status === 'error' || status === 'not_ready' ? 'error' : 'idle');
+            }, (error) => {
+                setEarlierStatus('error');
+                throw error;
+            }),
             { tag: 'SessionTranscriptNavigationPane.loadEarlier' },
         );
-    }, [requestEarlierProjectedHistory, sessionId, useProjectedHistory]);
+    }, [earlierStatus, requestEarlierProjectedHistory, sessionId, useProjectedHistory]);
 
     const handleEntryPress = React.useCallback((entry: TranscriptNavigationEntry): TranscriptNavigationEntryPressResult => {
         if (!onRevealTranscript) {
@@ -99,7 +107,8 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
                 onRequestClose={props.onRequestClose}
                 isLoading={!isLoaded}
                 onLoadEarlier={canLoadEarlier ? loadEarlier : undefined}
-                loadingEarlier={loadingEarlier}
+                loadingEarlier={earlierStatus === 'loading'}
+                loadEarlierFailed={earlierStatus === 'error'}
                 testIDPrefix={testIDPrefix}
             />
         </View>

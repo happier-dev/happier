@@ -24,6 +24,7 @@ export type TranscriptNavigationPanelProps = Readonly<{
     onRequestClose?: () => void;
     onLoadEarlier?: () => void;
     loadingEarlier?: boolean;
+    loadEarlierFailed?: boolean;
     /** True while the session transcript has not produced its first page yet. */
     isLoading?: boolean;
     testIDPrefix?: string;
@@ -132,9 +133,14 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
     const showLoading = props.isLoading === true && props.entries.length === 0;
     const footer = mode === 'all' && props.onLoadEarlier ? (
         <View style={styles.footer}>
+            {props.loadEarlierFailed ? (
+                <Text testID={`${testIDPrefix}-load-earlier-error`} accessibilityLiveRegion="polite" style={styles.emptyBody}>
+                    {t('errors.operationFailed')}
+                </Text>
+            ) : null}
             <RoundButton
                 testID={`${testIDPrefix}-load-earlier`}
-                title={t('session.transcriptNavigation.loadEarlierTurns')}
+                title={props.loadEarlierFailed ? t('common.retry') : t('session.transcriptNavigation.loadEarlierTurns')}
                 size="small"
                 display="outline"
                 loading={props.loadingEarlier}

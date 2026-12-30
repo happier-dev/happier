@@ -90,12 +90,14 @@ describe('useUserMessageHistory server role query', () => {
             return { first, second };
         });
 
+        let secondRequestSettled = false;
         await act(async () => {
             hook.getCurrent().first.requestNextPage();
-            hook.getCurrent().second.requestNextPage();
+            void hook.getCurrent().second.requestNextPage().then(() => { secondRequestSettled = true; });
             await flushHookEffects();
         });
 
+        expect(secondRequestSettled).toBe(false);
         expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledTimes(1);
         expect(fetchUserMessageHistoryPageMock).toHaveBeenCalledWith('s1', { limit: 40 });
 
@@ -110,6 +112,7 @@ describe('useUserMessageHistory server role query', () => {
             await flushHookEffects();
         });
 
+        expect(secondRequestSettled).toBe(true);
         expect(hook.getCurrent().first.rows).toEqual([{ messageId: 'm5', routeMessageId: 'server:m5', seq: 5, createdAt: 50, role: 'user' as const, text: 'shared prompt' }]);
         expect(hook.getCurrent().second.rows).toEqual([{ messageId: 'm5', routeMessageId: 'server:m5', seq: 5, createdAt: 50, role: 'user' as const, text: 'shared prompt' }]);
         await hook.unmount();
@@ -498,7 +501,7 @@ describe('useUserMessageHistory server role query', () => {
         await hook.unmount();
     });
 
-    it('treats a rejected history request as a retryable transport failure', async () => {
+    it('lets the reader retry a rejected page immediately, without advancing the cursor', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
         fetchUserMessageHistoryPageMock
@@ -519,20 +522,16 @@ describe('useUserMessageHistory server role query', () => {
         );
 
         await act(async () => {
-            hook.getCurrent().requestNextPage();
-            await flushHookEffects();
+            expect(await hook.getCurrent().requestNextPage()).toBe('error');
         });
-        // A throw is the same transport failure the page fetcher reports as `error`: the cursor
-        // stays retryable and the record is never latched off.
         expect(hook.getCurrent().hasMore).toBe(true);
         expect(hook.getCurrent().pagesLoaded).toBe(0);
 
-        vi.setSystemTime(Date.now() + USER_MESSAGE_HISTORY_REMOTE_RETRY_COOLDOWN_MS);
         await act(async () => {
-            hook.getCurrent().requestNextPage();
-            await flushHookEffects();
+            await hook.getCurrent().requestNextPage(true);
         });
 
+        expect(fetchUserMessageHistoryPageMock.mock.calls[1]).toEqual(fetchUserMessageHistoryPageMock.mock.calls[0]);
         expect(hook.getCurrent().rows.map((entry) => entry.text)).toEqual(['recovered prompt']);
         await hook.unmount();
     });

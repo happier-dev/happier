@@ -190,6 +190,23 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.findByTestId('nav-load-earlier')).toBeNull();
     });
 
+    it('offers a retry when the transcript history cannot be loaded yet', async () => {
+        paging.hasEarlier = true;
+        paging.loadOlder.mockResolvedValueOnce({ loaded: 0, hasMore: true, status: 'not_ready' });
+        paging.loadOlder.mockImplementationOnce(async () => {
+            paging.hasEarlier = false;
+            return { loaded: 0, hasMore: false, status: 'no_more' };
+        });
+        const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
+        const screen = await renderScreen(<SessionTranscriptNavigationPane sessionId="session-1" testIDPrefix="nav" />);
+
+        await screen.pressByTestIdAsync('nav-load-earlier');
+        expect(screen.findByTestId('nav-load-earlier-error')).toBeTruthy();
+        await screen.pressByTestIdAsync('nav-load-earlier');
+        expect(screen.findByTestId('nav-load-earlier-error')).toBeNull();
+        expect(screen.findByTestId('nav-load-earlier')).toBeNull();
+    });
+
     it('marks the reader position from the session visibility store rather than a host payload', async () => {
         const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
         const { getTranscriptNavigationVisibilityStore } = await import('@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityStore');
