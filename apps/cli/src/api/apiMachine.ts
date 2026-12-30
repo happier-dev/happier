@@ -1070,8 +1070,44 @@ export class ApiMachineClient {
 
     async restoreRetainedRunWaits(recovery: Parameters<NonNullable<MachineRpcLifecycleRegistration['restoreRetainedRunWaits']>>[0]): Promise<void> {
         if (this.projectionSchedulingClosed) return;
-        await this.rpcLifecycleRegistrations.at(-1)?.restoreRetainedRunWaits?.(recovery);
+        const registration = this.rpcLifecycleRegistrations.at(-1);
+        await registration?.restoreRetainedRunWaits?.({ ...recovery,
+            resolveProjectLaunchContext: async (record, signal) => {
+                const requester = record.requesterWorkAttributionV1;
+                const agentIsolation = this.lifecycleDependencies.agentIsolation;
+                if (!requester || !agentIsolation || record.state.nativeRequester?.separationRequired
+                    || requester.machineId !== this.machine.id || requester.installationId !== this.machineRuntimeInstallationId) return null;
+                const readHomeId = async () => this.lifecycleDependencies.resolveCurrentServerIdentityId
+                    ? this.lifecycleDependencies.resolveCurrentServerIdentityId()
+                    : await resolveServerProfileHomeIdentityId(this.machineRuntimeServerId);
+                const homeId = await readHomeId();
+                if (!homeId || requester.serverId !== homeId && requester.serverId !== this.machineRuntimeServerId) return null;
+                const runtime = await this.resolveInstalledAccountRuntime(signal, requester.accountId);
+                if (!runtime) return null;
+                const isCurrent = async () => !signal.aborted && this.rpcLifecycleRegistrations.at(-1) === registration
+                    && await runtime.isCurrent() && await runtime.isCustodyCurrent() && await readHomeId() === homeId;
+                const { readHostAccountExecutionIdentity } = await import('@/daemon/agentIsolation/agentIsolationAccountCustody');
+                const identity = await readHostAccountExecutionIdentity({ kind: 'agent', credentials: runtime.credentials,
+                    catalogCredentials: runtime.credentials, machineId: runtime.machineId, hostHomeServerIdentityId: homeId,
+                    serverHttpBaseUrl: runtime.serverHttpBaseUrl, isCurrent, signal });
+                if (identity.kind !== 'isolated' || identity.separationRequired || identity.requester.accountId !== requester.accountId) return null;
+                const { createExecutionRunNativeOperationOwner } = await import('@/daemon/agentRuntime/executionRunNativeOperation');
+                return { ...createExecutionRunNativeOperationOwner({ machine: this, agentIsolation, ingress: { signal },
+                    resolveRequesterIdentity: async () => identity }), isCurrent, reopensUnasked: () => true,
+                    resolveRuntime: ingress => this.resolveProjectFiniteRuntime(ingress),
+                    resolveInstalledAccountRuntime: async requestSignal => {
+                        const finite = await this.resolveProjectFiniteRuntime({ signal: requestSignal });
+                        return finite?.accountId === requester.accountId && finite.machineId === requester.machineId
+                            ? { ...finite, requesterIdentity: identity } : null;
+                    },
+                    materializeMemberRunConnectedServices: this.materializeMemberRunConnectedServices };
+            },
+        });
     }
+
+    private readonly materializeMemberRunConnectedServices: NonNullable<MachineRpcHandlerDeps['materializeMemberRunConnectedServices']> = async (request, options) =>
+        await this.connectedAccountPurposeBindingRuntime?.materializeMemberRunConnectedServices?.(request, options)
+        ?? { ok: false, errorCode: 'connected_service_run_materialization_unavailable' };
 
     async restoreWorkflowRunWait(input: Parameters<NonNullable<MachineRpcLifecycleRegistration['restoreWorkflowRunWait']>>[0]) {
         if (this.projectionSchedulingClosed) return;
@@ -3322,9 +3358,7 @@ export class ApiMachineClient {
                 currentServerId: configuration.activeServerId,
                 ...(executionRunRuntimeAccountId ? { executionRunRuntimeAccountId } : {}),
                 executionRunApprovalDeps,
-                materializeMemberRunConnectedServices: async (request, options) =>
-                    await this.connectedAccountPurposeBindingRuntime?.materializeMemberRunConnectedServices?.(request, options)
-                    ?? { ok: false, errorCode: 'connected_service_run_materialization_unavailable' },
+                materializeMemberRunConnectedServices: this.materializeMemberRunConnectedServices,
                 executionRunAccountSettings: {
                     get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                     resolveAccountSettings: async (_actionId, demand) => (await resolveExecutionRunAccountSettingsSnapshot(demand))?.settings ?? null,

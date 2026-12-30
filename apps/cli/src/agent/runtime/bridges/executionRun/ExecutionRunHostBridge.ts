@@ -610,6 +610,7 @@ type RequestedTurnInput = ExecutionRunTurnInput & Readonly<{
 
 export type RetainedRunWaitRecovery = Readonly<{
   signal?: AbortSignal;
+  resolveProjectLaunchContext?(record: RetainedExecutionRunRecord, signal: AbortSignal): Promise<ExecutionRunProjectLaunchContext | null>;
   wait(record: RetainedExecutionRunRecord, signal: AbortSignal): Promise<
     import('@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler').RestoredRunWaitResult
   >;
@@ -618,7 +619,10 @@ export type RetainedRunWaitRecovery = Readonly<{
 
 export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private retainedRunWaitRecovery?: RetainedRunWaitRecovery;
-  private readonly restoredRunWaits = new Map<string, AbortController>();
+  private readonly restoredRunWaits = new Map<string, {
+    lifetime: AbortController;
+    permissionRequestStore?: ExecutionRunPermissionRequestStore;
+  }>();
   readonly projectSetupOperations: ReturnType<typeof createExecutionRunProjectSetupOperationOwner>;
 
   private resolveRunProjectSetupOperation(runId: string, context?: ExecutionRunProjectLaunchContext) {
@@ -1180,16 +1184,31 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             const { status, resetAtMs, nextCheckAtMs, selectedAuth } = event.recovery;
             const target = selectedAuth.kind === 'group' ? { ...selectedAuth, profileId: null }
               : selectedAuth.kind === 'profile' ? selectedAuth : undefined;
-            controller.recoveryWait = { turnId: event.turnId, display: { status, resetAtMs, nextCheckAtMs, reason: event.reason }, target };
-            this.runs.set(runId, { ...run, interruptedInput: event.interruptedInput,
+            const display = { status, resetAtMs, nextCheckAtMs, reason: event.reason };
+            controller.recoveryWait = { turnId: event.turnId, display, target };
+            this.runs.set(runId, { ...run, interruptedInput: event.interruptedInput, usageLimitRecovery: event.interruptedInput ? display : undefined,
               ...(event.providerSessionId ? { resumeHandle: {
                 kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(run.backendTarget), providerSessionId: event.providerSessionId,
               } } : {}),
             });
+            if (event.interruptedInput) {
+              const checkpoint = this.captureCheckpoint(runId);
+              if (!checkpoint) return;
+              // Publish only after the Run owns the input needed to recover an armed wait.
+              void this.enqueueMarkerWrite(runId, () => retainExecutionRunState(checkpoint)).then(() => {
+                const current = this.runs.get(runId);
+                if (!isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
+                  || current?.interruptedInput !== event.interruptedInput) return;
+                this.emitPublicStateUpdated(runId, { alreadyRetained: true });
+              }).catch(() => {
+                logger.warn('[EXECUTION RUN] Run checkpoint unavailable', { runId, code: 'execution_run_state_unavailable' });
+              });
+              return;
+            }
           } else {
             if (controller.recoveryWait?.turnId !== event.turnId) return;
             if (run.interruptedInput?.turnId === event.turnId) {
-              const { interruptedInput: _released, ...released } = run;
+              const { interruptedInput: _released, usageLimitRecovery: _waitDisplay, ...released } = run;
               this.runs.set(runId, released);
               if (event.kind === 'recovery-released') {
                 const checkpoint = this.captureCheckpoint(runId);
@@ -3311,7 +3330,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? controller.nativeRuntimeActivity : undefined,
       turnInFlight: run.status === 'running' ? readExecutionRunTurnInFlight(projected, controller ?? null,
         controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined) : undefined,
-      usageLimitRecovery: readExecutionRunUsageLimitWait(run, controller),
+      usageLimitRecovery: run.interruptedInput ? run.usageLimitRecovery : readExecutionRunUsageLimitWait(run, controller),
       ...(runtimeId ? { resumeHandle: { kind: 'provider_session.v1' as const, backendTarget: readBackendTargetRefV2(run.backendTarget), providerSessionId: runtimeId } } : {}),
     };
   }
@@ -3328,9 +3347,20 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return { ...run, launch: { ...run.launch, cwd: run.launch?.cwd ?? this.cwd }, ...controller.finishedAnswer.state };
   }
 
+  private readonly retireDetachedRunWaits = (): void => {
+    for (const [runId, controller] of this.controllers) {
+      const run = this.runs.get(runId);
+      if (run?.status === 'running' && run.sessionId === null && run.interruptedInput) {
+        cancelExecutionRunController(controller);
+      }
+    }
+  };
+
   /** Corpus recovery for inventory and consumers that need more than one Run. */
   async restoreRetainedRunWaits(recovery: RetainedRunWaitRecovery, isPidAlive?: (pid: number) => boolean): Promise<void> {
+    this.retainedRunWaitRecovery?.signal?.removeEventListener('abort', this.retireDetachedRunWaits);
     this.retainedRunWaitRecovery = recovery;
+    recovery.signal?.addEventListener('abort', this.retireDetachedRunWaits, { once: true });
     await this.recoverRetainedRuns(isPidAlive);
   }
 
@@ -3383,6 +3413,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   async restoreWorkflowRunWait(input: Readonly<{
     runId: string; workflowRunId: string; accountId: string; localInputId: string; canSend: () => boolean;
+    permissionRequestStore?: ExecutionRunPermissionRequestStore;
   }>): Promise<((signal?: AbortSignal) => Promise<void>) | undefined> {
     await reconcileRetainedExecutionRunRecord(input.runId, {
       nowMs: this.getNowMs(),
@@ -3392,7 +3423,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (run.originWorkflowRunId === input.workflowRunId && run.sessionId === null
           && (record.requesterWorkAttributionV1?.accountId ?? run.admittedAccountId ?? this.runtimeAccountId) === input.accountId
           && run.inputTurns?.current?.inputIds.includes(input.localInputId)) {
-          this.restoreRetainedRunWait(record, input.canSend);
+          this.restoreRetainedRunWait(record, input.canSend, input.permissionRequestStore);
         }
       },
     });
@@ -3403,14 +3434,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return async signal => { await this.waitForInputTurn(input.runId, input.localInputId, signal); };
   }
 
-  private restoreRetainedRunWait(record: RetainedExecutionRunRecord, canSend?: () => boolean): void {
+  private restoreRetainedRunWait(
+    record: RetainedExecutionRunRecord,
+    canSend?: () => boolean,
+    permissionRequestStore?: ExecutionRunPermissionRequestStore,
+  ): void {
     const recovery = this.retainedRunWaitRecovery;
     const { runId, sessionId, interruptedInput } = record.state;
     const run = this.runs.get(runId);
     if (!recovery || recovery.signal?.aborted || !interruptedInput || !run || this.disposePromise || this.restoredRunWaits.has(runId)
       || sessionId !== (this.sessionInteractionHost?.session.sessionId ?? null)) return;
     const lifetime = new AbortController();
-    this.restoredRunWaits.set(runId, lifetime);
+    const restored = { lifetime, permissionRequestStore };
+    this.restoredRunWaits.set(runId, restored);
     const signal = recovery.signal ? AbortSignal.any([lifetime.signal, recovery.signal]) : lifetime.signal;
     const isCurrent = () => !signal.aborted && this.runs.get(runId)?.interruptedInput?.continuationInputId === interruptedInput.continuationInputId;
     void (async () => {
@@ -3449,6 +3485,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         await this.stopWithIntent(runId, 'explicit_stop', released);
         return;
       }
+      let projectLaunchContext: ExecutionRunProjectLaunchContext | undefined;
+      if (sessionId === null && recovery.resolveProjectLaunchContext
+        && isInstalledAccountExecutionRun({ run: released, installedAccountId: this.runtimeAccountId })) {
+        const context = await recovery.resolveProjectLaunchContext(record, signal);
+        if (signal.aborted || this.runs.get(runId) !== released) return;
+        if (!context) throw createExecutionRunCodedError('provider_authorization_changed', 'requester_not_current');
+        projectLaunchContext = context;
+      }
       const resume = interruptedInput.reachedAgent && Boolean(released.resumeHandle);
       const result = await this.takeTurn(runId, {
         message: resume ? resumed.input : interruptedInput.text,
@@ -3457,6 +3501,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         continuationAfterRestart: resume ? 'resume' : 'restart_input',
         admittedRun: released, resume: true, requestedBy: 'not_named', signal,
         causalPermissionAuthority: released.launch?.workPermissionAuthority,
+        ...(restored.permissionRequestStore ? { permissionRequestStore: restored.permissionRequestStore } : {}),
+        ...(projectLaunchContext ? { projectLaunchContext } : {}),
       });
       if (!result.ok && !signal.aborted && this.runs.get(runId)?.status === 'running') {
         await this.finishRun(runId, { status: 'failed', finishedAtMs: this.getNowMs(),
@@ -3616,7 +3662,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     workflowRunId: string;
     localInputId: string;
     store: ExecutionRunPermissionRequestStore;
-  }>): boolean {
+    canSend?: () => boolean;
+  }>): boolean | Promise<boolean> {
     const run = this.runs.get(runId);
     if (!run || run.sessionId !== null) return false;
     const controller = this.controllers.get(runId);
@@ -3624,7 +3671,22 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // A settled result remains an observation; it cannot retarget a successor input.
     if (run.status !== 'running' || [turns?.current, turns?.last]
       .some(turn => turn?.inputIds.includes(params.localInputId) && turn.state !== 'active')) return true;
-    if (controller?.kind !== 'backend' || controller.cancelled
+    if (!controller) {
+      if (!params.canSend || run.originWorkflowRunId !== params.workflowRunId
+        || !turns?.current?.inputIds.includes(params.localInputId) || !run.interruptedInput) return false;
+      const waiting = this.restoredRunWaits.get(runId);
+      if (waiting) {
+        if (waiting.permissionRequestStore) return waiting.permissionRequestStore.rebindPersistenceTargetFrom?.(params.store) === true;
+        waiting.permissionRequestStore = params.store;
+        return true;
+      }
+      const accountId = run.requesterWorkAttributionV1?.accountId ?? run.admittedAccountId ?? this.runtimeAccountId;
+      return accountId !== undefined && this.restoreWorkflowRunWait({
+        runId, workflowRunId: params.workflowRunId, accountId, localInputId: params.localInputId,
+        canSend: params.canSend, permissionRequestStore: params.store,
+      }).then(Boolean);
+    }
+    if (controller.kind !== 'backend' || controller.cancelled
       || controller.workflowRunId !== params.workflowRunId) return false;
     const binding = controller.currentInputPermissionRequestStore;
     if (!binding) {
@@ -5557,6 +5619,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runId,
       reviewComments: this.reviewComments,
       params,
+      interruptedInputIds,
       runs: this.runs,
       controllers: this.controllers,
       ...(params.resume === true || (!incumbent && run.status === 'running') ? {
@@ -6165,7 +6228,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
     const waiting = this.restoredRunWaits.get(runId);
-    waiting?.abort();
+    waiting?.lifetime.abort();
     const cancelRetainedWait = intent === 'explicit_stop' && (waiting || this.runs.get(runId)?.interruptedInput);
     const pending = this.reportPublications.get(runId);
     const stopping = this.reportArtifacts && this.runs.get(runId)?.status === 'running' ? pending ?? new AbortController() : undefined;
@@ -6267,8 +6330,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     abortExecutionRunReportPublication(this.reportPublicationShutdown);
     this.unsubscribeRetainedRunExpiry();
     this.unsubscribeHomeConnection?.();
+    this.retainedRunWaitRecovery?.signal?.removeEventListener('abort', this.retireDetachedRunWaits);
     this.disposePromise = (async () => {
-      if (reason === 'host_shutdown') for (const wait of this.restoredRunWaits.values()) wait.abort();
+      if (reason === 'host_shutdown') {
+        this.retireDetachedRunWaits();
+        for (const wait of this.restoredRunWaits.values()) wait.lifetime.abort();
+      }
       const recoveryInputs = [...this.boundedRecoveryInputs.values()];
       this.boundedRecoveryInputs.clear();
       await Promise.all(recoveryInputs.map(entry => entry.consumer?.dispose()));
@@ -6280,6 +6347,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         .map((run) => run.runId);
 
       await Promise.allSettled(runningRunIds.map(async (runId) => {
+        const run = this.runs.get(runId);
+        const controller = this.controllers.get(runId);
+        // Keep the checkpoint and scheduler intent for the replacement host to reconcile.
+        if (reason === 'host_shutdown' && run?.sessionId === null && run.interruptedInput) {
+          if (controller) await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+          return;
+        }
         // Merely reading a retained Run does not take custody of it.
         if (reason === 'host_shutdown' && await this.recoverRetainedRun(runId) === 'resting') return;
         if (!await this.settleIdleResumableRun(runId, reason === 'host_shutdown' ? reason : 'finish')) {

@@ -52,6 +52,8 @@ export type ExecutionRunWorkflowObservationSink = Readonly<{
   commit(observation: ExecutionRunWorkflowObservation): Promise<void>;
   /** One host-private read of the images already selected for this input. */
   openInputImages?: (signal: AbortSignal) => Promise<readonly ExecutionRunWorkflowInputImage[]>;
+  /** Whether the current claim still needs this exact interrupted input. */
+  canResumeInterruptedInput?: () => boolean;
 }>;
 
 export type ExecutionRunWorkflowInputImage = AgentSessionVerifiedImageInput & Readonly<{ id: string }>;

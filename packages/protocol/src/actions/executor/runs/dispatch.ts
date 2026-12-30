@@ -277,7 +277,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             sessionId === null ? ctx.defaultSessionId : undefined,
             sessionId === null ? resolveDetachedRunTargetMachineId(ctx) : undefined,
             sessionId === null ? ctx.executionRunPermissionRequestStore : undefined,
-            undefined,
+            sessionId === null && data.waitForInputId ? ctx.executionRunWorkflowObservationSink : undefined,
             ctx,
           );
           const res = await deps.executionRunGet(sessionId, {

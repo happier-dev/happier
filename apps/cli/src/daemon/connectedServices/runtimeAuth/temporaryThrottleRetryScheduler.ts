@@ -55,6 +55,7 @@ export type ConnectedServiceTemporaryThrottleRetryIntent = Readonly<{
 }>;
 
 type ConnectedServiceTemporaryThrottleRetrySchedulerDeps = Readonly<{
+  shutdownSignal?: AbortSignal;
   nowMs: () => number;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
@@ -561,10 +562,16 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     await Promise.all(wakes);
   }
 
-  async finishRun(runId: string): Promise<void> {
+  async finishRun(runId: string, options?: Readonly<{ preserveWaiting?: boolean }>): Promise<void> {
     const sessionId = connectedServiceRecoveryScopeKey({ kind: 'run', runId });
     this.#runWaiters.get(sessionId)?.settle({ status: 'cancelled' });
-    await this.#scheduler.transact({ sessionId, transaction: () => ({ intent: null, result: undefined }) });
+    await this.#scheduler.transact({
+      sessionId,
+      transaction: current => ({
+        intent: options?.preserveWaiting && isUnreleasedRunWait(current) ? current : null,
+        result: undefined,
+      }),
+    });
   }
 
   async restoreRunWait(input: Readonly<{
@@ -611,7 +618,9 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     let armed: ConnectedServiceTemporaryThrottleRetryIntent | null = null;
     const cancel = () => {
       settle({ status: 'cancelled' });
-      if (armed && !('restore' in input)) void this.cancel({ sessionId, issueFingerprint: armed.issueFingerprint, armedAtMs: armed.armedAtMs });
+      if (armed && !('restore' in input) && !this.deps.shutdownSignal?.aborted) {
+        void this.cancel({ sessionId, issueFingerprint: armed.issueFingerprint, armedAtMs: armed.armedAtMs });
+      }
     };
     signal.addEventListener('abort', cancel, { once: true });
     try {

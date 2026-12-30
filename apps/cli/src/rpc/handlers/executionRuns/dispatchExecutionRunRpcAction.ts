@@ -1248,8 +1248,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       opts?.signal?.throwIfAborted();
       if (parsed.waitForInputId && opts?.permissionRequestStore !== undefined) {
         const store = readPermissionRequestStore(opts.permissionRequestStore);
-        if (!store || !opts.workflowRunId || !params.manager.rebindWorkflowInputPermissionRequestStore(parsed.runId, {
+        const observation = readExecutionRunWorkflowObservationSink(opts.workflowObservationSink);
+        if (!store || !opts.workflowRunId || !await params.manager.rebindWorkflowInputPermissionRequestStore(parsed.runId, {
           workflowRunId: opts.workflowRunId, localInputId: parsed.waitForInputId, store,
+          canSend: observation?.canResumeInterruptedInput,
         })) return invalidParams();
       }
       if (parsed.waitForOutput) await params.manager.waitForOutput(parsed.runId, parsed.waitForOutput, opts?.signal);

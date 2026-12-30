@@ -114,7 +114,8 @@ export interface ExecutionRunHostBridgeContract {
     workflowRunId: string;
     localInputId: string;
     store: ExecutionRunPermissionRequestStore;
-  }>): boolean;
+    canSend?: () => boolean;
+  }>): boolean | Promise<boolean>;
   getPublic(runId: string): ExecutionRunPublicState | null;
   listPublic(): readonly ExecutionRunPublicState[];
   listPublicForRequest(

@@ -67,6 +67,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     effectiveCallerPermissionMode?: string;
     workflowObservationSink?: ExecutionRunWorkflowObservationSink;
   }>;
+  interruptedInputIds?: readonly string[];
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   ensureForInput?: () => Promise<ExecutionRunEnsureResult>;
@@ -352,7 +353,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     ctrl2.inputTurnOccurrenceId ??= ctrl2.controllerOccurrenceId;
     ctrl2.currentInputTurn = {
       turnId,
-      inputIds: [localInputId],
+      inputIds: [...new Set([...(args.interruptedInputIds ?? []), localInputId])],
       state: 'active',
     };
     if (args.params.workflowObservationSink) {
@@ -529,7 +530,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         ctrl2.lastInputTurn = {
           ...observedTurn,
           turnId: completedTurnId,
-          inputIds: [localInputId],
+          inputIds: acceptedTurn?.inputIds ?? observedTurn?.inputIds ?? [localInputId],
           state: error ? 'failed' : 'completed',
           ...(!error && consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount } : {}),
           ...(error ? { error } : {

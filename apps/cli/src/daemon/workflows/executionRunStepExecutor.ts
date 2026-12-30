@@ -31,6 +31,7 @@ import type {
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import {
   classifyWorkflowAbort,
+  stopsWorkflowOwnedWork,
   isUnattendedWorkflowRun,
   assertWorkflowAdmissionSignal,
   WorkflowRuntimeInterruption,
@@ -390,14 +391,20 @@ async function observeExactRunInput(params: Readonly<{
   }
   const deadline = params.deadline;
   const { approvalProfileChange: _selectedProfileChange, ...admittedContext } = params.context;
-  const observationContext = deadline === null
-    ? admittedContext
-    : {
-        ...admittedContext,
-        signal: params.context.signal
-          ? AbortSignal.any([params.context.signal, deadline.signal])
-          : deadline.signal,
-      };
+  const observationSink = readExecutionRunWorkflowObservationSink(admittedContext.executionRunWorkflowObservationSink);
+  const observationContext: RpcActionExecutorContext = {
+    ...admittedContext,
+    ...(deadline ? {
+      signal: params.context.signal ? AbortSignal.any([params.context.signal, deadline.signal]) : deadline.signal,
+    } : {}),
+    ...(observationSink ? {
+      executionRunWorkflowObservationSink: {
+        ...observationSink,
+        canResumeInterruptedInput: () => !stopsWorkflowOwnedWork(params.executionParams.signal)
+          && !deadline?.expired() && (expiresAt === null || Date.now() < expiresAt),
+      },
+    } : {}),
+  };
   const actionFailure: { current: WorkflowStepExecutionResult | null } = { current: null };
   const observation = await observeWorkflowDetachedExecutionRunInput({
       runId: params.runId,

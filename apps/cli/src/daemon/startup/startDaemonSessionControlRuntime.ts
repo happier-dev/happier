@@ -5735,6 +5735,7 @@ export async function startDaemonSessionControlRuntime(
     });
   const temporaryThrottleScheduler =
     new ConnectedServiceTemporaryThrottleRetryScheduler({
+      shutdownSignal: shutdownCancellationDomains.daemonWorkSignal,
       nowMs: () => Date.now(),
       wakeAttachedRunSession: (runId, signal) => wakeRetainedAttachedRunOwner(runId, signal, async (sessionId, admissionSignal) => {
         if (findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId)) return 'retry';
@@ -11364,6 +11365,9 @@ export async function startDaemonSessionControlRuntime(
                 },
               },
             });
+            if (shutdownCancellationDomains.daemonWorkSignal.aborted) {
+              return { status: 'failed' as const, reason: 'runtime_recovery_stale' };
+            }
             await executionRunAccountAccess.assertCurrent(parentSessionId, context);
             return isCurrent() ? result
               : { status: 'failed' as const, reason: 'runtime_recovery_stale' };
@@ -11669,7 +11673,9 @@ export async function startDaemonSessionControlRuntime(
         connectedServiceRuntimeRegistry.unregisterRunKey(runKey);
       },
       finishRunRecovery: async (runKey) => {
-        await temporaryThrottleScheduler.finishRun(runKey);
+        await temporaryThrottleScheduler.finishRun(runKey, {
+          preserveWaiting: shutdownCancellationDomains.daemonWorkSignal.aborted,
+        });
         await params.connectedServiceGroupHomeCleanupScheduler?.cleanupPendingDeletedGroupHomes();
       },
       resolveRunMaterializedRoot: async ({
