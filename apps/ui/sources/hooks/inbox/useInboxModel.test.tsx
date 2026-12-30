@@ -887,6 +887,43 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { hydrate.mockRestore(); await screen.unmount(); }
     });
 
+    it('keeps the outage when the Machine drops again before its Sessions read as disconnected', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const machineId = 'relapse-machine';
+        const publishWorkers = (connected: boolean) => {
+            const sessions = ['relapse-first', 'relapse-second'].map(id => createSessionFixture({
+                id, serverId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5,
+                metadata: { path: '/project', host: 'relapse-host', machineId }, manager: { sessionId: 'relapse-lead' },
+                active: connected, activeAt: connected ? Date.now() : at - 5, presence: connected ? 'online' : 0,
+                latestTurnId: id + '-turn', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: at - 10,
+            }));
+            storage.setState({
+                sessionListRowsByServerId: { [serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
+                ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
+            });
+        };
+        const publishMachine = (active: boolean, revision: number) => storage.getState().applyMachines([createMachineFixture({
+            id: machineId, active, activeAt: revision === 1 ? at - 5 : Date.now(), presenceProtocolVersion: 1,
+            presenceTransitions: { v: 1, revision, offline: { revision: active ? revision - 1 : revision, occurredAt: at + (active ? revision - 1 : revision) },
+                online: revision === 1 ? null : { revision: active ? revision : revision - 1, occurredAt: at + (active ? revision : revision - 1) } },
+        })], true, { sourceServerId: serverId });
+        publishWorkers(false);
+        publishMachine(false, 1);
+        const screen = await renderModel();
+        try {
+            await vi.waitFor(() => expect(model?.sharedCauses).toMatchObject([{ machineId, standing: 'blocked', affected: { length: 2 } }]));
+            await act(async () => { publishMachine(true, 2); publishWorkers(true); });
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'repaired', affected: { length: 2 } }]);
+            // Home says at once that the Machine is gone; its Sessions read as connected until their own contact lapses.
+            await act(async () => publishMachine(false, 3));
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'blocked', sinceMs: at + 3, affected: { length: 2 } }]);
+            await act(async () => publishMachine(true, 4));
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'repaired', repairedAtMs: at + 4, affected: { length: 2 } }]);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps an observed Machine outage separate from each interrupted worker’s own progress and requests', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;

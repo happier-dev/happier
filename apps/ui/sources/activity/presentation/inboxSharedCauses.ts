@@ -55,6 +55,7 @@ type Worker = Readonly<{
     address: SessionAddress;
     candidate: SessionActivityAttention;
     turnId: string | null;
+    inTurn: boolean;
     stalled: boolean;
 }>;
 type MachineWorkers = {
@@ -99,7 +100,8 @@ export function collectInboxMachineWorkers(
         if (!address || !scope || !readSessionManagerSessionIdV1(presentationSource?.relations ?? session)) continue;
         if ((presentationSource?.baseSession?.runtimePlacement ?? session.runtimePlacement)?.kind === 'home') continue;
         const turn = presentationSource?.lifecycle ?? session;
-        const stalled = turn.latestTurnStatus === 'in_progress' && sessionWorkStalledFromStatus(turn, { awareness: candidate.awareness });
+        const inTurn = turn.latestTurnStatus === 'in_progress';
+        const stalled = inTurn && sessionWorkStalledFromStatus(turn, { awareness: candidate.awareness });
         if (stalled) interrupted.push(address);
         const machineId = (presentationSource
             ? readSessionListPresentationOwnerMetadataField(presentationSource, 'machineId')
@@ -111,7 +113,7 @@ export function collectInboxMachineWorkers(
             group = { key, serverId: address.serverId, machineId, workers: [] };
             groups.set(key, group);
         }
-        group.workers.push({ address, candidate, turnId: turn.latestTurnId ?? null, stalled });
+        group.workers.push({ address, candidate, turnId: turn.latestTurnId ?? null, inTurn, stalled });
     }
     return { groups: [...groups.values()], interrupted };
 }
@@ -167,7 +169,10 @@ export function projectInboxSharedCauses(
             const stalled = new Map(sameOutage ? before.interrupted : undefined);
             for (const worker of workers) {
                 const addressKey = sessionAddressKey(worker.address);
-                if (worker.turnId && worker.stalled && !stalled.has(addressKey)) stalled.set(addressKey, worker.turnId);
+                // Home says at once that a Machine dropped again; its Sessions read as connected a while longer. One still in
+                // the Turn it was cut off in is held up either way.
+                const heldAgain = worker.inTurn && before?.interrupted.get(addressKey) === worker.turnId;
+                if (worker.turnId && (worker.stalled || heldAgain) && !stalled.has(addressKey)) stalled.set(addressKey, worker.turnId);
             }
             if (stalled.size < 2) return;
             interrupted = stalled;
