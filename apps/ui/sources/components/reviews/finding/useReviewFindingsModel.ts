@@ -624,7 +624,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                     && !isAnotherAccountsUnsentMessage(message, accountLifetime.scope));
             const message = readFirstTurn();
             if (message) {
-                await resendNewSessionFirstTurn({ sessionId, scope: accountLifetime.scope, message,
+                await resendNewSessionFirstTurn({ sessionId, scope: accountLifetime.scope, localId,
                     executor: { execute: (actionId, input, caller = { surface: 'ui' }) =>
                         followUpExecution.executeForCaller(actionId, input, caller) } });
                 if (!accountLifetime.isCurrent()) return null;
