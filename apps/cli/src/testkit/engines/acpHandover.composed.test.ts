@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 
 import { bindHostedSessionId, readHostedSessionScope, runAddedHostedSession, saveHostedSessionForHandover, type HostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { handOverSessionHolderClients, pauseSessionHolderDelivery, SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
-import { withGeminiEngine, withGrokEngine, withKiloEngine } from './acp';
+import { withGeminiEngine, withGrokEngine, withKiloEngine, withQwenEngine } from './acp';
 import { openSession } from './host';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
@@ -117,6 +117,62 @@ it('hands a working Agent to the next host: it stays, and everything it says is 
       await first.dispose();
     }
   }), 120_000);
+
+it('keeps Qwen permission Plan out of the catalog when a live prompt is adopted', () =>
+  withQwenEngine(async engine => {
+    const { vendor } = engine;
+    const environment = { ...readHostedSessionScope()!.environment };
+    const open = (env: typeof environment, metadata: Parameters<typeof openSession>[2]) =>
+      runAddedHostedSession({ environment: env, workingDirectory: engine.cwd, end() {} }, () => {
+        bindHostedSessionId('engine-session');
+        return openSession(engine, null, metadata, undefined, undefined, 'read-only');
+      });
+    const created = await openSession(engine, 'Inspect without editing', undefined, undefined, undefined, 'read-only');
+    let first: Awaited<ReturnType<typeof open>> | undefined;
+    let second: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.finishTurn();
+      expect(await created.outcome()).toMatchObject({ status: 'completed' });
+      await created.choosePermission('read-only');
+      const metadata = created.readMetadata()!;
+      expect(metadata.permissionMode).toBe('read-only');
+      await created.dispose();
+
+      reports.length = 0;
+      const load = vendor.holdNextLoad();
+      const reopening = open(environment, metadata);
+      void reopening.catch(() => undefined);
+      (await vi.waitFor(() => load)).finish('plan');
+      first = await reopening;
+      await first.send('Continue inspecting', 'read-only');
+      await vi.waitFor(() => {
+        expect(vendor.prompts[1]?.mode).toBe('plan');
+        expect(reports.at(-1)?.heldAgentsV1).toHaveLength(1);
+      });
+      expect(first.readMetadata()?.permissionMode).toBe('read-only');
+      expect(first.readMetadata()?.sessionModeOverrideV1?.modeId ?? null).toBeNull();
+      const held = reports.at(-1)!.heldAgentsV1[0]!;
+      const { turnId } = (JSON.parse(first.shown()) as { action?: string; turnId?: string }[]).find(row => row.action === 'begin')!;
+      await handOverSessionHolderClients();
+
+      second = await open({ ...environment, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify({ ...held, turnId }) }, first.readMetadata()!);
+      await vendor.say('The adopted prompt continued.');
+      await vendor.finishTurn();
+      expect(await second.outcome()).toMatchObject({ status: 'completed' });
+      expect(vendor.prompts).toHaveLength(2);
+      expect(second.readMetadata()?.sessionModesV2?.availableModes).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'plan' })]));
+      expect(second.readMetadataWrites().flatMap(update =>
+        update?.sessionModesV2?.currentModeId === 'plan' || update?.sessionModeOverrideV1?.modeId === 'plan'
+          ? [{ currentMode: update.sessionModesV2?.currentModeId, observedMode: update.sessionModeOverrideV1?.modeId }]
+          : [],
+      )).toEqual([]);
+    } finally {
+      await second?.dispose();
+      await first?.dispose();
+      if (!first) await created.dispose();
+    }
+  }, undefined, ['default', 'plan']), 120_000);
 
 it('settles an unanswered Grok plan review when its Session host is lost', () =>
   withGrokEngine(async engine => {

@@ -71,6 +71,16 @@ describe('native session modes publication', () => {
     expect(resolveSessionModeKind(next)).toBe('plan');
   });
 
+  it('carries forward a pre-existing observation-only Qwen workflow Plan under Read only', () => {
+    const modes = [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }];
+    const metadata = createTestMetadata({ flavor: 'qwen', permissionMode: 'read-only', sessionModesV2: {
+      v: 2, agentId: 'qwen', currentModeId: 'plan', availableModes: modes, updatedAt: 4,
+    } });
+    const result = applySessionRuntimeModes(metadata, 'qwen', { currentModeId: 'default', modes, observedAt: 5 });
+    expect(result.sessionModeOverrideV1).toMatchObject({ modeId: 'plan' });
+    expect(resolveSessionModeKind(result)).toBe('plan');
+  });
+
   it('writes mode metadata once for each change, even after re-observing the catalog', async () => {
     const fixture = createTupleMetadataSession('happi-mode-count', createTestMetadata({ flavor: 'opencode' }));
     const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: fixture.session,

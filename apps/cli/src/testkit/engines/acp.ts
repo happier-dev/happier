@@ -87,7 +87,7 @@ type HeldLoad = Readonly<{
   method: string;
   sessionId: string;
   update(update: object): Promise<void>;
-  finish(): void;
+  finish(currentModeId?: string): void;
   exit(): void;
 }>;
 
@@ -321,7 +321,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               write(socket, { id, error: { code: -32000, message: 'Gemini native conversation is missing' } });
             } else {
               const sessionId: string = params.sessionId;
-              const finish = () => {
+              const finish = (currentModeId = mode) => {
+                mode = currentModeId;
                 resumed = sessionId;
                 write(socket, { id, result: describe() });
               };

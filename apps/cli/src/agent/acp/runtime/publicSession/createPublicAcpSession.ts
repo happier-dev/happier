@@ -2599,10 +2599,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const isPermissionModeOptionLocked = (id: string, configuration: AgentSessionConfigurationSnapshot | null) =>
     id === readPermissionModeConfigOptionId() || (isRunPermissionModeLocked(configuration)
       && backend.getSessionConfigOptionsState()?.some(option => option.id === id && isSessionModeConfigOption(option)));
+  let permissionOnlyPlan = false;
   const catalogs = createPublicAcpSessionCatalogs({
     backend, models: dependencies.models, modes: dependencies.modes,
     modelConfigOptionId: options.definition?.modelConfigOptionId,
     readPermissionModeConfigOptionId,
+    projectCurrentModeId: nativeModeId => {
+      if (nativeModeId !== modeDescriptor?.planModeId) permissionOnlyPlan = false;
+      return permissionOnlyPlan ? null : nativeModeId;
+    },
     catalogConfidence: options.definition?.models?.catalogConfidence,
     publish,
   });
@@ -2815,18 +2820,34 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       ensureBackend: async () => backend,
     };
     const hasActivePrompt = () => activeTurn !== null || backend.hasResumedHeldPrompt();
-    const applyMode = async (modeId: string) => {
+    const applyMode = async (modeId: string, fromPermission = false) => {
+      let keepCurrentPlan = false;
       if (planModeEntry && modeId === planModeEntry.modeId) {
         const modes = backend.getSessionModeState();
-        if (modes?.currentModeId === modeId && hasActivePrompt()) return;
-        const permission = nextConfiguration.permissionIntent.value ?? 'default';
-        const selected = resolvePermissionMode(permissionMapping?.[permission], modes);
-        const restoreModeId = selected === modeId ? planModeEntry.restoreFallbackModeId : selected;
-        if (restoreModeId && restoreModeId !== modes?.currentModeId) {
-          await applyAcpRuntimeSessionMode(controlContext, restoreModeId);
+        keepCurrentPlan = modes?.currentModeId === modeId && hasActivePrompt();
+        if (!keepCurrentPlan) {
+          const permission = nextConfiguration.permissionIntent.value ?? 'default';
+          const selected = resolvePermissionMode(permissionMapping?.[permission], modes);
+          const restoreModeId = selected === modeId ? planModeEntry.restoreFallbackModeId : selected;
+          if (restoreModeId && restoreModeId !== modes?.currentModeId) {
+            await applyAcpRuntimeSessionMode(controlContext, restoreModeId);
+          }
         }
       }
-      await applyAcpRuntimeSessionMode(controlContext, modeId);
+      if (!keepCurrentPlan) {
+        // The Agent can report Plan before it acknowledges our request.
+        if (fromPermission) permissionOnlyPlan = true;
+        try {
+          await applyAcpRuntimeSessionMode(controlContext, modeId);
+        } catch (error) {
+          if (fromPermission && backend.getSessionModeState()?.currentModeId !== modeId) permissionOnlyPlan = false;
+          throw error;
+        }
+      }
+      if (!fromPermission && modeId === modeDescriptor?.planModeId && permissionOnlyPlan) {
+        permissionOnlyPlan = false;
+        catalogs.refreshModes();
+      }
     };
     try {
       applyOptions?.signal?.throwIfAborted();
@@ -2866,7 +2887,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const nextMode = (selection === null || leavesAgentMode) && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
         if (typeof nextMode === 'string' && nextMode.trim().length > 0
           && !(defaultCandidates && nextMode === advertisedModes?.currentModeId)) {
-          await applyMode(nextMode);
+          await applyMode(nextMode, nextMode === mappedMode && nextMode === modeDescriptor?.planModeId);
         }
       }
       if (modeChanged) changed.push('mode');
@@ -3862,7 +3883,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
     // An exited Agent has no live controls to update before its held events drain.
-    openedModeId = backend.getSessionModeState()?.currentModeId ?? null;
+    const openedModes = backend.getSessionModeState();
+    openedModeId = openedModes?.currentModeId ?? null;
+    const openedPermission = initialConfiguration?.permissionIntent.value;
+    if (planModeEntry && openedModeId === planModeEntry.modeId && openedPermission && readAgentModeId(initialConfiguration) === null
+      && resolvePermissionMode(permissionMapping?.[openedPermission], openedModes) === openedModeId) {
+      // The native open response cannot distinguish an accepted permission mapping from a new workflow entry.
+      // A Plan that was never recorded counts as the permission. Writing stays refused until the person chooses another one.
+      // Classify before the catalog opens, including when a held prompt already owns the native mode.
+      permissionOnlyPlan = true;
+      openedModeId = planModeEntry.restoreFallbackModeId;
+    }
     const openedModelId = readOpenedModelOption()?.currentValue ?? backend.getSessionModelState()?.currentModelId;
     if (initialConfiguration) initialConfiguration = leaveDefaultModelToAgent(initialConfiguration);
     if (request.kind !== 'create' && !request.providerBinding && !initialConfiguration?.model.value

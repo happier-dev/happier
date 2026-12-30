@@ -24,11 +24,13 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
   backend: Pick<AcpBackend, 'getSessionModelState' | 'getSessionWorkflowModeState' | 'getSessionConfigOptionsState'>;
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
+  projectCurrentModeId?(nativeModeId: string): string | null;
   modelConfigOptionId?: string;
   readPermissionModeConfigOptionId?(): string | undefined;
   catalogConfidence?: AgentAcpModelControls['catalogConfidence'];
   publish(event: CatalogEvent): void;
 }>) {
+  const { projectCurrentModeId = (nativeModeId: string) => nativeModeId } = params;
   let ready = false;
   let disposed = false;
   let modelPending = false;
@@ -99,7 +101,7 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
     modeSnapshot = Object.freeze({
       observedAt: modeObservedAt,
       modes,
-      ...(state ? { currentModeId: state.currentModeId } : {}),
+      ...(state ? { currentModeId: projectCurrentModeId(state.currentModeId) } : {}),
     });
     for (const subscriber of modeSubscribers) subscriber(modeSnapshot);
   };
@@ -129,6 +131,9 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
   const modeBinding = params.modes.bind(modeSource);
 
   return Object.freeze({
+    refreshModes(): void {
+      if (ready && !disposed) publishModes(false);
+    },
     observe(message: AgentMessage): void {
       if (disposed || message.type !== 'event') return;
       if (message.name === 'session_models_state' || message.name === 'current_model_update') {
