@@ -132,9 +132,6 @@ export function TeamSeatReviewSheet(
   const reviewEnded = request && currentSeats !== null && !currentRequest;
   const needsPriceConfirmation = failure !== null && isTeamSeatPriceConfirmationRequiredV1(failure.code, failure.details);
   const retryPriceRead = needsPriceConfirmation && (priceReadFailure !== null || !currentSeats);
-  const message = failure && !(recovering && failure.code === 'provider_unavailable')
-    ? teamMutationFailureLabel(failure, 'seat')
-    : null;
   const suspended = subject.kind === 'suspended';
   const charges = subject.kind !== 'guest' || role !== 'guest';
   // The Home offers its Team checkout, or calls it full, only while no subscription runs. A waiting request can't be
@@ -142,17 +139,21 @@ export function TeamSeatReviewSheet(
   const planMissing = quotedSeats.checkoutAvailable || quotedSeats.full === true;
   const planRefused = failure !== null
     && (failure.code === 'team_seats_required' || isTeamActiveSubscriptionRequiredV1(failure.code, failure.details));
+  // Paid seats can be retained while the provider has no subscription. The live seat quote confirms it.
+  const planRefusalResolved = planRefused && !readingPrice && priceReadFailure === null
+    && currentSeats?.nextSeatBuysSeat !== undefined && currentSeats.paidSeats > 0;
+  const message = failure && !planRefusalResolved && !(recovering && failure.code === 'provider_unavailable')
+    ? teamMutationFailureLabel(failure, 'seat')
+    : null;
   const needsPlan = planMissing && charges && (request || planRefused);
   const checkout = useTeamSeatsCheckout(context, reloadSeats);
   const { awaitingPayment, busy: openingCheckout, feedback: checkoutFeedback } = checkout;
   const continueCheckout = useEventCallback(() => void checkout.continueCheckout());
   const dismissCheckout = useEventCallback(checkout.dismiss);
-  // The plan runs now: what the checkout and the refusal said is over, and the seat asks for its yes.
   React.useEffect(() => {
-    if (planMissing || !awaitingPayment) return;
-    dismissCheckout();
-    setFailure(null);
-  }, [awaitingPayment, dismissCheckout, planMissing]);
+    if (!planMissing && awaitingPayment) dismissCheckout();
+    if (planRefusalResolved) setFailure(null);
+  }, [awaitingPayment, dismissCheckout, planMissing, planRefusalResolved]);
 
   React.useEffect(() => {
     if (reviewEnded && (phase.kind === 'choose' || phase.kind === 'adding')) onClose();

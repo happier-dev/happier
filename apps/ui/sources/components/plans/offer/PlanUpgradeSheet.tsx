@@ -13,6 +13,7 @@ import { log } from '@/log';
 import { Modal, type CustomModalInjectedProps, type CustomModalShowConfig } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
+import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { CheckoutOpenResult } from '@/sync/domains/purchases/purchaseFlow';
 import type { StorePriceChanged } from '@/sync/domains/purchases/types';
@@ -79,6 +80,7 @@ type PlanUpgradeInput = Readonly<{
     requireSwitchEstimate?: boolean;
     loadStorePrice?: (interval: PlanInterval, signal: AbortSignal) => Promise<string | null>;
     estimateScope?: ServerAccountScopeLifetime;
+    reviewedChange?: Readonly<{ scope: ServerAccountScopeLifetime; subscriptionId: string }>;
     /** Opens a new checkout or submits the confirmed change to an existing subscription. */
     onConfirm: (interval: PlanInterval, expectedStorePrice?: string, renewalShown?: true) => Promise<PlanUpgradeConfirmation>;
     /** The confirmed purchase owner closes the sheet once the signed result settles or is refused. */
@@ -128,10 +130,10 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const { current, target, setChrome, onClose, onConfirm } = props;
-  const { checkout } = props;
+  const { checkout, reviewedChange } = props;
   const [pending, setPending] = React.useState<'browser' | 'store' | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<string | { interval: PlanInterval; renews: boolean } | null>(null);
   const [chosen, setChosen] = React.useState<PlanInterval>(props.interval ?? 'month');
   const interval = planColumnInterval(target, chosen);
   const billedInterval = props.billedInterval ?? 'month';
@@ -227,7 +229,27 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   // A failure stands there too: the scrolled body could end with it out of view.
   const phoneSheet = useIsBottomSheet();
   const storeOfferFull = loadStorePrice !== undefined && target.full;
-  const problem = error ?? (storeOfferFull ? t('planSurface.planFullRefusal')
+  const unconfirmed = typeof error === 'string' ? null : error;
+  const changePublished = useAccountPlanValue(React.useCallback(({ data }: AccountPlanEntry) => {
+    if (!unconfirmed || !reviewedChange?.scope.isCurrent() || !data) return false;
+    const matchesPayer = (plan: Pick<NonNullable<typeof data.plan>, 'source' | 'subscriptionId'>) =>
+      plan.source === 'polar' && plan.subscriptionId === reviewedChange.subscriptionId;
+    const payer = data.plan && matchesPayer(data.plan) ? data.plan : data.personalSubscriptions?.find(matchesPayer);
+    if (!payer || (unconfirmed.renews && !payer.renews)) return false;
+    return (payer.id === target.id && ((payer.interval ?? 'month') === unconfirmed.interval
+      || ('nextInterval' in payer && payer.nextInterval === unconfirmed.interval)))
+      || (payer.nextPlan?.planId === target.id && payer.nextPlan.interval === unconfirmed.interval);
+  }, [reviewedChange, target.id, unconfirmed]));
+  const closeWithPlanNotice = React.useCallback((result: 'plan_ending' | 'plan_changed') => {
+    onClose();
+    Modal.alert(formatPlanCheckoutError(result));
+  }, [onClose]);
+  React.useEffect(() => {
+    if (!changePublished) return;
+    setError(null);
+    closeWithPlanNotice('plan_changed');
+  }, [changePublished, closeWithPlanNotice]);
+  const problem = (error && typeof error !== 'string' ? formatPlanCheckoutError('plan_change_unconfirmed') : error) ?? (storeOfferFull ? t('planSurface.planFullRefusal')
     : estimateFailed || storeQuoteUnavailable ? t('planInterval.effectUnavailable') : null);
   const showsChangeNote = !pending && reviewingSwitch && !loadStorePrice && Boolean(loadSwitchEstimate);
   const renewalShown = showsChangeNote && props.ending === true;
@@ -268,11 +290,10 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
       if (checkout) setPending(result === 'opened' ? 'browser' : 'store');
       else onClose();
     } else if (result === 'changed') onClose();
-    else if (result === 'plan_ending' || result === 'plan_changed') {
-      onClose();
-      Modal.alert(formatPlanCheckoutError(result));
-    } else setError(formatPlanCheckoutError(result));
-  }, [checkout, interval, loadStorePrice, onClose, onConfirm, quotedStorePrice, renewalShown]);
+    else if (result === 'plan_ending' || result === 'plan_changed') closeWithPlanNotice(result);
+    else if (result === 'plan_change_unconfirmed') setError({ interval, renews: renewalShown });
+    else setError(formatPlanCheckoutError(result));
+  }, [checkout, closeWithPlanNotice, interval, loadStorePrice, onClose, onConfirm, quotedStorePrice, renewalShown]);
   const checkAgain = React.useCallback(async () => {
     if (!checkout) return;
     setBusy(true);

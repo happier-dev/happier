@@ -45,6 +45,11 @@ const SPLIT_MIN_WINDOW_PX = 760;
 type Actions = ReturnType<typeof createDefaultActionExecutor>;
 type VaultOffer = NonNullable<NonNullable<AccountPlanResponseV1['offers']>['backupVault']>[number];
 
+type VaultError = Readonly<{
+  message: string;
+  resolvedBy?: 'activation' | Readonly<{ storageBytes: number; subscriptionId?: string; mustRenew: boolean }>;
+}>;
+
 const selectPlan = (entry: AccountPlanEntry) => entry.data;
 
 /** The size, and where the Home names it, the region of the dedicated bucket. */
@@ -92,7 +97,19 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     onReturnReceipt: props.returnedCheckout.onResult,
   } : null);
   const [busy, setBusy] = React.useState<'pay' | 'manage' | null>(null);
-  const [error, setError] = React.useState<string | null>(props.initialError ?? null);
+  const [error, setError] = React.useState<VaultError | null>(() => props.initialError ? {
+    message: props.initialError,
+    resolvedBy: props.returnedCheckout ? 'activation' : undefined,
+  } : null);
+  const resolvedBy = error?.resolvedBy;
+  if (subscription && resolvedBy && (resolvedBy === 'activation' || (
+    subscription.storageBytes === resolvedBy.storageBytes
+    && (!resolvedBy.subscriptionId || subscription.subscriptionId === resolvedBy.subscriptionId)
+    && (!resolvedBy.mustRenew || subscription.renews === true)
+  ))) {
+    setError(null);
+  }
+  const errorMessage = error?.message;
 
   // Another Account's plan is not this sheet's.
   React.useEffect(() => {
@@ -126,7 +143,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
         return;
       }
       if (checkout.errorCode !== 'polar_subscription_active') {
-        setError(formatPlanCheckoutActionError(checkout.errorCode));
+        setError({ message: formatPlanCheckoutActionError(checkout.errorCode) });
         return;
       }
       const plan = await readCurrentAccountPlan();
@@ -134,7 +151,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
       const current = plan?.backupVaultSubscription;
       const next = plan?.offers?.backupVault?.find((item) => item.offerId === offerId);
       if (!current || !next) {
-        setError(t('planSurface.checkFailed'));
+        setError({ message: t('planSurface.checkFailed') });
         return;
       }
       const confirmed = await Modal.confirm(
@@ -153,7 +170,12 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
       }, context);
       if (!scope.isCurrent()) return;
       if (!result.ok) {
-        setError(formatPlanCheckoutActionError(result.errorCode));
+        setError({
+          message: formatPlanCheckoutActionError(result.errorCode),
+          resolvedBy: result.errorCode === 'plan_change_unconfirmed'
+            ? { storageBytes: next.storageBytes, subscriptionId: vaultSubscriptionId, mustRenew: current.renews === false }
+            : undefined,
+        });
         return;
       }
       const change = BillingPlanChangeResultV1Schema.parse(result.result);
@@ -163,7 +185,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
       setChosenId(null);
       Modal.alert(t('planSurface.addOnVaultTitle'), t(`planSurface.${message}`));
     } catch {
-      if (scope.isCurrent()) setError(t('planSurface.checkoutOpenFailed'));
+      if (scope.isCurrent()) setError({ message: t('planSurface.checkoutOpenFailed') });
     } finally {
       setBusy(null);
     }
@@ -181,7 +203,9 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     if (result.status === 'refused') setPending(null);
     // A first Vault shows itself once the plan carries it; a paid checkout never falls back to the offer.
     if (result.status === 'settled' && pending.subscribedAtOpen) setPending(null);
-    if (result.status === 'refused' || result.status === 'failed') setError(result.message);
+    if (result.status === 'refused' || result.status === 'failed') {
+      setError({ message: result.message, resolvedBy: result.status === 'failed' && !pending.subscribedAtOpen ? 'activation' : undefined });
+    }
   });
 
   const manage = useEventCallback(async () => {
@@ -191,7 +215,9 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
     const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, { target: 'polar' }, { surface: 'ui' });
     setBusy(null);
     if (!scope.isCurrent() || result.ok) return;
-    setError(t(result.errorCode === 'billing_portal_customer_not_found' ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
+    setError({
+      message: t(result.errorCode === 'billing_portal_customer_not_found' ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'),
+    });
   });
 
   const vaultTitle = t('planSurface.addOnVaultTitle');
@@ -224,9 +250,9 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
         <ModalCardFooterActions
           lead={(
             <View style={styles.footerNote}>
-              {error ? (
+              {errorMessage ? (
                 <Text variant="body" style={[styles.error, align]} testID="backup-vault-error" accessibilityRole="alert" accessibilityLiveRegion="polite">
-                  {error}
+                  {errorMessage}
                 </Text>
               ) : null}
               <Text variant="meta" style={[styles.secondary, align]}>
@@ -258,7 +284,7 @@ export function BackupVaultSheet(props: BackupVaultSheetProps) {
         </ModalCardFooterActions>
       ),
     });
-  }, [busy, changes, checkAgain, error, manage, offer, onClose, pay, phoneSheet, primaryTitle, returned, screen, setChrome, subtitle, theme.colors.button.primary.tint, title]);
+  }, [busy, changes, checkAgain, errorMessage, manage, offer, onClose, pay, phoneSheet, primaryTitle, returned, screen, setChrome, subtitle, theme.colors.button.primary.tint, title]);
 
   const fact = (icon: IconName, label: string, value: string): HappierMetadataEntry => ({
     label, value, glyph: <Icon name={icon} size={13} color={theme.colors.text.secondary} />,

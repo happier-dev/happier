@@ -141,6 +141,9 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
                 billedInterval: payer?.interval ?? 'month',
                 ending: payer?.renews === false,
                 billedBy: hosted ? HOSTED_CHECKOUT_SELLER : billedByLabel(readNativePurchaseStore() === 'play_store' ? 'play' : 'app_store'),
+                ...(reviewedSource ? {
+                    reviewedChange: { scope: active, subscriptionId: reviewedSource.subscriptionId },
+                } : {}),
                 ...(hosted ? {
                     requireSwitchEstimate: true,
                     estimateScope: active,

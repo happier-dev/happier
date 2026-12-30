@@ -848,6 +848,74 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it('dismisses an unconfirmed Vault resize only after the requested size appears and keeps a portal failure', async () => {
+        const accountId = 'vault-resize-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const free = freeOnCloud([]);
+        const offerId = 'backup_vault:vault_500gb';
+        const targetBytes = 500_000_000_000;
+        let subscription = {
+            subscriptionId: 'sub_vault_resize', storageBytes: 100_000_000_000,
+            endsAt: Date.UTC(2027, 0, 15), renews: true,
+        };
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: {
+            ...free, backupVaultSubscription: subscription,
+            offers: { ...free.offers, billingReference: 'account', backupVault: [
+                { offerId: 'backup_vault:vault_100gb', storageBytes: 100_000_000_000, amountMinor: 500, currency: 'usd' },
+                { offerId, storageBytes: targetBytes, amountMinor: 1500, currency: 'usd' },
+            ] },
+        } }) });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { status: 503, body: { error: 'plan_change_unconfirmed' } });
+        homes.answer(serverId, 'POST /v1/billing/portal', { status: 503, body: { error: 'provider_unavailable' } });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatBackupVaultSubscription(subscription)));
+            sheet = await openVaultSheet(screen);
+            modal.confirm!.mockResolvedValueOnce(true);
+            await sheet.pressByTestIdAsync(`backup-vault-size:${offerId}`);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(t('planSurface.planChangeUnconfirmed')));
+            expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input)).toEqual([
+                { offerId, renewalShown: true, vaultSubscriptionId: subscription.subscriptionId },
+            ]);
+
+            subscription = { ...subscription, endsAt: Date.UTC(2027, 1, 15) };
+            await act(async () => { await refreshAccountPlan(); });
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(subscription));
+            expect(sheet.findByTestId('backup-vault-error')).toBeTruthy();
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeTruthy();
+
+            subscription = { ...subscription, storageBytes: targetBytes };
+            await act(async () => { await refreshAccountPlan(); });
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(subscription));
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+            expect.soft(sheet.findByTestId('backup-vault-error')).toBeNull();
+
+            await sheet.pressByTestIdAsync('plan-manage-vault');
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(t('planSurface.manageOpenFailed')));
+            subscription = { ...subscription, storageBytes: 100_000_000_000 };
+            await act(async () => { await refreshAccountPlan(); });
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(subscription));
+            expect(sheet.getTextContent()).toContain(t('planSurface.manageOpenFailed'));
+        } finally {
+            await sheet?.unmount();
+            await screen.unmount();
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
     it('reviews the current Vault when another device subscribes after Plans opens', async () => {
         const accountId = 'stale-vault-plan';
         const offerId = 'backup_vault:vault_500gb';
@@ -903,7 +971,7 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it.each(['verified email', 'unverified email', 'pending receipt and unverified email', 'settled receipt before Vault publication', 'refused receipt'] as const)(
+    it.each(['verified email', 'unverified email', 'pending receipt and unverified email', 'settled receipt before Vault publication', 'failed check before Vault publication', 'refused receipt'] as const)(
         'checks a returning Backup Vault checkout once with %s',
         async (scenario) => {
             const accountId = 'vault-return-account';
@@ -924,7 +992,7 @@ describe('PlanSupporterScreen', () => {
                 { offerId: 'backup_vault:vault_100gb', storageBytes: 100_000_000_000, amountMinor: 500, currency: 'usd', region: 'eu-central-003' },
             ] } };
             const paidVault = {
-                subscriptionId: 'sub_returned_vault', storageBytes: 500_000_000_000,
+                subscriptionId: 'sub_returned_vault', storageBytes: 100_000_000_000,
                 endsAt: Date.UTC(2027, 0, 15), renews: true,
             };
             let subscription: AccountPlanResponseV1['backupVaultSubscription'];
@@ -938,10 +1006,12 @@ describe('PlanSupporterScreen', () => {
                 : { status: 404, body: { error: 'checkout_unavailable' } });
             const matchesCheckout = (input: unknown) => !!input && typeof input === 'object' && 'checkoutId' in input
                 && input.checkoutId === checkoutId;
-            const waitingForVault = scenario === 'pending receipt and unverified email' || scenario === 'settled receipt before Vault publication';
+            const failedCheck = scenario === 'failed check before Vault publication';
+            const waitingForVault = scenario === 'pending receipt and unverified email' || scenario === 'settled receipt before Vault publication' || failedCheck;
             let laterReceipt = false;
             homes.answer(serverId, 'POST /v1/billing/refresh', {
                 select: (input) => {
+                    if (failedCheck) return { respondAfter: receipt.promise, status: 503, body: { error: 'provider_unavailable' } };
                     if (waitingForVault && !laterReceipt) {
                         return { respondAfter: receipt.promise, body: { ok: true, checkoutReceipt: {
                             status: scenario === 'pending receipt and unverified email' ? 'pending' : 'settled',
@@ -1007,9 +1077,21 @@ describe('PlanSupporterScreen', () => {
 
                     if (!emailUnverified) {
                         laterReceipt = true;
+                        if (failedCheck) {
+                            expect(sheet.getTextContent()).toContain(t('planSurface.vaultSheet.confirmingLead'));
+                            expect(sheet.getTextContent()).toContain(t('planSurface.checkoutUnavailable'));
+                        }
                         await sheet.pressByTestIdAsync('backup-vault-check-again');
+                        if (failedCheck) {
+                            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(t('planSurface.checkoutUnavailable')));
+                            expect(sheet.findByTestId('backup-vault-check-again')).toBeTruthy();
+                            subscription = paidVault;
+                            await act(async () => { await refreshAccountPlan(); });
+                        }
                         await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-active')).toBeTruthy());
                         expect(sheet.findByTestId('backup-vault-check-again')).toBeNull();
+                        expect(sheet.findByTestId('plan-manage-vault')).toBeTruthy();
+                        expect(sheet.findByTestId('backup-vault-error')).toBeNull();
                     }
                 } else if (scenario === 'refused receipt') {
                     await vi.waitFor(() => expect(screen.findByTestId('plan-add-on-vault')?.props.onPress).toBeTypeOf('function'));
@@ -2164,6 +2246,53 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it.each(['before', 'after'] as const)('ends an unconfirmed upgrade when the exact plan is published %s the reply', async (publication) => {
+        const changeRequests: unknown[] = [];
+        const pro = { ...yearlyPlus, id: 'pro', name: 'Pro', prices: [price(1900)] };
+        const plus = {
+            id: 'plus', name: 'Plus', via: 'account', source: 'polar', subscriptionId: 'sub-plus',
+            endsAt: Date.UTC(2027, 11, 12), renews: true, graceEndsAt: null, overdue: false, interval: 'month',
+        } satisfies NonNullable<AccountPlanResponseV1['plan']>;
+        const upgraded = { ...plus, id: 'pro', name: 'Pro' };
+        let current: NonNullable<AccountPlanResponseV1['plan']> = plus;
+        const cleanup = await bindPlanCheckout(() => ({ ...freeOnCloud([yearlyPlus, pro]), plan: current }),
+            changeRequests, undefined, [], { change: () => {
+                if (publication === 'before') current = upgraded;
+                return { status: 503, body: { error: 'plan_change_unconfirmed' } };
+            } });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        const onClose = vi.fn();
+        let review: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-cta-pro')).not.toBeNull());
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-cta-pro');
+            const sheet = sheetSince(before);
+            const { PlanUpgradeSheet } = await import('@/components/plans/offer/PlanUpgradeSheet');
+            review = await renderScreen(
+                <ModalChromeHost>{setChrome => <PlanUpgradeSheet {...sheet as React.ComponentProps<typeof PlanUpgradeSheet>} setChrome={setChrome} onClose={onClose} />}</ModalChromeHost>,
+            );
+            modal.alert!.mockClear();
+            await review.pressByTestIdAsync('plan-upgrade-confirm');
+            if (publication === 'after') {
+                await vi.waitFor(() => expect(review!.getTextContent()).toContain(t('planSurface.planChangeUnconfirmed')));
+                current = { ...upgraded, interval: 'year' };
+                await act(async () => { await refreshAccountPlan(); });
+                expect(onClose).not.toHaveBeenCalled();
+                expect(review.getTextContent()).toContain(t('planSurface.planChangeUnconfirmed'));
+                current = upgraded;
+                await act(async () => { await refreshAccountPlan(); });
+            }
+            await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+            expect(modal.alert!.mock.calls).toEqual([[t('planInterval.planChanged')]]);
+            expect(changeRequests).toHaveLength(1);
+        } finally {
+            await review?.unmount();
+            await screen.unmount();
+            await cleanup();
+        }
+    });
+
     it.each(['year', 'month'] as const)('refreshes a stale Keep %s before the next priced switch', async interval => {
         const next = interval === 'year' ? 'month' : 'year';
         const changeRequests: unknown[] = [];
@@ -2196,6 +2325,38 @@ describe('PlanSupporterScreen', () => {
             expect(sheetSince(before)).toMatchObject({ interval, billedInterval: next, intent: 'change' });
             expect(changeRequests).toHaveLength(1);
             await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    it('retires a failed Keep notice when the same subscription drops the pending interval', async () => {
+        const requested = {
+            id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12),
+            subscriptionId: 'sub-plus', renews: true, graceEndsAt: null, overdue: false, interval: 'year', nextInterval: 'month',
+        } satisfies NonNullable<AccountPlanResponseV1['plan']>;
+        let current: NonNullable<AccountPlanResponseV1['plan']> = requested;
+        const cleanup = await bindPlanCheckout(() => ({ ...freeOnCloud([yearlyPlus]), plan: current }),
+            [], undefined, [], { change: () => ({ status: 502, body: { error: 'plan_change_unconfirmed' } }) });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            try {
+                await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-switch-interval')).not.toBeNull());
+                await screen.pressByTestIdAsync('plan-ladder-switch-interval');
+                await vi.waitFor(() => expect(screen.findHostByTestId('plan-inline-error')).not.toBeNull());
+
+                current = { ...requested, subscriptionId: 'sub-other', nextInterval: undefined };
+                await act(async () => refreshAccountPlan());
+                expect(screen.findHostByTestId('plan-ladder-switch-interval')).toBeNull();
+                expect(screen.findHostByTestId('plan-inline-error')).not.toBeNull();
+
+                current = { ...requested, nextInterval: undefined };
+                await act(async () => refreshAccountPlan());
+                expect(screen.findHostByTestId('plan-ladder-switch-interval')).toBeNull();
+                expect(screen.findHostByTestId('plan-inline-error')).toBeNull();
+            } finally {
+                await screen.unmount();
+            }
         } finally {
             await cleanup();
         }
@@ -3056,8 +3217,8 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { select: () => ({
             body: !cancelled ? withSubscription(running) : hidden
-                ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, renews: false }] }
-                : { ...member, plan: { ...member.plan!, renews: false } },
+                ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, subscriptionId: running, renews: false }] }
+                : { ...member, plan: { ...member.plan!, subscriptionId: running, renews: false } },
         }) });
         homes.answer(serverId, `POST ${BILLING_PLAN_CANCEL_PATH_V1}`, { select: () => {
             // The subscription shown first is gone by the time its cancellation arrives.
@@ -3065,8 +3226,7 @@ describe('PlanSupporterScreen', () => {
                 running = 'sub_running';
                 return { status: 404, body: { error: 'plan_cancel_unavailable' } };
             }
-            cancelled = true;
-            return { body: { status: 'scheduled' } };
+            return { status: 502, body: { error: 'provider_unavailable' } };
         } });
         const cancels = () => homes.requestsFor(BILLING_PLAN_CANCEL_PATH_V1);
         try {
@@ -3105,6 +3265,14 @@ describe('PlanSupporterScreen', () => {
 
             modal.confirm!.mockResolvedValueOnce(true);
             await screen.pressByTestIdAsync(manageRow);
+            await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.cancelPlanFailed')));
+            cancelled = true;
+            running = 'sub_other';
+            await act(async () => refreshAccountPlan());
+            expect(texts(screen.root)).toContain(t('planSurface.cancelPlanFailed'));
+
+            running = 'sub_running';
+            await act(async () => refreshAccountPlan());
             await vi.waitFor(() => {
                 const current = getAccountPlanEntry().data;
                 expect(hidden ? current?.personalSubscriptions?.[0]?.renews : current?.plan?.renews).toBe(false);
@@ -3112,7 +3280,7 @@ describe('PlanSupporterScreen', () => {
             });
             expect(cancels()).toEqual(['sub_shown', 'sub_running'].map(subscriptionId =>
                 expect.objectContaining({ serverId, method: 'POST', input: { subscriptionId } })));
-            expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
+            expect(screen.findHostByTestId('plan-inline-error')).toBeNull();
 
             // With nothing left to cancel, the same refusal says why instead of inviting another try.
             await screen.pressByTestIdAsync(manageRow);

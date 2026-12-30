@@ -989,6 +989,42 @@ describe('Team seat review sheet', () => {
     }
   });
 
+  it('retires the plan requirement after the Team starts paying without a checkout open in this sheet', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const unavailable = planEnded({ checkoutAvailable: false });
+    harness.answer(serverId, SEATS_PATH, { body: unavailable });
+    harness.answer(serverId, DECIDE_PATH, { status: 409, body: {
+      error: 'team_seat_request_conflict', details: { reason: 'active_team_subscription_required' },
+    } });
+    const { screen, chrome, footer } = await openRequestReview(serverId, unavailable);
+    try {
+      await footer(rendered => rendered.pressByTestIdAsync('team-seat-review-confirm'));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.activePlanNeeded'));
+
+      const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+      const publishSeats = async (value: TeamSeatsV1) => {
+        harness.answer(serverId, SEATS_PATH, { body: value });
+        await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+      };
+      await publishSeats(planEnded());
+      await vi.waitFor(async () => expect(await footer(ids)).toContain('team-seat-review-start-plan'));
+      expect(chrome().subtitle).toBe('teams.billing.activePlanNeeded');
+
+      const paid = seats({ freeSeats: 0, paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0 });
+      await publishSeats(paid);
+      await vi.waitFor(async () => expect(await footer(ids)).toContain('team-seat-review-confirm'));
+      expect(screen.getTextContent()).toContain('teams.billing.activePlanNeeded');
+
+      await publishSeats(seats({ ...paid, nextBillSeatCount: 2, nextSeatBuysSeat: true, nextSeatDueNowMinor: 2400 }));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.aboutAmount(amount=$24)'));
+      expect(screen.findHostByTestId('team-seat-review-receipt')).toBeTruthy();
+      expect(screen.getTextContent()).not.toContain('teams.billing.activePlanNeeded');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('says Beta full where a Team without a plan can start none', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     const full = planEnded({ checkoutAvailable: false, full: true });

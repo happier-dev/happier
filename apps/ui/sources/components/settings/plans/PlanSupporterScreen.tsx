@@ -95,6 +95,31 @@ type ReturnedVaultCheckout = Readonly<{
 
 type ProjectedPlan = AccountPlanResponseV1['plan'];
 
+type RequestedPlanChange = Readonly<{
+    scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
+}> & (
+    | Readonly<{ kind: 'cancel'; subscriptionId: string }>
+    | Readonly<{ kind: 'keep'; source: NonNullable<BillingPlanChangeInputV1['reviewedSource']> }>
+);
+type InlinePlanError = string | (RequestedPlanChange & Readonly<{ message: string }>);
+
+function hasAppliedPlanChange(
+    change: RequestedPlanChange,
+    effectiveWebPlan: ProjectedPlan,
+    webSubscriptions: ReturnType<typeof readWebManageSubscriptions>,
+): boolean {
+    if (change.kind === 'keep') {
+        return effectiveWebPlan?.subscriptionId === change.source.subscriptionId
+            && effectiveWebPlan.id === change.source.planId
+            && (effectiveWebPlan.interval ?? 'month') === change.source.interval
+            && effectiveWebPlan.nextInterval === undefined;
+    }
+    const hasEndedRenewal = (plan: Pick<NonNullable<ProjectedPlan>, 'subscriptionId' | 'renews'>) =>
+        plan.subscriptionId === change.subscriptionId && plan.renews === false;
+    return (effectiveWebPlan !== null && hasEndedRenewal(effectiveWebPlan))
+        || webSubscriptions.some(plan => plan.source === 'polar' && hasEndedRenewal(plan));
+}
+
 function sameCheckoutPlanPublication(previous: ProjectedPlan, current: NonNullable<ProjectedPlan>): boolean {
     return previous?.id === current.id && previous.via === current.via && previous.source === current.source
         && previous.interval === current.interval && previous.endsAt === current.endsAt;
@@ -241,7 +266,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const currentCheckout = React.useRef(pendingCheckout);
     currentCheckout.current = pendingCheckout;
     const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
-    const [inlineError, setInlineError] = React.useState<string | null>(null);
+    const [inlineError, setInlineError] = React.useState<InlinePlanError | null>(null);
     const [checking, setChecking] = React.useState(false);
     const [chosenInterval, setChosenInterval] = React.useState<PlanInterval | null>(null);
 
@@ -390,6 +415,14 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     const effectiveWebPlan = projectedPlan?.via === 'account' && projectedPlan.source === 'polar' ? projectedPlan : null;
     const webSubscriptions = paidPlans ? readWebManageSubscriptions(data) : [];
+    const planChangeError = typeof inlineError === 'string' ? null : inlineError;
+    const retirePlanChangeError = planChangeError !== null && (!planChangeError.scope.isCurrent()
+        || (entry.status === 'ready' && hasAppliedPlanChange(planChangeError, effectiveWebPlan, webSubscriptions)));
+    React.useEffect(() => {
+        if (retirePlanChangeError) setInlineError(error => error === planChangeError ? null : error);
+    }, [planChangeError, retirePlanChangeError]);
+    const inlineErrorMessage = typeof inlineError === 'string' ? inlineError
+        : retirePlanChangeError ? null : inlineError?.message;
     // A Vault without another web plan is managed in its own sheet.
     const vaultManagesPolar = Boolean(data?.backupVaultSubscription) && hostedCheckout
         && !effectiveWebPlan && !webSubscriptions.some(plan => plan.source === 'polar');
@@ -422,7 +455,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
         });
         if (!scope.isCurrent()) return;
-        if (!cancelled.ok) setInlineError(formatPlanCancelActionError(cancelled.errorCode));
+        if (!cancelled.ok) setInlineError({ kind: 'cancel', subscriptionId, scope, message: formatPlanCancelActionError(cancelled.errorCode) });
         // Also after a refusal: the subscription shown may be gone and another one running.
         await refreshAccountPlan();
     }, [actions, effectiveWebPlan]);
@@ -657,9 +690,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const currentColumn = ladder.find((column) => column.current) ?? null;
     const endedOwnPlanId = planStanding.state === 'ended' && planStanding.plan.via === 'account' ? planStanding.plan.id : null;
     const endedColumn = ladder.find((column) => column.id === endedOwnPlanId);
-    const reportCheckout = (result: PlanUpgradeConfirmation) => {
+    const reportCheckout = (result: PlanUpgradeConfirmation, change?: RequestedPlanChange) => {
         if (result !== 'opened' && result !== 'changed' && result !== 'store_pending') {
-            setInlineError(formatPlanCheckoutError(typeof result === 'object' ? result.kind : result));
+            const message = formatPlanCheckoutError(typeof result === 'object' ? result.kind : result);
+            setInlineError(change ? { ...change, message } : message);
         }
     };
     // The switch exists only where a plan has a yearly price; it opens on how the person already pays.
@@ -690,6 +724,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             ending: data.plan?.renews === false,
             billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store')
                 : hostedCheckout ? HOSTED_CHECKOUT_SELLER : null,
+            ...(checkoutScope && reviewedSource ? {
+                reviewedChange: { scope: checkoutScope, subscriptionId: reviewedSource.subscriptionId },
+            } : {}),
             ...(checkoutScope && loadEstimate && changeSubscription ? {
                 estimateScope: checkoutScope,
                 loadSwitchEstimate: (period: PlanInterval, signal: AbortSignal) => loadEstimate(chosenId, period, signal),
@@ -713,7 +750,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         if (!planId) return;
         // Keeping the period they already pay only drops the change that was waiting: nothing to weigh up first.
         if (period === billedInterval) {
-            void startCheckout(planId, period, undefined, true, undefined, undefined, 'keep', reviewedSource).then(reportCheckout);
+            const scope = captureActiveServerAccountScopeLifetime();
+            const change: RequestedPlanChange | undefined = scope && reviewedSource
+                ? { kind: 'keep', source: reviewedSource, scope }
+                : undefined;
+            void startCheckout(planId, period, scope, true, undefined, undefined, 'keep', reviewedSource)
+                .then(result => reportCheckout(result, change));
         } else {
             choosePlan(planId, period);
         }
@@ -1011,8 +1053,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     )}
                 </ItemGroup>
             ) : null}
-            {inlineError ? (
-                <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineError}</Text></BareSectionContent></ItemGroup>
+            {inlineErrorMessage ? (
+                <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineErrorMessage}</Text></BareSectionContent></ItemGroup>
             ) : null}
 
             {props.supporter && hasPack ? (
