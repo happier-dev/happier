@@ -295,9 +295,9 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                             lastDigest = digest;
                             input.deliver(invalidatedEvent(subscriptionId, digest));
                         }
-                    } else {
-                        // A parked local entry has released its value. Its next
-                        // visible value is an invalidation, even with equal bytes.
+                    } else if (snapshot.pending === 'idle') {
+                        // A parked local entry has released its value. A pending
+                        // admission is only checking access to the same entry.
                         lastDigest = undefined;
                     }
                 }, true);
