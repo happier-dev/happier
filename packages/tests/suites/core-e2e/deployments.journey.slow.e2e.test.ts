@@ -1,4 +1,7 @@
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'vitest';
+import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
+import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -12,16 +15,26 @@ import { prepareOwnServerDeploymentJourney, runOwnServerDeploymentJourney, runOw
 import { runFreshDeploymentSourceSmoke } from '../../src/scenarios/deployments.scenario';
 
 const run = createRunDirs({ runLabel: 'deployment-journey' });
+const brokeredVercelJourney = 'Team Vercel broker serves a different requester from deployment to Delete with Domain';
 
 describe('deployment journeys through CLI Actions, PostgreSQL Home and native daemon', () => {
   let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
   let fixture: TeamSetupFFixture | undefined;
-  beforeEach(async context => {
+  async function startFixture(testDir: string) {
+    const postgresStartedAt = performance.now();
+    console.info('[deployment fixture] Starting PostgreSQL');
     postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+    const homeStartedAt = performance.now();
+    console.info(`[deployment fixture] PostgreSQL ready in ${Math.round(homeStartedAt - postgresStartedAt)} ms. Starting Home`);
     const measure = process.env.HAPPIER_P03_JOURNEY_COST === '1';
-    fixture = await startTeamSetupFFixture({ testDir: run.testDir(context.task.name),
+    fixture = await startTeamSetupFFixture({ testDir,
       dbProvider: 'postgres', observeActionRequests: measure, advertiseRequestObservationEndpoint: measure,
       serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl } });
+    console.info(`[deployment fixture] Home ready in ${Math.round(performance.now() - homeStartedAt)} ms`);
+    return fixture;
+  }
+  beforeEach(async context => {
+    if (context.task.name !== brokeredVercelJourney) await startFixture(run.testDir(context.task.name));
   });
   afterEach(async () => { try { await fixture?.stop(); } finally { await postgres?.stop(); fixture = undefined; postgres = undefined; } });
   it.each(['vercel', 'cloudflare'] as const)('%s Connect to deployment settlement, Domain Add/Verify and teardown proof', async provider => {
@@ -30,10 +43,15 @@ describe('deployment journeys through CLI Actions, PostgreSQL Home and native da
     try { await runDeploymentProviderJourney(fixture, provider, boundary); }
     finally { await boundary.stop(); }
   });
-  it('Team Vercel broker serves a different requester from deployment to Delete with Domain', async context => {
-    if (!fixture) throw new Error('Deployment journey fixture did not start');
+  it(brokeredVercelJourney, async context => {
+    const testDir = run.testDir(context.task.name);
+    const { addonPath } = await ensureProductionIrohNodeAddon({ testDir });
+    for (const app of ['cli', 'server']) {
+      stageProductionIrohNodeAddonForConsumer({ sourceAddonPath: addonPath, consumerDir: join(repoRootDir(), 'apps', app) });
+    }
+    const brokerFixture = await startFixture(testDir);
     const boundary = await startDeploymentProvidersHttp();
-    try { await runBrokeredVercelDeploymentJourney(fixture, boundary, run.testDir(context.task.name)); }
+    try { await runBrokeredVercelDeploymentJourney(brokerFixture, boundary, testDir); }
     finally { await boundary.stop(); }
   });
   describe('Neon', () => {

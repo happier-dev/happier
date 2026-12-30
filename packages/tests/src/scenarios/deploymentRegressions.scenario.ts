@@ -6,7 +6,6 @@ import { expect } from 'vitest';
 import { captureUiSavedSecretUpdate, connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
-import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -17,6 +16,8 @@ import { buildCatalogAppTemplateBindings, DeploymentTemplateInstantiateInputV1Sc
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
+import { readSavedSecretCatalogLabelsInContext } from '../../../../apps/ui/sources/sync/api/account/apiSavedSecretCatalog';
+import { captureLazyActionAccountContext } from '../../../../apps/ui/sources/sync/ops/actions/actionAccountContext';
 import { createSavedSecretResource } from '../../../../apps/ui/sources/sync/ops/settings/savedSecretResourceOperations';
 import { runTeamAction, TeamActionApprovalPendingError } from '../../../../apps/ui/sources/sync/ops/teams/teamActionClient';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
@@ -75,11 +76,13 @@ export async function runAgentAskDeploymentRegression(fixture: TeamSetupFFixture
           executionOriginV1: { authority: 'account_automation', surface: 'agent', caller: agent.actionCaller } });
         expect(request.execution).toBeUndefined();
       }
-      const listed = await ui.execute('secrets.shared.list', {}, person);
-      expect(listed).toMatchObject({ ok: true });
-      if (!listed.ok) throw new Error(`Saved Secret post-Ask read failed (${listed.errorCode})`);
-      expect(SharedSavedSecretListOutputV1Schema.parse(listed.result).resources)
-        .toContainEqual(expect.objectContaining({ ref: secret.resourceRef, name: 'Original deployment credential', revision: secret.revision }));
+      const readContext = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+      try {
+        const listed = await readSavedSecretCatalogLabelsInContext(readContext);
+        if (!listed.ok) throw new Error(`Saved Secret post-Ask read failed (${listed.failure.code})`);
+        expect(listed.resources).toContainEqual(expect.objectContaining({ ref: secret.resourceRef,
+          name: 'Original deployment credential', revision: secret.revision }));
+      } finally { readContext.dispose(); }
       const unchangedTeam = await ui.execute('teams.get', { v: 1, teamId: team.id }, person);
       expect(unchangedTeam).toMatchObject({ ok: true, result: { id: team.id, name: team.name } });
     } finally { secretUpdate.dispose(); }

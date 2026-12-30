@@ -1,3 +1,4 @@
+import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { connectFreshVercelThroughDeploymentUi, connectUiPersonActionClient } from '@happier-tests/ui-action-client';
@@ -17,6 +18,7 @@ import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/pr
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentTargetLinkContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { readFiniteActionOperationAddress, readFiniteActionOutcome } from '../../../../apps/cli/src/cli/actions/finiteOutcome';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
 import type { DeploymentJourneyProvider, DeploymentProvidersHttp } from '../testkit/deploymentProvidersHttp';
@@ -57,6 +59,20 @@ function deploymentProviderInvoker({ account, machine }: PreparedDeploymentProvi
   };
 }
 
+async function settleProviderDeployment<Input extends { serverId: string; environmentId: string }>(
+  invoke: ReturnType<typeof deploymentProviderInvoker>, machine: PreparedDeploymentProviderAccount['machine'], input: Input,
+  context?: Parameters<ReturnType<typeof deploymentProviderInvoker>>[2]) {
+  const submitted = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', input, context));
+  if (!submitted.ok || !('kind' in submitted)) return submitted;
+  // The pending receipt carries the daemon's enrolled profile ID. The requester routes through the Home identity.
+  const operation = await readFiniteActionOperationAddress({ serverId: machine.cliServerId }, submitted);
+  if (!operation || operation.machineId !== machine.target.machineId) throw new Error('Pending Deploy omitted its controller operation address');
+  const observationInput = { ...operation, serverId: input.serverId, environmentId: input.environmentId, waitForTerminal: true };
+  return DeploymentReceiptResultV1Schema.parse(await readFiniteActionOutcome({
+    actionId: 'action.operations.get', input: observationInput, result: await invoke('action.operations.get', observationInput, context),
+  }));
+}
+
 /** Starts before the credential exists. Both setup and provider verification use
  * public Actions rather than injecting a credential or prepared provider result. */
 export async function runFreshDeploymentProviderConnect(fixture: TeamSetupFFixture,
@@ -91,7 +107,9 @@ export async function runFreshDeploymentProviderConnect(fixture: TeamSetupFFixtu
         attemptId: begun.attemptId, expectedConfigurationRevision: configuration.revision,
       }));
     }
-    expect(begun, `${provider} Connect must reach its manual credential continuation${'code' in begun ? ` (${begun.code})` : ''}`)
+    const diagnostic = begun.status === 'unavailable' ? PluginDiagnosticDataV1Schema.safeParse(begun.diagnostic) : undefined;
+    const refusal = 'code' in begun ? ` (${begun.code}${diagnostic?.success ? `: ${diagnostic.data.message}` : ''})` : '';
+    expect(begun, `${provider} Connect must reach its manual credential continuation${refusal}`)
       .toMatchObject({ status: 'awaitingManual' });
     if (begun.status !== 'awaitingManual') throw new Error(`${provider} Connect did not await credentials (${begun.status})`);
     const connected = ConnectedAccountAttemptResponseSchema.parse(await invoke('connectedServices.authentication.submitManual', {
@@ -168,7 +186,7 @@ async function prepareProviderEnvironment(fixture: TeamSetupFFixture, provider: 
 export async function runDeploymentProviderJourney(fixture: TeamSetupFFixture, provider: 'vercel' | 'cloudflare', boundary: DeploymentProvidersHttp) {
   const prepared = await prepareProviderEnvironment(fixture, provider, boundary);
   const { invoke, address, deploy } = prepared;
-  const deployed = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', deploy));
+  const deployed = await settleProviderDeployment(invoke, prepared.machine, deploy);
   expect(deployed).toMatchObject({ ok: true });
   if (!deployed.ok || !('deploymentId' in deployed)) throw new Error(`${provider} deployment admission did not produce a receipt`);
   const observed = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.receipts.observe', { ...address, deploymentId: deployed.deploymentId }));
@@ -282,12 +300,12 @@ export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixt
   const deploy = async (sha: string) => {
     const requestKey = randomUUID();
     boundary.holdNextVercelDeployment();
-    const settlement = invoke('deployments.deploy', {
+    const settlement = settleProviderDeployment(invoke, machine, {
       ...address, targetLinkId: link.targetLinkId, sourceMethod: 'gitIntegration', requestKey,
       sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha },
-    }, { signal: lifetime.signal }).then(value => DeploymentReceiptResultV1Schema.parse(value));
-    // The deploy call waits for settlement. History makes its admitted receipt
-    // available while the vendor still reports BUILDING.
+    }, { signal: lifetime.signal });
+    // History shows the admitted receipt while the operation is still settling
+    // and the provider reports BUILDING.
     let deploymentId: string | undefined;
     await Promise.race([settlement.then(() => {
       throw new Error('Brokered deployment settled before the provider was released');

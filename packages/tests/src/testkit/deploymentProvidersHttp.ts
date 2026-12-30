@@ -1,10 +1,8 @@
-import { createRequire } from 'node:module';
 import { routeDeploymentProviderHttp } from './deploymentProvidersHttpPreload.mjs';
 import { startConnectedAccountTlsRecordingProxy } from './providers/connectedAccountTlsRecordingProxy';
 
 export type DeploymentJourneyProvider = 'vercel' | 'cloudflare' | 'neon';
 
-const undici: typeof import('undici') = createRequire(new URL('../../../../apps/cli/package.json', import.meta.url))('undici/index.js');
 const providerHosts = new Set(['api.vercel.com', 'api.cloudflare.com', 'console.neon.tech', 'ep-journey.neon.tech',
   'api.supabase.com']);
 
@@ -204,14 +202,10 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
       throw new Error(`Unexpected provider HTTP: ${method} ${url.hostname}${path}`);
     },
   });
-  let stopRouting: Awaited<ReturnType<typeof routeDeploymentProviderHttp>>;
-  try { stopRouting = await routeDeploymentProviderHttp({ proxyUrl: proxy.url, caPath: proxy.caCertPath, hosts: [...providerHosts] }); }
+  let routing: Awaited<ReturnType<typeof routeDeploymentProviderHttp>>;
+  try { routing = await routeDeploymentProviderHttp({ proxyUrl: proxy.url, caPath: proxy.caCertPath, hosts: [...providerHosts] }); }
   catch (error) { await proxy.stop(); throw error; }
-  return { vercel, cloudflare, neon, supabase, managedBranches, entries: proxy.entries,
-    async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-      // UI and native Account hosts share the same third-party HTTPS vectors.
-      return await undici.fetch(String(input), init as Parameters<typeof undici.fetch>[1]) as unknown as Response;
-    },
+  return { vercel, cloudflare, neon, supabase, managedBranches, entries: proxy.entries, fetch: routing.fetch,
     env: { HAPPIER_E2E_DEPLOYMENT_PROVIDER_PROXY: proxy.url, HAPPIER_E2E_DEPLOYMENT_PROVIDER_CA: proxy.caCertPath,
       HAPPIER_E2E_DEPLOYMENT_PROVIDER_HOSTS: JSON.stringify([...providerHosts]),
       HTTPS_PROXY: proxy.url, https_proxy: proxy.url, HTTP_PROXY: proxy.url,
@@ -231,7 +225,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
     /** Supabase answers the next read with 429. */
     rejectNextManagedQuery() { rejectNextManagedQuery = true; },
     async stop() {
-      try { await stopRouting(); } finally { await proxy.stop(); }
+      try { await routing.stop(); } finally { await proxy.stop(); }
     },
   };
 }
