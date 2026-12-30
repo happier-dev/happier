@@ -168,7 +168,15 @@ function inspectArtifactHtmlDocumentV1(
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
   const textEncoder = new TextEncoder();
   const encodeText = (value: string): string => discovery ? '' : encodeBase64(textEncoder.encode(value));
-  const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
+  let ownColors = false;
+  let supportsBothSchemes = false;
+  const text = (path: string): string => {
+    const file = bundle.files[path];
+    const decoded = textDecoder.decode(decodeBase64(file.contentBase64));
+    if (file.mime.toLowerCase() === 'text/css') ownColors ||= OWN_COLOR.test(decoded);
+    supportsBothSchemes ||= LIGHT_AND_DARK.test(decoded);
+    return decoded;
+  };
   // Physical names are not URL references. Escape URL metacharacters exactly
   // once while retaining the browser's spelling for ordinary path characters.
   const virtualUrl = (path: string): string => new URL(path.replace(/[%#?]/gu, character => encodeURIComponent(character)), BUNDLE_ORIGIN + '/').href;
@@ -431,7 +439,6 @@ function inspectArtifactHtmlDocumentV1(
   // Materialize all files once for runtime resource reads as well as static
   // references. Module identities are virtual URLs; maps preserve cycles.
   for (const path of Object.keys(bundle.files)) assetUrl(virtualUrl(path), bundle.entrypoint);
-  let ownColors = Object.entries(bundle.files).some(([path, file]) => file.mime.toLowerCase() === 'text/css' && OWN_COLOR.test(text(path)));
   for (const element of elements) {
     let scriptNonce: string | undefined;
     // The import map already carries every file. A page module imports that copy: its own data: address would
@@ -508,8 +515,7 @@ function inspectArtifactHtmlDocumentV1(
   // about light and dark is a light page, on white paper, as its author saw it. An author's own choice stands.
   const authored = head.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'meta'
     && attr(node, 'name')?.toLowerCase() === 'color-scheme');
-  const light = ownColors && !Object.entries(bundle.files).some(([path, file]) => (path === bundle.entrypoint
-    || file.mime.toLowerCase() === 'text/css' || JAVASCRIPT_MIMES.has(file.mime.toLowerCase())) && LIGHT_AND_DARK.test(text(path)));
+  const light = ownColors && !supportsBothSchemes;
   const colorScheme = authored ? (BOTH_SCHEMES.test(attr(authored, 'content') ?? '') ? FOLLOW_VIEWER_THEME : '')
     : light ? '<meta name="color-scheme" content="light">'
       : '<meta name="color-scheme" content="light dark">' + FOLLOW_VIEWER_THEME;
