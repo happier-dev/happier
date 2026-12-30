@@ -115,6 +115,7 @@ import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceConte
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useAccountInventoryDemand, useServerScopedMachineName } from '@/sync/store/hooks';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { projectApprovalArtifactAccountActor } from '@/sync/domains/artifacts/approvalArtifactAccountActor';
@@ -1089,9 +1090,9 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       context={sessionContext}
       contextFacts={sessionContextFacts}
       homeName={approvalHomeName}
-      // A Home this device knows but that has no name is "This Home", never its address. A Home it does
+      // An unnamed Home is "This Home" only while it is in front, as in the Inbox row. A Home this device does
       // not know (or can no longer route to) cannot be named, so its exact identity waits in Technical details.
-      homeDisplayId={approvalHomeKnown ? t('settingsAccount.thisHomeTitle') : null}
+      homeDisplayId={approvalHomeKnown && approvalServerId ? resolveHomeListDisplayLabel(getServerProfileById(approvalServerId), approvalServerId) : null}
       requesterSessionId={askingSessionId}
       requesterStatus={requesterStatus}
       requesterAgentId={parsed.request.createdBy.agentId ?? null}

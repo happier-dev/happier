@@ -1,6 +1,6 @@
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
-import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayName, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
@@ -20,18 +20,16 @@ export function resolveApprovalHomeName(
 }
 
 /**
- * The Home as a sentence names it: its own name, else "this Home" for a Home this device is signed in
- * to but never named, else null for a Home this device has no profile for.
+ * The Home as a sentence names it: its own name, else "this Home" for the Home in front that was never
+ * named and the address for another one, else null for a Home this device has no profile for.
  */
 export function resolveApprovalHomeSentenceName(
   serverId: string | null | undefined,
 ): string | null {
   const id = serverId?.trim();
   if (!id) return null;
-  return (
-    resolveApprovalHomeName(id) ??
-    (getServerProfileById(id) ? t('settingsAccount.thisHome') : null)
-  );
+  const profile = getServerProfileById(id);
+  return profile ? resolveHomeSentenceLabel(profile, id) : null;
 }
 
 /**
