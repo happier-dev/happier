@@ -88,8 +88,10 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
             </View>
         );
     }
+    const { onWheel, ...pageHandlers } = page.handlers;
     return page.provide(
-        <ScrollView ref={scrollRef} style={page.style} contentContainerStyle={styles.content} {...page.handlers}>
+        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={styles.content} {...pageHandlers}
+            {...(onWheel ? { onWheel } as object : {})}>
             <View style={styles.tabs}>
                 <SegmentedTabBar
                     testIDPrefix="session-work-wide-view"

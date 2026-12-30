@@ -17,7 +17,12 @@ export function registerSessionWorkTimelineRoute(app: Fastify) {
                 after: z.optional(z.string().check(z.minLength(1))),
                 limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(SESSION_LIST_PAGE_MAX_LIMIT)), SESSION_LIST_PAGE_DEFAULT_LIMIT),
             }),
-            response: { 200: SessionWorkTimelinePageV1Schema },
+            response: {
+                200: SessionWorkTimelinePageV1Schema,
+                403: z.strictObject({ error: z.literal('team_authentication_required') }),
+                404: z.strictObject({ error: z.literal('Session not found') }),
+                503: z.strictObject({ error: z.literal('team_authentication_unavailable') }),
+            },
         },
     }, async (request, reply) => {
         const result = await readSessionWorkTimeline({
