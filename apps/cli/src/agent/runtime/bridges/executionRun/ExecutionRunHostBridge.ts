@@ -66,6 +66,8 @@ import { createAccountKeyProofRequiredFailure } from '@happier-dev/protocol/sess
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
   executionRunChildSelectionNeedsAppliedParent, isExecutionRunNativeAutomaticModelSelection, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, ExecutionRunUserTranscriptDirective, ExecutionRunBridgeLifecycleHookEventIdV1, ExecutionRunListRequest, ExecutionRunListResponse, ExecutionRunPublicState, ExecutionRunStartRequest, ExecutionRunResultContractV1, TeamCredentialProviderModelSelectionV1, SessionRunPromptReadActionIdV1, SessionRunPromptContextV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
@@ -2586,7 +2588,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const broughtContent = run?.broughtStartContent;
     const broughtMcpOperation = broughtContent?.mcp
       ? workflow?.savedSecretOperationContext ?? starter?.savedSecretOperationContext : undefined;
-    const accountSnapshotResolver = usesSessionAccount
+    // The pinned Session service opens the selected Provider for this admitted Account.
+    const attachedReviewBinding = attachedRequester?.binding;
+    const attachedReviewProviderScope = opts.providerLaunch && opts.modelSelection && isSessionModelRefSourceBound(opts.modelSelection)
+      && attachedReviewBinding && isAdmittedReviewStartBindingV1(attachedReviewBinding)
+      ? resolveAccountSettingsScopeKeyForAccount(attachedReviewBinding.accountId)
+      : undefined;
+    const accountSnapshotResolver = attachedReviewProviderScope
+      ? Object.assign(async () => null, { admittedAccountScopeKey: attachedReviewProviderScope })
+      : usesSessionAccount
       ? (launchAuthority !== 'requester' || carriesRequester ? sessionAccountSnapshotResolver : undefined)
       : requesterCustody ? Object.assign(async () => requesterCustody.savedSecretOperationContext.readSnapshot(), {
         readOperationContext: () => requesterCustody.savedSecretOperationContext,
