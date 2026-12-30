@@ -14,6 +14,7 @@ import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATE
 import type { RestrictedStartSecretRevisionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -36,6 +37,8 @@ export type SavedSecretCatalogReadResult =
     | Readonly<{ ok: true; resources: readonly SavedSecretResourceMaterialV1[] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>;
 
+type SavedSecretCatalogMetadataEntries = ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'];
+
 /**
  * Catalog presentation requests metadata only; material reads retain their admitted owner below. A Home credential
  * picker selects the owner-only hosted worker consents, so only it asks the Home for them.
@@ -44,7 +47,7 @@ export async function readSavedSecretCatalogMetadataInContext(
     context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent'>,
     signal?: AbortSignal,
     selection?: Pick<SharedSavedSecretListInputV1, 'includeHostedWorkerConsents' | 'automationScopesResourceId' | 'sharedWithTeamId'>,
-): Promise<Readonly<{ ok: true; resources: ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'] }>
+): Promise<Readonly<{ ok: true; resources: SavedSecretCatalogMetadataEntries }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const query = new URLSearchParams();
     if (selection?.includeHostedWorkerConsents) query.set('includeHostedWorkerConsents', String(selection.includeHostedWorkerConsents));
@@ -66,25 +69,30 @@ export async function readSavedSecretCatalogLabelsInContext(
     context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'resolveAccountEncryption'>,
     signal?: AbortSignal,
     selection?: Parameters<typeof readSavedSecretCatalogMetadataInContext>[2],
-): ReturnType<typeof readSavedSecretCatalogMetadataInContext> {
+): Promise<Readonly<{
+    ok: true;
+    resources: SavedSecretCatalogMetadataEntries;
+    materialErrors: Readonly<Record<string, ScopedSnapshotError>>;
+}> | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const read = await readSavedSecretCatalogMetadataInContext(context, signal, selection);
     if (!read.ok) return read;
+    const materialErrors: Record<string, ScopedSnapshotError> = {};
     const projectable = read.resources.filter((entry): entry is SavedSecretCatalogEntryV1 =>
         'ref' in entry && entry.encryptionMode === 'e2ee');
-    if (projectable.length === 0) return read;
+    if (projectable.length === 0) return { ...read, materialErrors };
 
     const readableIds = projectable.flatMap(entry => {
         if (entry.materialStatus !== 'ready' || !entry.capabilities.use) return [];
         const ref = parseSavedSecretRefV1(entry.ref);
         return ref.kind === 'shared_resource' ? [ref.resourceId] : [];
     });
-    let names = new Map<string, SavedSecretCatalogEntryV1>();
+    let opened: Awaited<ReturnType<typeof materializeSavedSecretResources>> | undefined;
     if (readableIds.length > 0) {
         const encryption = (await context.resolveAccountEncryption(signal).catch(() => null))?.encryption;
         if (encryption) {
             const material = await readSavedSecretCatalogInContext(context, signal, { resourceIds: readableIds });
             if (material.ok) {
-                const opened = await materializeSavedSecretResources({
+                opened = await materializeSavedSecretResources({
                     resources: material.resources,
                     labelsOnly: true,
                     readOwnerKeys: includeHistory => encryption.readSavedSecretOwnerKeys?.(signal, includeHistory) ?? Promise.resolve([]),
@@ -93,17 +101,25 @@ export async function readSavedSecretCatalogLabelsInContext(
                         serverId: context.serverId, accountId: context.accountId, dataKeyPurpose, workClass: 'interactive', signal,
                     }),
                 });
-                names = new Map(opened.entries.map(entry => [entry.ref, entry]));
             }
         }
         signal?.throwIfAborted();
         context.assertCurrent();
     }
-    return { ok: true, resources: read.resources.map(entry => {
+    const openedEntries = new Map(opened?.entries.map(entry => [entry.ref, entry]));
+    const resources = read.resources.map(entry => {
         if (!('ref' in entry) || entry.encryptionMode !== 'e2ee') return entry;
-        const opened = names.get(entry.ref);
-        return { ...entry, name: opened?.revision === entry.revision ? opened?.name ?? null : null };
-    }) };
+        const openedEntry = openedEntries.get(entry.ref);
+        if (!openedEntry || openedEntry.revision !== entry.revision) return { ...entry, name: null };
+        const materialError = opened?.materialErrors[entry.ref];
+        if (!materialError) return { ...entry, name: openedEntry.name };
+        materialErrors[entry.ref] = materialError;
+        return {
+            ...entry, name: openedEntry.name,
+            materialStatus: openedEntry.materialStatus, capabilities: openedEntry.capabilities,
+        };
+    });
+    return { ok: true, resources, materialErrors };
 }
 
 /** One saved secret the Home may use for a consented purpose, pinned to the revision that consent was read at. */

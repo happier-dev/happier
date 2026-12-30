@@ -90,7 +90,7 @@ const loader = createScopedSnapshotLoader<Target>({
                                 entries: outcome.resources.filter(row => row.materialStatus !== 'resource_corrupt'),
                                 corruptEntries: outcome.resources.filter(row => row.materialStatus === 'resource_corrupt'),
                                 materializedSecrets: [],
-                                materialErrors: {},
+                                materialErrors: outcome.materialErrors,
                                 contents: new Map(),
                             }, observedAt: Date.now() };
                         }
