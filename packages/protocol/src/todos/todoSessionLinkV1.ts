@@ -342,7 +342,9 @@ export function matchesTodoTakeIdentityV1({ todo, key, requester, attempt }: Rea
 export function matchesTodoTakeReplayV1(input: Parameters<typeof matchesTodoTakeIdentityV1>[0] & Readonly<{
   version: number; expectedVersion: number;
 }>): boolean {
-  return input.version === input.expectedVersion + 1 && matchesTodoTakeIdentityV1(input);
+  // A retry can carry either its original CAS or a fresh read of the same active claim.
+  return (input.version === input.expectedVersion || input.version === input.expectedVersion + 1)
+    && matchesTodoTakeIdentityV1(input);
 }
 
 /** Return replays use the committed revision before consulting the active attempt or any linked evidence. */

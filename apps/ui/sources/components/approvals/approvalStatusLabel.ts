@@ -40,7 +40,8 @@ export function formatToolPermissionDecisionLabel(permission: ToolCall['permissi
     if (permission?.status === 'canceled') return formatApprovalStatusLabel('canceled');
     if (permission?.status !== 'denied') return null;
     const actor = permission.decisionActor?.kind;
-    if (actor !== 'accountUser' && actor !== 'externalHuman') return null;
+    // A reloaded transcript keeps which offered answer was given, but not by whom.
+    if (actor ? actor !== 'accountUser' && actor !== 'externalHuman' : !permission.nativeChoice) return null;
     return formatApprovalStatusLabel(permission.decision === 'abort' ? 'canceled' : 'rejected');
 }
 

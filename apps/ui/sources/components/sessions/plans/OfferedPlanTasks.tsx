@@ -18,6 +18,7 @@ export function OfferedPlanTasks({ save, count, fromEarlierPlan }: Readonly<{
     return <PlanTaskSave
         state={fromEarlierPlan && save.state.kind === 'saved' ? { ...save.state, fromEarlierPlan } : save.state}
         count={count}
+        jobTitle={count > 1 ? save.jobTitle : undefined}
         onOpen={openHref && navigate ? () => navigate(openHref) : undefined}
         onCheck={async () => { await save.check(); }}
         onSaveAsNew={async () => { await save.saveAsNew(); }}

@@ -65,6 +65,14 @@ describe('transcript tool group admission', () => {
         expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({ tool: { ...tool, name: 'Read', state } }))).toBe(true);
     });
 
+    it.each(['ExitPlanMode', 'exit_plan_mode'])('keeps an answered plan in the conversation, outside collapsed groups (%s)', name => {
+        const tool = createToolCallMessageFixture().tool;
+        for (const status of ['approved', 'denied'] as const) {
+            expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({ tool: { ...tool, name, state: 'completed',
+                permission: { id: 'plan', status } } }))).toBe(false);
+        }
+    });
+
     it('keeps malformed card metadata and an unsaved SCM result in ordinary tool disclosure', () => {
         expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({
             meta: { happier: { kind: 'plan_output.v1', payload: {} } },

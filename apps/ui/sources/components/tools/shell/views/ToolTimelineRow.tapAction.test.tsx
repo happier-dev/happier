@@ -305,6 +305,28 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(screen.getTextContent()).not.toContain('status.waitingForYourResponse');
     });
 
+    // Seen live 12-30: after a reload the stored answer names no person, and a changed plan read "Permission denied" in red.
+    it.each([
+        { name: 'a changed plan', result: JSON.stringify({ plan: 'Check tablets too' }), native: true, shown: 'session.planOutput.changed' },
+        { name: 'a declined plan', result: 'Permission denied', native: true, shown: 'approvals.status.rejected' },
+        { name: 'a declined plan without offered choices', result: 'Permission denied', native: false, shown: 'approvals.status.rejected' },
+    ])('says what the person answered to $name after a reload', async ({ result, native, shown }) => {
+        const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
+            name: 'ExitPlanMode', state: 'error', input: { plan: 'Check phones' }, result,
+            permission: { id: 'perm-plan-1', status: 'denied', ...(native ? {
+                nativeChoice: { requirementId: 'offer', choiceId: 'deny' },
+                nativeChoices: { requirementId: 'offer', source: 'claude', choices: [
+                    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+                ] },
+            } : {}) },
+        } });
+        const text = screen.getTextContent();
+        expect(text).toContain(shown);
+        expect(text).not.toContain('errors.permissionDenied');
+        expect(text).not.toContain('Deny');
+        expect(text).not.toContain('Check tablets too');
+    });
+
     it('shows a header error indicator only for failed tool rows', async () => {
         const failedScreen = await renderToolTimelineRow({
             tool: {

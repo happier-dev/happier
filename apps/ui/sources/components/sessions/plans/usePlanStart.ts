@@ -1,6 +1,5 @@
 import * as React from 'react';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errorIdentity';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type PlanStartDelivery = 'native_answer' | 'queued_native_answer' | 'queued_input' | 'delivered_input';
 /** `not_released`: the plan's Tasks weren't saved, so nothing was sent. The Tasks part says why. */
@@ -34,7 +33,7 @@ export function usePlanStart(offerKey: string | undefined, observedTurnId?: stri
             }
             return via !== 'overtaken' && via !== 'not_released';
         }, error => {
-            const state: PlanStartState = readActionErrorCodeV1(error) === RPC_ERROR_CODES.OUTCOME_UNKNOWN
+            const state: PlanStartState = isActionOutcomeUnknownErrorCodeV1(readActionErrorCodeV1(error))
                 ? { status: 'unconfirmed', error }
                 : { status: 'not_sent', error };
             if (inFlight.current?.result === result) setAttempt({ key: offerKey, state });

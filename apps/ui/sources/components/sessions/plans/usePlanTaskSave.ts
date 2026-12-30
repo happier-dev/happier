@@ -51,6 +51,7 @@ type Offer = {
     presented: Presentation;
     lookedUp: boolean;
     lastWrite?: PlanInput;
+    checkUnconfirmedTake?: () => Promise<boolean>;
     pending?: Promise<SavedPlanTasks | null>;
 };
 
@@ -79,11 +80,14 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         setPublished({ offer, value });
     }, [offer]);
 
-    const makePlan = React.useCallback((copy = false): PlanInput => {
+    const readJobTitle = React.useCallback(() => {
         const lead = !title && scopedServerId ? selectSessionDisplayNameSource(storage.getState(), sessionId, scopedServerId) : null;
-        const jobTitle = title || (lead && readSessionOwnTitle(lead));
+        return title || (lead && readSessionOwnTitle(lead)) || undefined;
+    }, [sessionId, title, scopedServerId]);
+    const makePlan = React.useCallback((copy = false): PlanInput => {
+        const jobTitle = readJobTitle();
         return { sessionId, source: { kind, id }, tasks: [...tasks], ...(jobTitle ? { title: jobTitle } : {}), ...(copy ? { copy: true } : {}) };
-    }, [sessionId, kind, id, tasks, title, scopedServerId]);
+    }, [sessionId, kind, id, tasks, readJobTitle]);
 
     const ask = React.useCallback(async (plan: PlanInput, read: boolean): Promise<ActionReply | null> => {
         try {
@@ -126,10 +130,14 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         if (operation !== 'check') offer.lastWrite = plan;
         publish({ state: { kind: operation === 'check' ? 'checking' : 'saving' } });
         const account = readServerAccountScopeOwnerLifetime(binding);
-        const pending = ask(plan, operation === 'check').then(reply => {
+        const pending = ask(plan, operation === 'check').then(async reply => {
+            let result = presentReply(reply, operation) ?? UNSURE;
+            if (operation === 'check' && result.saved && offer.checkUnconfirmedTake) {
+                if (await offer.checkUnconfirmedTake()) offer.checkUnconfirmedTake = undefined;
+                else result = UNSURE;
+            }
             // Another offer or Account never gets this answer. Leaving the page keeps it, so a pressed Start still goes on.
             if ((active.current !== null && active.current !== offer) || !account.isCurrent()) return null;
-            const result = presentReply(reply, operation) ?? UNSURE;
             publish(result);
             return result.saved ?? null;
         }).finally(() => { offer.pending = undefined; });
@@ -144,9 +152,14 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         : null;
     return {
         state, saved,
-        openHref,
+        openHref, jobTitle: readJobTitle(),
         save: React.useCallback(() => run('save'), [run]),
         check: React.useCallback(() => run('check'), [run]),
         saveAsNew: React.useCallback(() => run('copy'), [run]),
+        markTakeUnconfirmed: React.useCallback((check: () => Promise<boolean>) => {
+            if (active.current !== offer || !isCurrent()) return;
+            offer.checkUnconfirmedTake = check;
+            publish(UNSURE);
+        }, [isCurrent, offer, publish]),
     };
 }

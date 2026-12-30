@@ -13,6 +13,7 @@ export type ToolViewExpandedDetailLevelSetting = ToolViewExpandedDetailLevel | '
  */
 const TOOL_DETAIL_DEFAULTS: Readonly<Record<string, Readonly<{ collapsed: ToolViewDetailLevel; expanded: ToolViewExpandedDetailLevel }>>> = {
     AskUserQuestion: { collapsed: 'summary', expanded: 'summary' },
+    ExitPlanMode: { collapsed: 'summary', expanded: 'summary' },
     Script: { collapsed: 'compact', expanded: 'summary' },
     SendUserFile: { collapsed: 'summary', expanded: 'summary' },
 };

@@ -47,6 +47,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
 import { useComposerTrayHolds } from '../permissions/composerTrayHolds';
 import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
+import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { renderToolPermissionFooter } from '../permissions/renderToolPermissionFooter';
 import { McpAlwaysAllowSettledLineReporter } from '../permissions/McpAlwaysAllowDecision';
@@ -348,7 +349,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
     const actionFailure = statusKind === 'error' ? resolveToolActionFailure(toolForRendering) : null;
     // A refusal is the product working as designed: its mark stays in the quiet ink, never the failure rose.
-    const isRefusal = actionFailure?.outcome === 'refused'
+    const planAnswer = readOfferedPlanAnswer(toolForRendering);
+    const isRefusal = actionFailure?.outcome === 'refused' || (planAnswer !== null && statusKind === 'permission_blocked')
         || formatToolPermissionDecisionLabel(toolForRendering.permission) !== null;
     const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
     const errorDisplay = React.useMemo(() => statusKind === 'error' && !shouldHideBodyPermanently && isBodyVisible
@@ -389,7 +391,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         <ToolOutcomeStatus testID="tool-timeline-row-machine-offline" label={interaction.machinePowerWord ?? t('sessionWork.workerFollow.offline')} glyph="minus-circle" tone="quiet" />
     ) : nativeAnswerPermission ? (
         <PermissionAnswerOutcomeStatus permission={nativeAnswerPermission} serverId={props.serverId}
-            grantedLabel={normalizedToolName === 'ExitPlanMode' ? t('session.planOutput.youStarted') : undefined} />
+            planAnswer={planAnswer} />
     ) : terminalStatusSummary ? (
         <ToolOutcomeStatus
             testID={statusKind === 'stopped' ? 'tool-timeline-row-stopped'

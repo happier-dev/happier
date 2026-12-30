@@ -80,6 +80,7 @@ function ExitPlanToolBody({ renderFrame, ...props }: ToolViewProps & Pick<React.
             key={card.offerKey}
             model={card.model}
             framed={renderFrame !== undefined}
+            folded={card.folded && renderFrame === undefined && props.detailLevel !== 'full'}
             renderFrame={renderFrame}
             primaryControlRef={card.primaryAnswerRef}
             renderText={text => <MarkdownView markdown={text} findActive={findActive}
@@ -100,6 +101,8 @@ function answerOffered(choice: SessionPermissionChoice, feedback?: string) {
 function useNativePlanCardModel({ tool, sessionId, messageId, interaction, executionRun }: ToolViewProps): Readonly<{
     model: PlanCardModel;
     offerKey?: string;
+    /** Answered, or answered somewhere else: the transcript names the plan in one line. */
+    folded: boolean;
     primaryAnswerRef: ReturnType<typeof usePendingPromptPrimaryFocus>;
     tasks: React.ReactNode;
     supplement: React.ReactNode;
@@ -379,7 +382,8 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     }
         : queued ? { kind: 'queued' }
         : tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' ? { kind: 'closed' }
-        : showAnswer || tool.permission?.status === 'approved' ? { kind: 'delivered' }
+        : tool.permission?.status === 'approved' ? { kind: 'started' }
+        : showAnswer ? { kind: 'delivered' }
         : isApproving || isRejecting || attempt?.status === 'sending' ? { kind: 'sending' }
         : attempt?.status === 'unconfirmed' ? { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') }
         : attempt?.status === 'not_sent' ? { kind: 'notSent', reason: getErrorMessage(attempt.error) }
@@ -389,6 +393,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     const busy = isApproving || isRejecting;
     return {
         offerKey: approval?.offerKey, primaryAnswerRef,
+        folded: state.kind === 'started' || state.kind === 'closed' || (state.kind === 'readOnly' && !answersHere),
         model: {
             ...context, content, state, primary: 'start', startSaves: Boolean(taskSave && taskSave.state.kind !== 'saved'), startHeld: approval?.startHeld,
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),

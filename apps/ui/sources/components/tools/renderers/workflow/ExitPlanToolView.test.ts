@@ -152,7 +152,7 @@ describe('ExitPlanToolView', () => {
         liveRequests = { perm1: { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'plan' }, createdAt: 1, nativeChoices } };
         const tool = makeRunningTool({ permission: { id: 'perm1', status: 'pending', kind: 'permission' } });
         for (const interaction of [undefined, { canSendMessages: false, canApprovePermissions: false, permissionDisabledReason: 'readOnly' }]) {
-            const tree = await renderView(tool, { interaction });
+            const tree = await renderView(tool, { interaction, detailLevel: 'full' });
             expect(tree.root.findAll(node => typeof node.type === 'string' && node.props.onPress !== undefined)).toHaveLength(0);
             expect(collectHostText(tree)).not.toContain('session.sharing');
         }

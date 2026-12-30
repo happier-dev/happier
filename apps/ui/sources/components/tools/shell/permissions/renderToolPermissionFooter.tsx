@@ -2,9 +2,7 @@ import type { ComponentProps } from 'react';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { Text } from '@/components/ui/text/Text';
-import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
-import { isChangedPlan } from '@/components/sessions/plans/exitPlanApproval';
-import { t } from '@/text';
+import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { PermissionFooter } from './PermissionFooter';
 import { PendingPromptPointer } from './PendingPromptPointer';
 
@@ -24,9 +22,10 @@ export function renderToolPermissionFooter({ tool, sessionId, showPrompt, compos
 
     const { nativeChoice, nativeChoices } = permission;
     if (permission.status === 'denied' && nativeChoice?.feedback) {
+        // A changed plan is the next offer; its row says it was changed.
+        if (readOfferedPlanAnswer(tool)?.glyph === 'pencil-simple') return null;
         return <Text selectable variant="body" testID="tool-permission-feedback">
-            {normalizeToolNameForView(tool.name) === 'ExitPlanMode' && isChangedPlan(nativeChoice.feedback)
-                ? t('session.planOutput.youChanged') : nativeChoice.feedback}
+            {nativeChoice.feedback}
         </Text>;
     }
     const hasCatalogReceipt = permission.status === 'approved' && permission.mcpTool !== undefined && nativeChoice !== undefined

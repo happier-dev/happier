@@ -14,6 +14,7 @@ import { buildToolHeaderModel } from './buildToolHeaderModel';
 import { useContributedActionCallTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { toolActionOutcomeLabel } from './resolveToolActionFailure';
 import type { DeclinedApprovalDisposition, ToolStatusIndicatorKind } from './resolveToolStatusIndicatorKind';
+import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { resolveToolCallOutcome } from './resolveToolCallOutcome';
 import { resolveStoppedToolCallLabel, ToolOutcomeStatus } from './ToolOutcomeStatus';
 import { ToolStatusIndicator } from './ToolStatusIndicator';
@@ -68,7 +69,8 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
   const tool = model.toolForRendering;
   // One outcome owner for this header and the page's Result section.
   const declinedApproval = props.declinedApproval ?? null;
-  const decisionLabel = formatToolPermissionDecisionLabel(tool.permission)
+  const planAnswer = readOfferedPlanAnswer(tool);
+  const decisionLabel = planAnswer?.label ?? formatToolPermissionDecisionLabel(tool.permission)
     ?? (declinedApproval ? formatApprovalStatusLabel(declinedApproval) : null);
   const result = React.useMemo(() => resolveToolCallOutcome(tool, declinedApproval), [declinedApproval, tool]);
   const copyStatus = useCopyToolApproval()?.status;
@@ -87,7 +89,7 @@ export const ToolDetailsPageHeader = React.memo(function ToolDetailsPageHeader(
     // A person's decision uses the request's vocabulary and quiet mark.
     outcome = (
       <View style={styles.outcome}>
-        <ToolOutcomeStatus testID="tool-details-outcome" label={decisionLabel} glyph="minus-circle" tone="quiet" />
+        <ToolOutcomeStatus testID="tool-details-outcome" label={decisionLabel} glyph={planAnswer?.glyph ?? 'minus-circle'} tone="quiet" />
       </View>
     );
   } else if (result.kind === 'status') {

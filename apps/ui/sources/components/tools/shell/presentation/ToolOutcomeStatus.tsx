@@ -17,6 +17,7 @@ import {
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { isNativeHelperStopUnconfirmedResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import type { OfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { t } from '@/text';
 
 export function resolveStoppedToolCallLabel(tool: ToolCall): string {
@@ -34,7 +35,7 @@ export const ToolOutcomeStatus = React.memo(function ToolOutcomeStatus(props: Re
     testID: string;
     label: string;
     /** A request sent for approval or still in progress reads with its own quiet glyph; one answered in the composer points down to it. */
-    glyph: 'warning-circle' | 'minus-circle' | 'paper-plane-tilt' | 'clock' | 'check' | 'arrow-down';
+    glyph: 'warning-circle' | 'minus-circle' | 'paper-plane-tilt' | 'clock' | 'check' | 'arrow-down' | 'pencil-simple';
     /** `quiet` for a refusal, an approval wait or unsettled work: the product saying no is not a break. */
     tone: 'danger' | 'quiet';
     /** The label is a call's own reason: it takes the room its row gives it instead of a short word's width. */
@@ -63,8 +64,8 @@ const NO_SCOPE = Object.freeze({ serverId: '', accountId: '' });
 export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswerOutcomeStatus(props: Readonly<{
     permission: NonNullable<ToolCall['permission']>;
     serverId?: string;
-    /** What granting this request did, when the offered answer's own words don't say it (a started plan). */
-    grantedLabel?: string;
+    /** What the answer did to an offered plan, which the pressed choice's own words don't say. */
+    planAnswer?: OfferedPlanAnswer | null;
 }>) {
     const { resolution, binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const viewerScope = resolution.kind === 'bound' ? resolution.scope : null;
@@ -84,14 +85,14 @@ export const PermissionAnswerOutcomeStatus = React.memo(function PermissionAnswe
             // While the name is being read the line shows the answer and time only, never a wrong "Another person".
             : accountId !== null && (people.status === 'loading' || resolution.kind === 'resolving') ? null
                 : accountId !== null || actor?.kind === 'externalHuman' ? resolveUnknownAccountActorName('value') : null;
-    const label = !answer.refused && props.grantedLabel ? props.grantedLabel : answer.label;
+    const label = props.planAnswer?.label ?? answer.label;
     const when = typeof props.permission.date === 'number' ? formatAsOfTime(props.permission.date) : null;
     const byline = [who, when].filter((part): part is string => part !== null).join(', ');
     return (
         <ToolOutcomeStatus
             testID="tool-timeline-row-native-answer"
             label={byline ? `${label} · ${byline}` : label}
-            glyph={answer.refused ? 'minus-circle' : 'check'}
+            glyph={props.planAnswer?.glyph ?? (answer.refused ? 'minus-circle' : 'check')}
             tone="quiet"
         />
     );

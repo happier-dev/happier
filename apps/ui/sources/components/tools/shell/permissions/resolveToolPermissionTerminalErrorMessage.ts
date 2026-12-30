@@ -5,6 +5,7 @@ import type { ToolCall } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { t } from '@/text';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
@@ -33,6 +34,8 @@ export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     historicalAgentId?: string | null;
 }>): string | null {
     const permission = params.tool.permission;
+    const planAnswer = permission?.status === 'denied' ? readOfferedPlanAnswer(params.tool) : null;
+    if (planAnswer) return planAnswer.label;
     const decision = formatToolPermissionDecisionLabel(permission);
     if (decision) return decision;
     if (permission?.status !== 'denied') return null;

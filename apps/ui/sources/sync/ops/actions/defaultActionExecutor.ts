@@ -764,6 +764,8 @@ function projectSessionInteractionRpcFailure(error: unknown) {
   if (!errorCode) throw error;
   return { ok: false, errorCode, errorMessage: error instanceof Error ? error.message : errorCode,
     ...(isRecord(error) && error.failureCause !== undefined ? { failureCause: error.failureCause } : {}),
+    ...(errorCode === 'permission_request_not_found' && isRecord(error) && error.details !== undefined
+      ? { details: error.details } : {}),
     ...(isRetainedSessionAnswerUnsupported(error) ? { effectAttempted: false as const } : {}) };
 }
 

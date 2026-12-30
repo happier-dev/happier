@@ -3293,10 +3293,11 @@ describe('createDefaultActionExecutor approvals', () => {
         } }));
         const before = getStorage().getState().sessions.s1;
         const refreshed = await publishRefreshedSession(before);
-        rpcResult = { ok: false, errorCode, requestId: 'req-1' };
+        const details = errorCode === 'permission_request_not_found' ? { decision: 'approved' } : undefined;
+        rpcResult = { ok: false, errorCode, requestId: 'req-1', ...(details ? { details } : {}) };
         await expect(executor.execute('session.permission.respond', {
             sessionId: 's1', requestId: 'req-1', turnId: 'turn-1', decision,
-        }, context())).resolves.toMatchObject({ ok: false, errorCode });
+        }, context())).resolves.toMatchObject({ ok: false, errorCode, ...(details ? { details } : {}) });
         // Presence subscriptions may accompany connection setup; only the
         // permission RPC is allowed here, never a composed abort after refusal.
         expect(outgoing.filter(request => typeof request.method === 'string')).toEqual([

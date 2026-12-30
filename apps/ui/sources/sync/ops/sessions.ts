@@ -61,6 +61,7 @@ import {
     encodeSessionPermissionResponseV1,
     type SessionPermissionRespondRpcParamsV1,
     type SessionUserActionAnswerRpcParamsV1,
+    SessionPermissionRespondDecisionV1Schema,
     type SessionUserActionResponseRpcParamsV1,
 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type {
@@ -1078,8 +1079,14 @@ function assertSessionInteractionResponseApplied(result: unknown): void {
         if (result.ok === true) return;
         if (result.ok === false && 'errorCode' in result
             && typeof result.errorCode === 'string' && result.errorCode.length > 0) {
-            throw createRpcCallError({ error: result.errorCode, errorCode: result.errorCode,
+            const error = createRpcCallError({ error: result.errorCode, errorCode: result.errorCode,
                 ...('failureCause' in result ? { failureCause: result.failureCause } : {}) });
+            if (result.errorCode === 'permission_request_not_found' && 'details' in result && result.details
+                && typeof result.details === 'object' && 'decision' in result.details) {
+                const decision = SessionPermissionRespondDecisionV1Schema.safeParse(result.details.decision);
+                if (decision.success) Object.assign(error, { details: { decision: decision.data } });
+            }
+            throw error;
         }
     }
     const failed = readMachineRpcFailureReply(result);

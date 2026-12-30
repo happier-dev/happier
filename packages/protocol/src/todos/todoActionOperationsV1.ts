@@ -1,5 +1,5 @@
 import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoClaimAttemptBindingV1,
+  transitionTodoClaimV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoClaimAttemptBindingV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
@@ -421,8 +421,16 @@ export async function executeInternalTaskAction(args: Readonly<{
       if (takeReplay && transition?.state === 'started' && matchesTodoTakeReplayV1({ ...takeReplay, todo, version })) return { todo, version };
       return null;
     };
-    const refuseStale = (todo?: TodoItemV1) => ({ status: 'refused' as const,
-      reason: replay && todo && isSupersededTodoClaimV1(todo, replay.claimant) ? 'task_claim_lost' : 'task_version_conflict' });
+    const refuseStale = (todo?: TodoItemV1) => {
+      if (replay && todo && isSupersededTodoClaimV1(todo, replay.claimant)) {
+        return { status: 'refused' as const, reason: 'task_claim_lost' };
+      }
+      if (takeReplay && !takeClaim?.replaceAttempt && todo?.attemptBinding
+        && !matchesTodoTakeIdentityV1({ ...takeReplay, todo })) {
+        return { status: 'refused' as const, reason: 'task_claimed' };
+      }
+      return { status: 'refused' as const, reason: 'task_version_conflict' };
+    };
     const todoFromRow = (row: Pick<AccountJsonKvRow, 'value'>) => {
       const parsed = TodoItemV1StoredSchema.safeParse(row.value);
       return parsed.success && parsed.data.id === taskId ? parsed.data : undefined;

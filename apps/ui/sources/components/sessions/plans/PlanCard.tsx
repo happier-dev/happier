@@ -12,6 +12,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
 
 /** Below this window width the footer states where the plan stands and Edit moves into the head. */
@@ -52,6 +53,8 @@ export type PlanCardProps = Readonly<{
     renderFrame?: (body: React.ReactNode, footer?: React.ReactNode, headerAction?: React.ReactNode) => React.ReactNode;
     /** The frame around it already names the plan and its Agent, and draws the card. */
     framed?: boolean;
+    /** The transcript row around it says how the plan was answered: closed, the card is one line with the plan's opening words. */
+    folded?: boolean;
     primaryControlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
     testID?: string;
 }>;
@@ -71,16 +74,19 @@ export function PlanCard(props: PlanCardProps) {
     const editing = open && draft !== null;
     const startEditing = open && model.onEdit ? () => setDraft(model.content) : undefined;
 
-    if (settled && !shown) {
+    if ((settled || props.folded) && !shown) {
         const body = (
             <SurfaceCard testID={testID} padding="sm">
                 <HappierPressable accessibilityRole="button" accessibilityState={{ expanded: false }} onPress={() => setShown(true)} style={styles.closedRow}>
-                    <Icon name="check-circle" size={MARK_PX} color={theme.colors.text.secondary} />
-                    <Text style={styles.title}>{t('session.planOutput.title')}</Text>
-                    <Text style={styles.quiet} numberOfLines={1}>{t('session.planOutput.youStarted')}</Text>
-                    <View style={styles.grow} />
+                    {props.folded ? <Text style={[styles.body, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text> : <>
+                        <Icon name="check-circle" size={MARK_PX} color={theme.colors.text.secondary} />
+                        <Text style={styles.title}>{t('session.planOutput.title')}</Text>
+                        <Text style={styles.quiet} numberOfLines={1}>{t('session.planOutput.youStarted')}</Text>
+                        <View style={styles.grow} />
+                    </>}
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
+                {model.taskSaveNews ? props.tasks : null}
             </SurfaceCard>
         );
         return props.renderFrame ? props.renderFrame(body) : body;
@@ -105,7 +111,7 @@ export function PlanCard(props: PlanCardProps) {
                     if (!samePlan(next, model.content)) return model.onEdit?.(next);
                 },
             } : null}
-            onHide={settled ? () => setShown(false) : undefined}
+            onHide={settled || props.folded ? () => setShown(false) : undefined}
         />
     );
     const footer = tasksWithStart && !editing ? <View style={styles.footerBlock}>{props.tasks}{planFooter}</View> : planFooter;

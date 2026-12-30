@@ -2,6 +2,7 @@ import type { ToolCall } from '@happier-dev/session-core/messages';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { knownTools } from '@/components/tools/catalog';
+import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
 import { resolveToolPermissionTerminalErrorMessage } from '../permissions/resolveToolPermissionTerminalErrorMessage';
@@ -43,6 +44,8 @@ export function resolveToolInlineErrorDisplay(params: Readonly<{
     historicalAgentId?: string | null;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
 }>): ToolInlineErrorDisplay {
+    // A plan sent back or declined keeps its card, and its row says the answer.
+    if (params.tool.permission?.status === 'denied' && readOfferedPlanAnswer(params.tool)) return { override: null, append: null };
     const override = resolveToolPermissionTerminalErrorMessage(params);
     if (override) return { override: resolveToolErrorDisplay(override).text, append: null };
     const result = params.tool.result;
