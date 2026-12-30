@@ -3674,6 +3674,9 @@ export class ApiSessionClient extends EventEmitter {
             return this.snapshotSyncInFlight.then(readAfterClaim, readAfterClaim);
         }
 
+        const readEpoch = this.socket?.connected === true ? this.sessionConnectionEpoch : null;
+        const needsConnectionBaseline = !this.isSnapshotCurrentOnThisConnection();
+        const previousPendingState = this.materializationRuntime.getPendingQueueState();
         const p = (async (): Promise<boolean> => {
             try {
                 const metadataAuthority = this.readSessionSnapshotMetadataAuthority();
@@ -3735,7 +3738,19 @@ export class ApiSessionClient extends EventEmitter {
                         if (this.applySharedMetadataSnapshot(snapshot)) this.emit('metadata-updated');
                     },
                     applyPendingQueueState: (state) => {
-                        if (this.materializationRuntime.applyPendingQueueState(state)) {
+                        if (readEpoch !== null && readEpoch !== this.sessionConnectionEpoch) return;
+                        const currentState = this.materializationRuntime.getPendingQueueState();
+                        // Home can restore an older Pending counter while the runner stays alive.
+                        // Only the fresh connection's snapshot can move that counter backwards.
+                        if (readEpoch !== null && needsConnectionBaseline && this.socket?.connected === true
+                            && previousPendingState.known && currentState.known
+                            && previousPendingState.pendingVersion === currentState.pendingVersion
+                            && state.pendingVersion < currentState.pendingVersion) {
+                            this.materializationRuntime.rebasePendingQueueState(state);
+                            this.updateRuntime.clearPendingWakeVersions();
+                            this.pendingCustodyStatusesCurrentAt = null;
+                            this.emit('metadata-updated');
+                        } else if (this.materializationRuntime.applyPendingQueueState(state)) {
                             this.emit('metadata-updated');
                         }
                     },
@@ -3762,7 +3777,6 @@ export class ApiSessionClient extends EventEmitter {
             }
         })();
 
-        const readEpoch = this.socket?.connected === true ? this.sessionConnectionEpoch : null;
         const inFlight = p.then((synced) => {
             if (synced && readEpoch !== null && readEpoch === this.sessionConnectionEpoch && this.socket?.connected === true) {
                 this.snapshotReadConnectionEpoch = readEpoch;

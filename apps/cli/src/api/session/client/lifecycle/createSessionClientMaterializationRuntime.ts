@@ -33,6 +33,7 @@ export type SessionClientMaterializationRuntime = Readonly<{
     shouldRefreshTurnStatusBeforePendingMaterialization: () => boolean;
     markTurnStatusRefreshPendingVersion: () => void;
     applyPendingQueueState: (state: KnownPendingQueueState) => boolean;
+    rebasePendingQueueState: (state: KnownPendingQueueState) => void;
     applyLatestTurnStatus: (status: LatestTurnStatusSnapshot, observedAt?: number | null) => void;
     observeSessionTurnMutationAction: (
         action: SessionTurnMutationActionInput,
@@ -193,6 +194,11 @@ export function createSessionClientMaterializationRuntime(
             const result = applyKnownPendingQueueState(pendingQueueState, state);
             pendingQueueState = result.state;
             return result.changed;
+        },
+
+        rebasePendingQueueState(state) {
+            pendingQueueState = applyKnownPendingQueueState(UNKNOWN_PENDING_QUEUE_STATE, state).state;
+            lastTurnStatusRefreshPendingVersion = null;
         },
 
         applyLatestTurnStatus(status, observedAt) {

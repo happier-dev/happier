@@ -25,6 +25,7 @@ export type SessionClientUpdateRuntime = Readonly<{
     setLastObservedMessageSeq: (value: number) => void;
     getLastObservedUserMessageSeq: () => number;
     getPendingWakeSeq: () => number;
+    clearPendingWakeVersions: () => void;
 }>;
 
 export function createSessionClientUpdateRuntime(
@@ -77,6 +78,12 @@ export function createSessionClientUpdateRuntime(
     let latestPendingWakeVersion = -1;
 
     return {
+        clearPendingWakeVersions() {
+            latestPendingWakeVersion = -1;
+            latestExecutionRunPendingWakeVersion.clear();
+            evictedExecutionRunPendingWakeVersionFloor = -1;
+        },
+
         handleUpdate(data, opts) {
             try {
                 const received = data.body;

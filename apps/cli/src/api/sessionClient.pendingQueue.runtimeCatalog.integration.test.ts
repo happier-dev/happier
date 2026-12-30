@@ -753,6 +753,73 @@ describe('ApiSessionClient pending queue materialization', () => {
         expect(snapshotReads()).toBe(afterReconnect);
     });
 
+    it('wakes the living runner for a new Pending message after restoring a lower version', async () => {
+        const session = createMockSession({ pendingCount: 0, pendingVersion: 8 });
+        const freshLocalId = 'new-input-after-restore';
+        let pendingLocalId: string | null = null;
+        const sessionSocket = createApiSessionSocketStub({
+            disconnectReason: 'transport close',
+            emitWithAck: async (event, payload) => {
+                if (event !== 'pending-materialize-next') return resolveApiSessionSocketDefaultAck(event, payload);
+                const localId = pendingLocalId;
+                if (localId === null) return { ok: true, didMaterialize: false };
+                pendingLocalId = null;
+                return {
+                    ok: true, didMaterialize: true, didWrite: false,
+                    deliveryState: { mode: 'provider', unresolved: true },
+                    message: {
+                        id: 'new-row', seq: 9, localId, messageRole: 'user',
+                        content: { t: 'encrypted', c: encodeBase64(encrypt(session.encryptionKey, session.encryptionVariant, {
+                            role: 'user', content: { type: 'text', text: 'New input after restore' }, meta: {},
+                        })) },
+                        requestedAction: { v: 1, kind: 'enqueue' }, providerAction: 'send',
+                        createdAt: 1, updatedAt: 1,
+                    },
+                };
+            },
+        });
+        const userSocket = createApiSessionSocketStub();
+        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket });
+        sessionSnapshotHttpResponse = createSessionSnapshotHttpResponse({ pendingCount: 0, pendingVersion: 8 });
+        const client = createClient(session);
+        await waitForPendingInputContract(client);
+        const delivered: Array<{ localId?: string | null }> = [];
+        client.onUserMessage((message) => { delivered.push(message); });
+        const adapter = createSessionProviderInputConsumerSessionAdapter(client);
+        const pushPending = (socket: typeof sessionSocket, pendingCount: number, pendingVersion: number) => socket.trigger('update', {
+            id: `pending-${pendingVersion}`, seq: pendingVersion, createdAt: pendingVersion,
+            body: { t: 'pending-changed', sid: client.sessionId, pendingCount, pendingBlockedCount: 0, pendingVersion },
+        });
+
+        await adapter.readPendingQueueStateForLiveWork!();
+        for (const restore of [1, 2]) {
+            // The Home learns a higher version, then restores the same earlier backup.
+            pushPending(sessionSocket, 1, 9);
+            pushPending(sessionSocket, 0, 10);
+            expect(client.getPendingQueueState()).toMatchObject({ pendingCount: 0, pendingVersion: 10 });
+            sessionSocket.disconnect();
+            sessionSocket.connect();
+            await vi.waitFor(() => {
+                expect(sessionSocket.connected).toBe(true);
+                expect(userSocket.connected).toBe(true);
+            });
+            await adapter.readPendingQueueStateForLiveWork!();
+            if (restore === 1) {
+                pushPending(sessionSocket, 1, 9);
+                expect(client.getPendingQueueState()).toMatchObject({ pendingCount: 1, pendingVersion: 9 });
+            }
+        }
+
+        pendingLocalId = freshLocalId;
+        pushPending(sessionSocket, 1, 9);
+        pushPending(userSocket, 1, 9);
+        await expect(adapter.readPendingQueueStateForLiveWork!()).resolves.toMatchObject({
+            known: true, pendingCount: 1, pendingVersion: 9,
+        });
+        await expect(client.popPendingMessage()).resolves.toBe(true);
+        expect(delivered).toMatchObject([{ localId: freshLocalId }]);
+    });
+
     it('refreshes durable turn status without making a local foreground eligibility decision', async () => {
         const sessionSocket = createApiSessionSocketStub({
             connected: true,
