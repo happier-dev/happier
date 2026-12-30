@@ -23,7 +23,12 @@ import { buildTrustedHostSessionInputAdmissionV1, assertSessionInputAdmissionRec
 import * as sessionEncryption from '@/session/transport/encryption/sessionEncryptionContext';
 import { encryptSessionPayload, encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
-import { SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import {
+  SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2,
+  SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2,
+} from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { PENDING_INPUT_PROTOCOL_VERSION_V3 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { resolveAutonomousExchangeAfterTurnsV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import type { SessionMessageContent } from '@/api/types';
 import { PassThrough } from 'node:stream';
@@ -724,6 +729,59 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(deliver).not.toHaveBeenCalled();
     expect(axiosPostMock.mock.calls.map(([url, body]) => [String(url).replace(/^.*\/v2\//, '/v2/'), body]))
       .toEqual([['/v2/sessions/s1/pending/unconfirmed/delivery/block', { reason: 'provider_rejected_before_acceptance' }]]);
+  });
+
+  it('blocks a Run input the Home cannot confirm and delivers the next input to that Run', async () => {
+    const recipient = { kind: 'execution_run', runId: 'run-a' } as const;
+    const sidechainId = 'sidechain-a';
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const } };
+    const refusal = 'provider_rejected_before_acceptance';
+    let blockedReason: string | undefined;
+    const consume = vi.fn(() => true);
+    const socket = createSocketStub();
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const, pendingInput: 'v1' as const,
+      pendingInputProtocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3, publisherAuthority: 'v1' as const, sessionConnectionEpoch: 1, socket };
+    socketAckMock.mockImplementation((event, body) => {
+      if (event === SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2) {
+        const localId = blockedReason ? 'next-input' : 'unconfirmed';
+        return {
+          v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId, authorAccountId: 'person',
+          deliveryState: { mode: 'provider', unresolved: true },
+          pendingCount: 2, pendingBlockedCount: blockedReason ? 1 : 0, pendingVersion: blockedReason ? 3 : 1,
+          message: { id: null, seq: null, localId, messageRole: 'user', content: { t: 'encrypted', c: encryptStoredSessionPayload({
+            ...crypto, payload: { role: 'user', content: { type: 'text', text: localId } },
+          }) }, requestedAction: { v: 1, kind: 'enqueue' }, providerAction: 'send', createdAt: 1_000, updatedAt: 1_000 },
+        };
+      }
+      if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+        return body.localId === 'unconfirmed'
+          ? { v: 1, result: { status: 'rejected', code: 'session_input_source_authority_mismatch' } }
+          : { v: 1, result: { status: 'accepted', localId: body.localId } };
+      }
+      expect(event).toBe(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2);
+      expect(body).toEqual({ v: 2, sessionId: 's1', recipient, localId: 'unconfirmed', reason: refusal });
+      blockedReason = body.reason;
+      return { v: 2, recipient, localId: body.localId,
+        result: { ok: true, didUpdate: true, pendingCount: 2, pendingBlockedCount: 1, pendingVersion: 2 } };
+    });
+    const mainQueueState = vi.fn(() => true);
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => crypto,
+      applyPendingQueueState: mainQueueState,
+    });
+    const target = { recipient, sidechainId, isCurrent: () => true, foregroundState: () => 'ready' as const,
+      getMetadataSnapshot: () => null, consume, hasCustody: () => false, markCustody: vi.fn() };
+
+    expect(await api.materializeNextExecutionRunPendingMessageSafely(target)).toEqual({ type: 'no_pending' });
+    expect(consume).not.toHaveBeenCalled();
+    expect(blockedReason).toBe(refusal);
+    expect(await api.materializeNextExecutionRunPendingMessageSafely(target)).toMatchObject({ type: 'materialized', localId: 'next-input' });
+    expect(consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ localId: 'next-input', authorAccountId: 'person' }), undefined);
+    expect(axiosPostMock).not.toHaveBeenCalled();
+    expect(mainQueueState).not.toHaveBeenCalled();
   });
 
   it.each([

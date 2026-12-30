@@ -27,6 +27,7 @@ import { SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT, SESSION_HUMAN_PRESENCE_VISIBLE_R
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import {
+    blockPendingExecutionRunDelivery,
     blockPendingQueueV2Delivery,
     listPendingQueueV2LocalIdsFromServer,
     materializeNextPendingQueueV2Message,
@@ -649,12 +650,17 @@ export function createSessionClientInteractionApi(
     let lastPendingQueueStateReconcileAt = 0;
 
     /** Give a claimed input that this computer can't deliver back to the person, with its reason. */
-    const blockClaimedInput = async (localId: string, reason: PendingDeliveryBlockedReason): Promise<boolean> => {
+    const blockClaimedInput = async (
+        localId: string,
+        reason: PendingDeliveryBlockedReason,
+        runClaim?: Pick<Parameters<typeof blockPendingExecutionRunDelivery>[0], 'socket' | 'recipient'>,
+    ): Promise<boolean> => {
+        const input = { sessionId: deps.sessionId, localId, reason, signal: deps.signal ?? metadataWaitAbortController.signal };
         try {
-            const blocked = await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({
-                token: deps.token, sessionId: deps.sessionId, localId, reason,
-                signal: deps.signal ?? metadataWaitAbortController.signal }));
-            if (blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
+            const blocked = runClaim
+                ? await blockPendingExecutionRunDelivery({ ...input, ...runClaim })
+                : await runWithServerHttpBaseUrl(serverUrl, () => blockPendingQueueV2Delivery({ ...input, token: deps.token }));
+            if (!runClaim && blocked.pendingQueueState && deps.applyPendingQueueState(blocked.pendingQueueState)) {
                 deps.onPendingQueueStateChanged();
             }
             return true;
@@ -968,11 +974,11 @@ export function createSessionClientInteractionApi(
                 };
             }
             if (reconciled.status === 'rejected' && reconciled.code === 'session_input_source_authority_mismatch'
-                && !target && materializedLocalId) {
-                // Home settled nothing and keeps the message claimed. Give it back, so the person can send it
-                // again or remove it; later messages wait until then.
+                && materializedLocalId) {
+                // Home left the message claimed. Give it back so the person can send it again or remove it.
                 logger.warn('[pendingQueue] Home could not confirm a claimed input', { sessionId: deps.sessionId, localId: materializedLocalId });
-                if (!await blockClaimedInput(materializedLocalId, 'provider_rejected_before_acceptance')) {
+                if (!await blockClaimedInput(materializedLocalId, 'provider_rejected_before_acceptance',
+                    target ? { socket, recipient: target.recipient } : undefined)) {
                     return { didMaterialize: false, result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs } };
                 }
             }
