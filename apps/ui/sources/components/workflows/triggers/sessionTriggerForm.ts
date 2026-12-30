@@ -13,7 +13,7 @@ import {
     type AutomationSessionLifecyclePolicy,
     type AutomationSessionLifecycleSubjectV1,
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
-import { projectFollowEventConditionPickerV1, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { projectFollowEventConditionPickerV1, resolveDefaultAutomationOverlapPolicyV1, type AutomationOverlapPolicyV1, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
@@ -91,7 +91,9 @@ export type TriggerWhenValue =
     | SessionLifecycleWhen
     /** A simple schedule, a raw cron, an interval, or one absolute occurrence. */
     | Readonly<{ kind: 'schedule'; schedule: SimpleSchedule | null; expression: string; everyMs?: number; timezone: string | null;
-        intervalUnit?: TriggerIntervalUnit; once?: OnceScheduleDraft }>
+        intervalUnit?: TriggerIntervalUnit; once?: OnceScheduleDraft;
+        /** What the saved schedule does with a date that comes while an earlier one waits; choosing another Repeat lets it go. */
+        overlapPolicy?: AutomationOverlapPolicyV1 }>
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest: Readonly<{ repository: string; number: number }> | null;
         deadline?: Extract<AutomationTriggerDefinitionInput, { kind: 'prComment' | 'ciFailed' }>['deadline'];
         /** Chosen here: null is the person's own approval settings; absent means nothing was chosen. */
@@ -291,6 +293,11 @@ export function createDefaultThen(kind: TriggerThenKind): TriggerThenValue {
     }
 }
 
+/** A written definition names its overlap only where it isn't what the Home does anyway. */
+export function authoredScheduleOverlap(policy: AutomationOverlapPolicyV1 | undefined): Readonly<{ overlapPolicy?: AutomationOverlapPolicyV1 }> {
+    return policy === undefined || policy === resolveDefaultAutomationOverlapPolicyV1('schedule') ? {} : { overlapPolicy: policy };
+}
+
 /** The trigger definition for a When, or null while it is not complete (a schedule without a valid cron). */
 export function buildTriggerDefinition(params: Readonly<{
     when: TriggerWhenValue;
@@ -308,11 +315,14 @@ export function buildTriggerDefinition(params: Readonly<{
             return scheduledAt === null ? null : { kind: 'schedule', enabled, schedule: { kind: 'once', scheduledAt } };
         }
         if (when.schedule === null && when.everyMs !== undefined) {
-            return { kind: 'schedule', enabled, schedule: { kind: 'interval', scheduleExpr: null, everyMs: when.everyMs, timezone: when.timezone } };
+            return { kind: 'schedule', enabled, schedule: { kind: 'interval', scheduleExpr: null, everyMs: when.everyMs, timezone: when.timezone },
+                ...authoredScheduleOverlap(when.overlapPolicy) };
         }
         const expression = when.schedule ? buildSimpleScheduleCron(when.schedule) : when.expression.trim();
         if (expression.length === 0) return null;
-        return { kind: 'schedule', enabled, schedule: { kind: 'cron', scheduleExpr: expression, everyMs: null, timezone: when.timezone } };
+        return { kind: 'schedule', enabled, schedule: { kind: 'cron', scheduleExpr: expression, everyMs: null, timezone: when.timezone },
+            // Every month's date counts, also those that came while the computer was off.
+            ...authoredScheduleOverlap(when.overlapPolicy ?? (when.schedule?.repeat === 'monthlyWeekday' ? 'queue_all' : undefined)) };
     }
     if ('pullRequest' in when) {
         return params.sessionId === null || when.pullRequest === null ? null : { kind: when.kind, enabled, pullRequest: when.pullRequest,
@@ -579,7 +589,8 @@ export function readTriggerWhen(
             ...(deadline === undefined ? {} : { deadline }),
             ...(trigger.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: trigger.defaultApprovalProfileId }) };
     }
-    if (trigger.kind === 'schedule') return readScheduleWhen(trigger.schedule);
+    if (trigger.kind === 'schedule') return { ...readScheduleWhen(trigger.schedule),
+        ...(trigger.overlapPolicy === undefined ? {} : { overlapPolicy: trigger.overlapPolicy }) };
     if (trigger.kind === 'runLifecycle') return { kind: 'runLifecycle', source: trigger.source, condition: trigger.condition };
     if (trigger.kind === 'action' && !('consentFor' in trigger)) {
         // Home derives reach on admission. The editor compares only the authored definition.

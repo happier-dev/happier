@@ -140,14 +140,17 @@ export function readTriggerIntervalUnit(everyMs: number): TriggerIntervalUnit {
     return 'minutes';
 }
 
+/** Which of a weekday's dates in the month a monthly schedule takes. */
+export const MONTHLY_ORDINALS = ['first', 'last'] as const;
+export type MonthlyOrdinal = typeof MONTHLY_ORDINALS[number];
+
 export type SimpleSchedule = Readonly<{
-    repeat: SimpleScheduleRepeat;
     /** Kept while the schedule is hourly, so switching back to a day keeps its time. */
     hour: number;
     minute: number;
-    /** Cron day of week, 0 = Sunday; only for `weekly`. */
+    /** Cron day of week, 0 = Sunday, for weekly and monthly weekday schedules. */
     day: number;
-}>;
+}> & (Readonly<{ repeat: SimpleScheduleRepeat }> | Readonly<{ repeat: 'monthlyWeekday'; ordinal: MonthlyOrdinal }>);
 
 function readNumber(field: string, max: number): number | null {
     if (!/^\d{1,2}$/u.test(field)) return null;
@@ -155,7 +158,7 @@ function readNumber(field: string, max: number): number | null {
     return value <= max ? value : null;
 }
 
-/** The hourly, daily, weekday and weekly crons; any other expression is `null` and stays as written. */
+/** Editable crons, including a first or last weekday of each month. Other expressions stay as written. */
 export function parseSimpleSchedule(expression: string): SimpleSchedule | null {
     const fields = expression.trim().split(/\s+/u);
     if (fields.length !== 5 || fields[2] !== '*' || fields[3] !== '*') return null;
@@ -167,6 +170,9 @@ export function parseSimpleSchedule(expression: string): SimpleSchedule | null {
     if (weekdays === '*') return { repeat: 'daily', hour, minute, day: 1 };
     if (weekdays === '1-5') return { repeat: 'weekdays', hour, minute, day: 1 };
     if (/^[0-7]$/u.test(weekdays)) return { repeat: 'weekly', hour, minute, day: Number(weekdays) % 7 };
+    if (/^[0-7](?:#1|L)$/u.test(weekdays)) {
+        return { repeat: 'monthlyWeekday', hour, minute, day: Number(weekdays[0]), ordinal: weekdays.endsWith('L') ? 'last' : 'first' };
+    }
     return null;
 }
 
@@ -243,6 +249,9 @@ export function formatCalendarDate(schedule: Readonly<{ month: number; day: numb
 
 export function buildSimpleScheduleCron(schedule: SimpleSchedule): string {
     if (schedule.repeat === 'hourly') return `${schedule.minute} * * * *`;
+    if (schedule.repeat === 'monthlyWeekday') {
+        return `${schedule.minute} ${schedule.hour} * * ${schedule.day}${schedule.ordinal === 'last' ? 'L' : '#1'}`;
+    }
     const weekdays = schedule.repeat === 'daily' ? '*' : schedule.repeat === 'weekdays' ? '1-5' : String(schedule.day);
     return `${schedule.minute} ${schedule.hour} * * ${weekdays}`;
 }

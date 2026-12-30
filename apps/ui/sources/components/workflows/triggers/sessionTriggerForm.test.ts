@@ -504,6 +504,17 @@ describe('session trigger form', () => {
         });
     });
 
+    it('keeps every date of a monthly schedule, unless its saved overlap was chosen otherwise', () => {
+        const build = (when: NonNullable<ReturnType<typeof readTriggerWhen>>) => buildTriggerDefinition({ when, enabled: true, sessionId: null });
+        const saved = (scheduleExpr: string, overlapPolicy?: string) => readTriggerWhen({ kind: 'schedule',
+            schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: 'Europe/Zurich' }, ...(overlapPolicy ? { overlapPolicy } : {}) } as never)!;
+        expect(build(saved('0 9 * * 1#1'))).toMatchObject({ overlapPolicy: 'queue_all', schedule: { scheduleExpr: '0 9 * * 1#1' } });
+        expect(build(saved('0 9 * * 5L', 'allow_concurrent'))).toMatchObject({ overlapPolicy: 'allow_concurrent' });
+        expect(build(saved('0 9 * * 5L', 'keep_latest'))).not.toHaveProperty('overlapPolicy');
+        expect(build(saved('0 9 * * 1'))).not.toHaveProperty('overlapPolicy');
+        expect(build(saved('0 9 * * 1', 'queue_all'))).toMatchObject({ overlapPolicy: 'queue_all' });
+    });
+
     it('reads an hourly cron as the simple Every hour schedule, and writes it back as the same cron', () => {
         const hourly = { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '54 * * * *', everyMs: null, timezone: null } } as unknown as Parameters<typeof readTriggerWhen>[0];
         const when = readTriggerWhen(hourly);

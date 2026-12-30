@@ -3,7 +3,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
     AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
+import { AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2, AutomationSchedulePreviewResultV2Schema } from '@happier-dev/protocol/automations/automationSchedule';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -85,7 +85,7 @@ export async function listEnvironmentSavedHealthWatchers(
 
 /** Read-only evaluation at the saved schedule's server owner. */
 export async function previewAutomationSchedule(credentials: AuthCredentials, proposedSchedule: unknown, context: AutomationRequestContext, signal?: AbortSignal) {
-    return AutomationSchedulePreviewResultSchema.parse(await readAutomationApiJson('/v3/automations/query', {
+    return AutomationSchedulePreviewResultV2Schema.parse(await readAutomationApiJson(`/v3/automations/query?${AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2}=1`, {
         method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify({ proposedSchedule }), signal,
     }, { includeAuth: false }, context, context.request, credentials));

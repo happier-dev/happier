@@ -37,7 +37,8 @@ import { resolveActionTitle } from '@/text/actionTitles';
 import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
-import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isExpiredOnceSchedule, parseCalendarSchedule, presentSpentOnceSchedule, type OnceScheduleSource } from './triggerSchedule';
+import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isExpiredOnceSchedule, parseCalendarSchedule, parseSimpleSchedule, presentSpentOnceSchedule,
+    MONTHLY_ORDINALS, SIMPLE_SCHEDULE_WEEKDAYS, type MonthlyOrdinal, type OnceScheduleSource } from './triggerSchedule';
 
 function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
     const next = new Date(nextRunAt);
@@ -224,8 +225,28 @@ export function weekdayName(day: number): string {
     }
 }
 
+/** What the words for a monthly rule need: some languages bend "first" to the weekday. */
+export function monthlyDayWords(schedule: Readonly<{ day: number; ordinal: MonthlyOrdinal }>) {
+    const weekday = schedule.day % 7;
+    return { last: schedule.ordinal === 'last', weekday, day: weekdayName(weekday) };
+}
+
+/** One field says the whole day of a monthly schedule: "First Monday" to "Last Sunday". */
+export function monthlyDayOptions() {
+    return MONTHLY_ORDINALS.flatMap(ordinal => SIMPLE_SCHEDULE_WEEKDAYS.map(day => ({ id: monthlyDayId({ day, ordinal }), ordinal, day,
+        title: t('workflows.triggers.popover.monthlyDay', monthlyDayWords({ day, ordinal })) })));
+}
+
+export function monthlyDayId(schedule: Readonly<{ day: number; ordinal: MonthlyOrdinal }>): string {
+    return `${schedule.ordinal}:${schedule.day % 7}`;
+}
+
 /** The sentence a calendar cron reads as, or null when it can't be said and only its expression is true. */
 export function formatCronSentence(expression: string): string | null {
+    const simple = parseSimpleSchedule(expression);
+    if (simple?.repeat === 'monthlyWeekday') {
+        return t('workflows.triggers.summary.monthlyWeekdayAt', { ...monthlyDayWords(simple), time: formatClockTime(simple) });
+    }
     const calendar = parseCalendarSchedule(expression);
     if (calendar === null) return null;
     if (calendar.repeat === 'hourly') return t('workflows.triggers.summary.hourlyAt', { minute: String(calendar.minute).padStart(2, '0') });

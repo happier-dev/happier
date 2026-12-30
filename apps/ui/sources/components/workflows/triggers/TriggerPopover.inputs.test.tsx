@@ -547,6 +547,59 @@ describe('Run a workflow trigger inputs', () => {
             kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '15 14 * * 4', timezone: 'Europe/Zurich' },
         });
     });
+    it.each(['account', 'attached'] as const)('makes a weekly schedule monthly in the %s editor, names its next dates and keeps time and weekday on the way back', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { buildTriggerDefinition, readScheduleWhen } = await import('./sessionTriggerForm');
+        const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
+        const dates = [Date.UTC(2027, 0, 29, 22, 45), Date.UTC(2027, 1, 26, 22, 45), Date.UTC(2027, 2, 26, 22, 45)];
+        let olderHome = false;
+        home.answer(serverId, 'POST /v3/automations/query', { select: raw => {
+            const { proposedSchedule } = AutomationSchedulePreviewRequestSchema.parse(raw);
+            if (proposedSchedule.kind === 'cron' && proposedSchedule.scheduleExpr === '45 7 * * 5L') olderHome = true;
+            return { body: { status: 'ready', nextRunAt: dates[0], ...(olderHome ? {} : { nextRunAts: dates }) } };
+        } });
+        const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '45 7 * * 5', everyMs: null, timezone: 'Asia/Tokyo' });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        let attached = buildTriggerDefinition({ when: initial, enabled: true, sessionId: null });
+        function AttachedSchedule() {
+            const [when, setWhen] = React.useState<Parameters<typeof buildTriggerDefinition>[0]['when']>(initial);
+            return <WorkflowTriggerBlock testID="monthly" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={(next) => {
+                    setWhen(next);
+                    attached = buildTriggerDefinition({ when: next, enabled: true, sessionId: null });
+                }} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedSchedule />
+            : <TriggerPopover testID="monthly" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when: initial, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={submit} />);
+        const dayMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'monthly-day');
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.popover.nextDates');
+
+        await screen.pressByTestIdAsync('monthly-repeat:monthlyWeekday');
+        expect(dayMenu()?.props.selectedId).toBe('first:5');
+        // The days are the schedule's own: 22:45 UTC is already the next morning in Tokyo.
+        await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/Jan\s30.*Feb\s27.*Mar\s27/u));
+        await act(async () => { dayMenu()!.props.onSelect('last:5'); });
+        // A Home that only knows the first occurrence gives one date.
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toMatch(/Jan\s30/u);
+            expect(screen.getTextContent()).not.toMatch(/Feb\s27/u);
+        });
+
+        await screen.pressByTestIdAsync('monthly-repeat:weekly');
+        expect(dayMenu()?.props.selectedId).toBe('5');
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.popover.nextDates');
+        expect(attached).not.toHaveProperty('overlapPolicy');
+        await screen.pressByTestIdAsync('monthly-repeat:monthlyWeekday');
+        if (surface === 'account') await screen.pressByTestIdAsync('monthly-submit');
+        expect(surface === 'attached' ? attached : submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', overlapPolicy: 'queue_all', schedule: { kind: 'cron', scheduleExpr: '45 7 * * 5#1', timezone: 'Asia/Tokyo' },
+        });
+    });
+
     it.each(['account', 'attached'] as const)('hides the irrelevant interval time zone in the %s editor', async surface => {
         const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
         const when = { kind: 'schedule' as const, schedule: null, expression: '', timezone: 'Europe/Paris', everyMs: 3600000 };

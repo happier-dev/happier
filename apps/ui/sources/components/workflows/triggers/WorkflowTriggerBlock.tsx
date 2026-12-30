@@ -90,6 +90,7 @@ import {
   type SpentOnceSchedulePresentation,
 } from './triggerSchedule';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
+import { useScheduleNextDates } from './useScheduleNextDates';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { EventSourceApprovalProfile } from '@/components/automations/editor/EventSourceApprovalProfile';
 import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
@@ -832,11 +833,13 @@ function ScheduleTrackRows(
     sessionId: null,
   });
   const proposed = useProposedScheduleOccurrence(
-    props.savedNextRunAt === undefined && trigger?.kind === 'schedule'
+    // A monthly rule names its next dates, so a saved one that is on is read too.
+    (props.savedNextRunAt === undefined || (props.enabled && schedule?.repeat === 'monthlyWeekday')) && trigger?.kind === 'schedule'
       ? trigger.schedule
       : null,
     props.accountLifetime,
   );
+  const nextDates = useScheduleNextDates(when, proposed);
   const nextRunAt =
     props.savedNextRunAt !== undefined
       ? props.savedNextRunAt
@@ -1021,6 +1024,15 @@ function ScheduleTrackRows(
               onChange={commands.changeTimezone}
             />
           </View>
+        </TrackRow>
+      ) : null}
+      {nextDates !== null ? (
+        <TrackRow
+          label={t('workflows.triggers.popover.nextDates')}
+          trackKey={`${props.testID}-next-dates`}
+          labelAlign="center"
+        >
+          <Text testID={`${props.testID}-next-dates`} style={nextDates.failed ? styles.note : styles.value}>{nextDates.text}</Text>
         </TrackRow>
       ) : null}
     </>

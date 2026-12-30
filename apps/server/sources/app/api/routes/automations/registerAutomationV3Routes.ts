@@ -6,7 +6,7 @@ import { AUTOMATION_V3_MISSED_ISSUE_EVIDENCE_PATH, AutomationV3MissedIssueEviden
 import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
-import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AutomationPreferredSlotRequestV1Schema,
+import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2, AutomationPreferredSlotRequestV1Schema,
     AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -338,7 +338,8 @@ export function registerAutomationV3Routes(
         return submitProvisionArmRequest(reply, { withdrawal: request.body }, PrivateProvisionBrokerArmWithdrawalReceiptV1Schema);
     });
     const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
-        authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>, includeHostedWorkflowSite = false) => {
+        authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>,
+        { includeHostedWorkflowSite = false, includeUpcomingOccurrences = false } = {}) => {
         try {
             if ('savedHealthWatchers' in query) {
                 const page = await inReadSnapshot(tx => listEnvironmentSavedHealthWatchersInTx(tx, {
@@ -347,7 +348,9 @@ export function registerAutomationV3Routes(
                 return page ? AutomationSavedHealthWatchersResponseV1Schema.parse(page)
                     : reply.code(403).send({ error: 'source_access_denied', errorCode: 'source_access_denied' });
             }
-            if ('proposedSchedule' in query) return previewAutomationSchedule(query.proposedSchedule);
+            if ('proposedSchedule' in query) {
+                return previewAutomationSchedule(query.proposedSchedule, new Date(), undefined, includeUpcomingOccurrences);
+            }
             if ('triggerEventDeclarations' in query) return await readAutomationTriggerEventDeclarations(accountId, query);
             if (!('details' in query) && query.workflowSummaries === true) {
                 const workflowDefinitionIds = query.workflowDefinitionIds
@@ -491,9 +494,13 @@ export function registerAutomationV3Routes(
     // retains the same list policy, projection and keyset owner as GET.
     app.post("/v3/automations/query", {
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { body: AutomationDefinitionQueryRequestSchema, querystring: z.object(hostedWorkflowSiteQuery) },
-    }, async (request, reply) => readDefinitions(request.userId, request.body, reply,
-        readTeamOperationAuthenticationFromRequest(request), request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1'));
+        schema: { body: AutomationDefinitionQueryRequestSchema, querystring: z.object({
+            ...hostedWorkflowSiteQuery, [AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2]: z.optional(z.literal('1')),
+        }) },
+    }, async (request, reply) => readDefinitions(request.userId, request.body, reply, readTeamOperationAuthenticationFromRequest(request), {
+        includeHostedWorkflowSite: request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1',
+        includeUpcomingOccurrences: request.query[AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2] === '1',
+    }));
 
     app.post(AUTOMATION_PREFERRED_SLOT_PATH_V1, {
         preHandler: app.authenticate,

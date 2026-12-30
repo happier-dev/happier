@@ -1,10 +1,12 @@
 import { AutomationScheduleSchema, type AutomationPreferredSlotRequestV1,
-    type AutomationSchedulePreviewResult } from '@happier-dev/protocol/automations/automationSchedule';
+    type AutomationSchedulePreviewResult, type AutomationSchedulePreviewResultV2 } from '@happier-dev/protocol/automations/automationSchedule';
 import { AutomationValidationError, parseAutomationScheduleInput } from './automationValidation';
 import { computeNextDueAtForAutomation, createAutomationCronOccurrences } from './automationSchedulingService';
 
 /** The same admission and timezone evaluator used when a schedule is saved, without persistence. */
-export function previewAutomationSchedule(raw: unknown, now = new Date(), occupied?: ReadonlySet<number>): AutomationSchedulePreviewResult {
+export function previewAutomationSchedule(
+    raw: unknown, now = new Date(), occupied?: ReadonlySet<number>, includeUpcomingOccurrences = true,
+): AutomationSchedulePreviewResultV2 {
     const parsed = AutomationScheduleSchema.safeParse(raw);
     if (!parsed.success) return { status: 'invalid_schedule' };
     const value = parsed.data;
@@ -12,17 +14,26 @@ export function previewAutomationSchedule(raw: unknown, now = new Date(), occupi
         const schedule = parseAutomationScheduleInput(value.kind === 'once' ? value
             : value.kind === 'cron' ? { kind: value.kind, scheduleExpr: value.scheduleExpr, timezone: value.timezone }
                 : { kind: value.kind, everyMs: value.everyMs, timezone: value.timezone });
-        const nextDue = (after: Date) => computeNextDueAtForAutomation({ now: after, scheduleKind: schedule.kind,
-            everyMs: schedule.kind === 'interval' ? schedule.everyMs : null,
-            scheduleExpr: schedule.kind === 'cron' ? schedule.scheduleExpr : null,
-            timezone: schedule.timezone,
-            scheduledAt: schedule.kind === 'once' ? new Date(schedule.scheduledAt) : null });
-        let due = nextDue(now);
-        while (due !== null && occupied?.has(due.getTime())) {
-            if (schedule.kind === 'once') return { status: 'invalid_schedule' };
-            due = nextDue(due);
+        const nextCron = schedule.kind === 'cron'
+            ? createAutomationCronOccurrences(schedule.scheduleExpr, schedule.timezone, now) : null;
+        let after = now;
+        const nextRunAts: number[] = [];
+        const occurrenceCount = includeUpcomingOccurrences ? 3 : 1;
+        while (nextRunAts.length < occurrenceCount) {
+            const due = schedule.kind === 'cron' ? nextCron?.() : computeNextDueAtForAutomation({
+                now: after, scheduleKind: schedule.kind, scheduleExpr: null,
+                everyMs: schedule.kind === 'interval' ? schedule.everyMs : null,
+                scheduledAt: schedule.kind === 'once' ? new Date(schedule.scheduledAt) : null,
+            });
+            if (!due || !Number.isFinite(due.getTime())) break;
+            const instant = due.getTime();
+            if (!occupied?.has(instant)) nextRunAts.push(instant);
+            if (schedule.kind === 'once') break;
+            after = due;
         }
-        return due === null ? { status: 'invalid_schedule' } : { status: 'ready', nextRunAt: due.getTime() };
+        const [nextRunAt] = nextRunAts;
+        if (nextRunAt === undefined) return { status: 'invalid_schedule' };
+        return includeUpcomingOccurrences ? { status: 'ready', nextRunAt, nextRunAts } : { status: 'ready', nextRunAt };
     } catch (error) {
         if (error instanceof AutomationValidationError) return { status: 'invalid_schedule' };
         throw error;

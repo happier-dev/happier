@@ -1867,7 +1867,12 @@ Account-mode content validation. Ordinary GET and POST lists omit private
 recipes and trigger envelopes. Trigger census and startup backfill readers
 consume private pages directly instead of fetching each listed row separately.
 Structured selections use the same query owner through authenticated,
-present-user `POST /v3/automations/query`. A managed-target request carries
+present-user `POST /v3/automations/query`. A `{ proposedSchedule }` request previews a
+schedule without saving it. The ready result includes `nextRunAt`; with
+`?schedulePreviewV2=1`, it also includes `nextRunAts` with up to three upcoming
+instants, including the first. A one-time schedule has one instant. Clients using
+the query option accept a response with only `nextRunAt` from older servers.
+A managed-target request carries
 `{ managedTarget: { homeId, managedId } }`. It selects only Account-owned,
 non-deleted definitions for that exact relationship. The temporary
 `includeUnindexedManagedTargets: true` option also admits rows whose relationship

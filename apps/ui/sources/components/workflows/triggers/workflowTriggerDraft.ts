@@ -13,7 +13,7 @@ import { readWorkflowTriggerPostWriteFailure, readWorkflowTriggerWebhookRefusal,
 import type { WorkflowDraftTriggerSnapshotV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
-import { buildTriggerDefinition, readTriggerWhen } from './sessionTriggerForm';
+import { authoredScheduleOverlap, buildTriggerDefinition, readTriggerWhen } from './sessionTriggerForm';
 
 /**
  * A workflow's trigger edits while its editor is open (FIN 04 §5.4 "Save"; 07 S4): trigger edits are
@@ -98,7 +98,7 @@ function readSavedTriggerDefinition(saved: WorkflowTriggerSetV1['triggers'][numb
             const when = readTriggerWhen(saved);
             return when ? buildTriggerDefinition({ when, enabled: saved.enabled, sessionId: null }) : null;
         }
-        case 'schedule': return { kind: saved.kind, schedule: saved.schedule, enabled: saved.enabled };
+        case 'schedule': return { kind: saved.kind, schedule: saved.schedule, ...authoredScheduleOverlap(saved.overlapPolicy), enabled: saved.enabled };
         case 'sessionLifecycle': return { kind: saved.kind, ...(saved.subject === undefined ? {} : { subject: saved.subject }), events: saved.events,
             ...(saved.filter === undefined ? {} : { filter: saved.filter }),
             policy: saved.policy, enabled: saved.enabled };

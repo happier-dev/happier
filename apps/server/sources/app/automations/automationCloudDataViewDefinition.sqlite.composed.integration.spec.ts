@@ -133,6 +133,12 @@ describe('hosted Data View Automation definition', () => {
             expect(preview.statusCode, preview.body).toBe(200);
             const first = preview.json().nextRunAt;
             expect(first).toBeGreaterThan(Date.now());
+            expect(preview.json()).toEqual({ status: 'ready', nextRunAt: first });
+            const upcoming = await app.inject({ method: 'POST', url: '/v3/automations/query?schedulePreviewV2=1',
+                headers, payload: { proposedSchedule: schedule } });
+            expect(upcoming.statusCode, upcoming.body).toBe(200);
+            expect(upcoming.json()).toEqual({ status: 'ready', nextRunAt: first,
+                nextRunAts: [first, first + 3_600_000, first + 7_200_000] });
             const create = (intervalStartsAt: number) => app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
                 automationId, name, enabled: true, observationOnly: { kind: 'observationOnly', templateVersion: 1 }, cloudDataView,
                 assignments: [], triggers: [{ triggerId, intervalStartsAt, trigger: { kind: 'schedule', enabled: true, schedule } }],

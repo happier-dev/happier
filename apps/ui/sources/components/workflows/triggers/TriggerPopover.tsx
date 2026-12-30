@@ -98,6 +98,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
+import { useScheduleNextDates } from './useScheduleNextDates';
 import { formatNotificationSendTo, useNotificationSendToChoice } from './useNotificationSendToChoice';
 import { useNotifyMeChannelOptions, useTriggerWorkflowDefinition, type SendToOption } from './useTriggerThenOptions';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -412,7 +413,7 @@ export function FieldSelect(props: Readonly<{
     keepsOpen?: (id: string) => boolean;
     /** The stored value no longer resolves: the field wears the invalid border instead of looking chosen. */
     invalid?: boolean;
-    /** The choices are names somebody gave: their menu opens at a readable width, not at a narrow field's. */
+    /** The choices are longer than their narrow field (names somebody gave, a month's days): the menu opens at a readable width. */
     listsNames?: boolean;
 }>) {
     const [open, setOpen] = React.useState(false);
@@ -670,8 +671,10 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         && when.expression === savedWhen.expression && when.timezone === savedWhen.timezone && when.everyMs === savedWhen.everyMs
         && when.once?.scheduledAt === savedWhen.once?.scheduledAt && when.once?.date === savedWhen.once?.date
         && when.once?.time === savedWhen.once?.time && when.once?.relative === savedWhen.once?.relative;
+    // A monthly rule names its next dates, so a saved one is read too.
+    const namesDates = when.kind === 'schedule' && when.schedule?.repeat === 'monthlyWeekday';
     // A refused trigger has no schedule to edit, so there is no occurrence to promise.
-    const preview = useProposedScheduleOccurrence(enabled && !committedSchedule && props.submitRefusal === undefined && !scheduleUnchanged && props.pushedPage === undefined
+    const preview = useProposedScheduleOccurrence(enabled && !committedSchedule && props.submitRefusal === undefined && (!scheduleUnchanged || namesDates) && props.pushedPage === undefined
         && displayedTrigger?.kind === 'schedule' ? displayedTrigger.schedule : null, props.accountLifetime);
     const nextRunAt = enabled && scheduleUnchanged ? props.savedNextRunAt ?? null
         : preview?.status === 'ready' ? preview.nextRunAt : null;
@@ -680,7 +683,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const scheduleError = preview?.status === 'invalid_schedule' ? t('workflows.triggers.popover.invalidSchedule') : null;
     const cronError = displayedWhen.kind === 'schedule' && displayedWhen.schedule === null
         && displayedTrigger?.kind === 'schedule' && displayedTrigger.schedule.kind === 'cron' ? scheduleError : null;
-    const previewSubtitle = preview?.status === 'failed' ? preview.message
+    // A monthly schedule's own row says why its dates are missing.
+    const previewSubtitle = preview?.status === 'failed' ? namesDates ? null : preview.message
         : preview?.status === 'loading' ? t('common.loading') : cronError === null ? scheduleError : null;
     // A saved schedule that isn't running has no occurrence to promise; its rows name its start time.
     const subtitle = committedSchedule ? undefined : nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
@@ -876,7 +880,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     ? 'workflows.triggers.card.howOftenKind.thisTurn' : 'workflows.triggers.card.howOftenKind.nextTime')}
                                 showChevron={false} /> : null}
                             {!props.manual && displayedWhen.kind === 'schedule' ? <ScheduleRows testID={props.testID}
-                                currentUiContextCommandScope={commandScope} when={displayedWhen} cronError={cronError}
+                                currentUiContextCommandScope={commandScope} when={displayedWhen} cronError={cronError} preview={preview}
                                 recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined}
                                 onChange={next => setWhen(next.kind === 'schedule' && next.once === undefined && when.kind === 'schedule'
                                     && props.recurringScheduleTimezone ? { ...next, timezone: when.timezone } : next)} /> : null}
@@ -1050,6 +1054,8 @@ export function ScheduleRows(props: Readonly<{
     recurringTimezoneFixed?: boolean;
     recurringOnly?: boolean;
     cronError?: string | null;
+    /** The host's own read of this draft's next occurrences; without one a monthly schedule reads its dates here. */
+    preview?: ReturnType<typeof useProposedScheduleOccurrence>;
     testID: string;
     when: Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
     onChange: (next: TriggerWhenValue) => void;
@@ -1062,6 +1068,7 @@ export function ScheduleRows(props: Readonly<{
     const accessoryLayout = stackField ? 'stacked' : triggerFieldLayout;
     const schedule = when.schedule;
     const commands = useTriggerScheduleCommands(props);
+    const nextDates = useScheduleNextDates(when, props.preview);
     const repeatField = stackField || commands.useRepeatSelect ? <FieldSelect
         testID={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')}
@@ -1124,6 +1131,7 @@ export function ScheduleRows(props: Readonly<{
                     items={commands.weekday.options}
                     selectedId={commands.weekday.value}
                     onSelect={commands.weekday.change}
+                    listsNames={accessoryLayout !== 'stacked' && schedule.repeat === 'monthlyWeekday'}
                 />
             ) : null}
             <FieldValueItem
@@ -1136,6 +1144,8 @@ export function ScheduleRows(props: Readonly<{
                 onCommit={commands.commitTime}
             />
             {timezoneRow}
+            {nextDates !== null ? <Item testID={`${props.testID}-next-dates`} mode="info" title={t('workflows.triggers.popover.nextDates')}
+                {...(nextDates.failed ? { subtitle: nextDates.text, subtitleLines: 0 } : { detail: nextDates.text, wrapDetail: true })} showChevron={false} /> : null}
         </>
     );
 }

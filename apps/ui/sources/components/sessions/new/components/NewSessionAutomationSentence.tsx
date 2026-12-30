@@ -15,7 +15,7 @@ import { WorkflowRunComputerLine } from '@/components/workflows/presentation/Wor
 import { useScheduledPresetRule } from '@/components/settings/machines/managed/useScheduledPresetRule';
 import { WorkflowSentenceChip, WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '@/components/workflows/sentence/workflowSentenceStyles';
-import { formatCronSentence, formatTriggerSummary, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatCronSentence, formatTriggerSummary, monthlyDayId, monthlyDayOptions, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
 import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
 import {
     buildTriggerDefinition,
@@ -25,7 +25,8 @@ import {
     type TriggerWhenValue,
 } from '@/components/workflows/triggers/sessionTriggerForm';
 import { buildSimpleScheduleCron, formatClockTime, formatClockTimeInput, hasElapsedOnceSchedule,
-    isOnceScheduleTimePast, parseScheduleTime, resolveOnceSchedule, SIMPLE_SCHEDULE_WEEKDAYS } from '@/components/workflows/triggers/triggerSchedule';
+    isOnceScheduleTimePast, parseScheduleTime, resolveOnceSchedule, SIMPLE_SCHEDULE_WEEKDAYS,
+    type MonthlyOrdinal, type SimpleSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import { randomUUID } from '@/platform/randomUUID';
 import type { NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
 import { t } from '@/text';
@@ -37,22 +38,22 @@ import type { NewSessionAutomationControls, NewSessionAutomationIncomplete } fro
 import { buildNewSessionInitialAutomation, newSessionAutomationWhenKinds } from '../modules/newSessionAutomationWhen';
 
 export type NewSessionAutomationTarget = 'newSession' | 'thisSession';
-type NewSessionAutomationRepeat = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'once';
+type NewSessionAutomationRepeat = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'monthlyWeekday' | 'once';
 type EventKind = Exclude<SessionTriggerWhenKind, 'schedule'>;
 type TimeChoice = Readonly<{ kind: 'time'; repeat: 'once'; chosenAt: number }>
     | Readonly<{ kind: 'time'; repeat: Exclude<NewSessionAutomationRepeat, 'once'> }>;
 type EventChoice = Readonly<{ kind: 'event'; event: EventKind }>;
 type WhenChoice = TimeChoice | EventChoice;
-type NewSessionAutomationWhen = (TimeChoice & Readonly<{ hour: number; minute: number; day: number }>) | EventChoice;
+type NewSessionAutomationWhen = (TimeChoice & Readonly<{ hour: number; minute: number; day: number; ordinal: MonthlyOrdinal }>) | EventChoice;
 
-type SentenceWord = 'runThisPrompt' | 'followUp' | 'at' | 'in' | 'everyHour' | 'everyDay' | 'everyWeekday' | 'everyWeek'
+type SentenceWord = 'runThisPrompt' | 'followUp' | 'at' | 'in' | 'everyHour' | 'everyDay' | 'everyWeekday' | 'everyWeek' | 'everyMonth'
     | 'once' | 'onEvent' | 'newSession' | 'thisSession' | 'notForCloud' | 'thenSend' | 'thenSendPlaceholder'
     | 'writePromptFirst' | 'add' | 'addSchedule' | 'openEditor' | 'needsAgent' | 'needsMachine' | 'needsCloudRuns' | 'editorCannotOpen';
 const word = (key: SentenceWord): string => t(`workflows.triggers.composerSentence.${key}`);
 
-const REPEATS: readonly NewSessionAutomationRepeat[] = ['hourly', 'daily', 'weekdays', 'weekly', 'once'];
+const REPEATS: readonly NewSessionAutomationRepeat[] = ['hourly', 'daily', 'weekdays', 'weekly', 'monthlyWeekday', 'once'];
 const REPEAT_WORD = {
-    hourly: 'everyHour', daily: 'everyDay', weekdays: 'everyWeekday', weekly: 'everyWeek', once: 'once',
+    hourly: 'everyHour', daily: 'everyDay', weekdays: 'everyWeekday', weekly: 'everyWeek', monthlyWeekday: 'everyMonth', once: 'once',
 } as const satisfies Record<NewSessionAutomationRepeat, SentenceWord>;
 /** This session's events are the lifecycle kinds its owner lets the composer author. */
 const EVENT_KINDS = newSessionAutomationWhenKinds('thisSession').filter((kind): kind is EventKind => kind !== 'schedule');
@@ -68,7 +69,7 @@ function whenLabel(when: WhenChoice): string {
 /** "every weekday at 9:00", "when a turn ends": the sentence's When as the summary line says it. */
 function describeNewSessionAutomationWhen(when: NewSessionAutomationWhen, triggerWhen: TriggerWhenValue): string {
     if (when.kind === 'event' || when.repeat === 'hourly') return whenLabel(when);
-    if (when.repeat === 'weekly' && triggerWhen.kind === 'schedule') {
+    if ((when.repeat === 'weekly' || when.repeat === 'monthlyWeekday') && triggerWhen.kind === 'schedule') {
         const sentence = formatCronSentence(triggerWhen.expression);
         return sentence === null ? whenLabel(when) : lowerTriggerSentenceStart(sentence);
     }
@@ -93,8 +94,8 @@ function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen): Trig
         return scheduledAt === null ? null : { kind: 'schedule', schedule: null, expression: '', timezone,
             once: { ...once, scheduledAt } };
     }
-    const { repeat, hour, minute, day } = when;
-    const schedule = { repeat, hour, minute, day };
+    const { repeat, hour, minute, day, ordinal } = when;
+    const schedule: SimpleSchedule = repeat === 'monthlyWeekday' ? { repeat, hour, minute, day, ordinal } : { repeat, hour, minute, day };
     return { kind: 'schedule', schedule, expression: buildSimpleScheduleCron(schedule), timezone };
 }
 
@@ -173,6 +174,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
         ? { kind: 'time', repeat: 'weekdays' }
         : { kind: 'event', event: 'turnEnds' });
     const [day, setDay] = React.useState<number>(DEFAULT_TIME.day);
+    const [ordinal, setOrdinal] = React.useState<MonthlyOrdinal>('first');
     const [clockTime, setClockTime] = React.useState(() => formatClockTimeInput(DEFAULT_TIME));
     const [thenSend, setThenSend] = React.useState('');
     const [project, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(null);
@@ -190,6 +192,9 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const weekdays = React.useMemo<DropdownMenuItem[]>(() => SIMPLE_SCHEDULE_WEEKDAYS.map((value) => ({
         id: String(value), testID: `${testID}-weekday:${value}`, title: weekdayName(value), checked: value === day,
     })), [day, testID]);
+    const monthDays = React.useMemo(() => monthlyDayOptions().map(({ id, title, day: value, ordinal: which }) => ({
+        id, title, testID: `${testID}-month-day:${id}`, day: value, ordinal: which, checked: value === day && which === ordinal,
+    })), [day, ordinal, testID]);
     const targetItems = React.useMemo<DropdownMenuItem[]>(() => [
         ...(!newSessionListed ? [] : [{ id: 'newSession', testID: `${testID}-in:new`, title: word('newSession'), checked: !here,
             disabled: newSessionReason !== null,
@@ -202,8 +207,8 @@ export function NewSessionAutomationSentence(props: Readonly<{
 
     const hourly = when.kind === 'time' && when.repeat === 'hourly';
     const parsedTime = hourly ? { hour: DEFAULT_TIME.hour, minute: 0 } : when.kind === 'time'
-        ? parseScheduleTime({ ...DEFAULT_TIME, day, repeat: when.repeat === 'once' ? 'daily' : when.repeat }, clockTime) : null;
-    const resolved = when.kind === 'event' ? when : parsedTime === null ? null : { ...when, ...parsedTime, day };
+        ? parseScheduleTime({ ...DEFAULT_TIME, day, repeat: 'daily' }, clockTime) : null;
+    const resolved = when.kind === 'event' ? when : parsedTime === null ? null : { ...when, ...parsedTime, day, ordinal };
     const triggerWhen = resolved === null ? null : toNewSessionAutomationTriggerWhen(resolved);
     const definition = here || triggerWhen === null ? null : buildTriggerDefinition({ when: triggerWhen, enabled: true, sessionId: null });
     const openEditor = (rows: readonly NewSessionAutomationTriggerDraft[]) => {
@@ -309,6 +314,16 @@ export function NewSessionAutomationSentence(props: Readonly<{
                         items={weekdays} selectedId={String(day)} onSelect={(id) => {
                             const selectedDay = SIMPLE_SCHEDULE_WEEKDAYS.find(value => String(value) === id);
                             if (selectedDay !== undefined) setDay(selectedDay);
+                        }} />
+                </WorkflowSentenceUnit> : null}
+                {when.kind === 'time' && when.repeat === 'monthlyWeekday' ? <WorkflowSentenceUnit>
+                    <SentenceChoice testID={`${testID}-month-day`} title={t('workflows.triggers.popover.day')}
+                        label={lowerTriggerSentenceStart(monthDays.find(item => item.id === monthlyDayId({ day, ordinal }))?.title ?? '')}
+                        items={monthDays} selectedId={monthlyDayId({ day, ordinal })} onSelect={(id) => {
+                            const chosen = monthDays.find(item => item.id === id);
+                            if (chosen === undefined) return;
+                            setDay(chosen.day);
+                            setOrdinal(chosen.ordinal);
                         }} />
                 </WorkflowSentenceUnit> : null}
                 {when.kind === 'time' && !hourly ? <WorkflowSentenceUnit {...(atWord ? { word: atWord } : {})}>

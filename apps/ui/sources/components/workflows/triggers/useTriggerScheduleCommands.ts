@@ -3,7 +3,7 @@ import { t } from '@/text';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { AutomationIntervalDurationMsV1Schema } from '@happier-dev/protocol/automations/automationColumnBoundsV1';
-import { weekdayName } from './formatTriggerSummary';
+import { monthlyDayId, monthlyDayOptions, weekdayName } from './formatTriggerSummary';
 import { readDeviceTimeZone, type TriggerWhenValue } from './sessionTriggerForm';
 import { buildSimpleScheduleCron, formatScheduleTimeInput, parseScheduleTime, parseSimpleSchedule, readTriggerIntervalUnit,
     SIMPLE_SCHEDULE_REPEATS, SIMPLE_SCHEDULE_WEEKDAYS, TRIGGER_INTERVAL_UNIT_MS, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
@@ -51,6 +51,7 @@ export function useTriggerScheduleCommands(props: Readonly<{
         ...(props.recurringOnly ? [] : [{ id: 'once', label: t('workflows.triggers.once.label') }]),
         { id: 'interval', label: t('workflows.triggers.popover.interval.mode') },
         ...SIMPLE_SCHEDULE_REPEATS.map(repeat => ({ id: repeat, label: t(`workflows.triggers.popover.${REPEAT_LABEL_KEYS[repeat]}`) })),
+        { id: 'monthlyWeekday', label: t('workflows.triggers.popover.monthly') },
         { id: 'custom', label: t('newSession.automationChip.cron') },
     ];
     const retainedRepeat = repeatValue === 'hourly' ? t('workflows.triggers.popover.everyHour') : null;
@@ -58,6 +59,7 @@ export function useTriggerScheduleCommands(props: Readonly<{
     const readValue = (input?: PluginUiJsonValueV1) => isRecord(input)
         && typeof input.value === 'string' ? input.value : null;
     const changeRepeat = (repeat: string) => {
+        if (repeat === repeatValue) return true;
         if (repeat === 'once') {
             props.onChange({ kind: 'schedule', schedule: null, expression: '', timezone: readDeviceTimeZone(),
                 once: when.once ?? { date: '', time: '09:00', relative: '' } });
@@ -68,14 +70,17 @@ export function useTriggerScheduleCommands(props: Readonly<{
             return true;
         }
         if (repeat === 'interval') {
-            if (when.everyMs !== undefined) return true;
             props.onChange({ kind: 'schedule', schedule: null, expression: '', timezone: when.timezone,
                 everyMs: TRIGGER_INTERVAL_UNIT_MS.hours, intervalUnit: 'hours' });
             return true;
         }
+        const current = when.schedule ?? parseSimpleSchedule(when.expression);
+        // The time and the weekday stay; cron also writes Sunday as 7.
+        const kept = current === null ? { hour: 9, minute: 0, day: 1 } : { hour: current.hour, minute: current.minute, day: current.day % 7 };
         const selected = SIMPLE_SCHEDULE_REPEATS.find(candidate => candidate === repeat);
-        if (selected === undefined) return false;
-        const schedule = { ...(when.schedule ?? parseSimpleSchedule(when.expression) ?? { hour: 9, minute: 0, day: 1 }), repeat: selected };
+        if (selected === undefined && repeat !== 'monthlyWeekday') return false;
+        const schedule: SimpleSchedule = selected !== undefined ? { ...kept, repeat: selected }
+            : { ...kept, repeat: 'monthlyWeekday', ordinal: current?.repeat === 'monthlyWeekday' ? current.ordinal : 'first' };
         props.onChange({ kind: 'schedule', schedule, expression: buildSimpleScheduleCron(schedule), timezone: when.timezone });
         return true;
     };
@@ -90,7 +95,16 @@ export function useTriggerScheduleCommands(props: Readonly<{
         return true;
     };
     const weeklySchedule = when.schedule?.repeat === 'weekly' ? when.schedule : null;
-    const weekday = weeklySchedule === null ? null : {
+    const monthlySchedule = when.schedule?.repeat === 'monthlyWeekday' ? when.schedule : null;
+    const monthlyDays = monthlySchedule === null ? [] : monthlyDayOptions();
+    const weekday = monthlySchedule !== null ? {
+        value: monthlyDayId(monthlySchedule),
+        options: monthlyDays.map(({ id, title }) => ({ id, title })),
+        change: (id: string) => {
+            const chosen = monthlyDays.find(candidate => candidate.id === id);
+            if (chosen !== undefined) editSimpleSchedule({ ...monthlySchedule, ordinal: chosen.ordinal, day: chosen.day });
+        },
+    } : weeklySchedule === null ? null : {
         value: String(weeklySchedule.day),
         options: SIMPLE_SCHEDULE_WEEKDAYS.map(day => ({ id: String(day), title: weekdayName(day) })),
         change: (id: string) => {

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { AutomationSchedulePreviewResult } from '@happier-dev/protocol/automations/automationSchedule';
+import type { AutomationSchedulePreviewResultV2 } from '@happier-dev/protocol/automations/automationSchedule';
 import { previewAutomationSchedule } from '@/sync/api/automations/apiAutomations';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -7,7 +7,7 @@ import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 
-type Preview = AutomationSchedulePreviewResult | Readonly<{ status: 'loading' }> | Readonly<{ status: 'failed'; message: string }>;
+type Preview = AutomationSchedulePreviewResultV2 | Readonly<{ status: 'loading' }> | Readonly<{ status: 'failed'; message: string }>;
 
 /** One cancellable read per changed draft; no idle polling or client-side schedule evaluation. */
 export function useProposedScheduleOccurrence(schedule: unknown | null, explicitLifetime?: ServerAccountScopeLifetime | null): Preview | null {
