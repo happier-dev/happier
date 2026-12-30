@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, useWindowDimensions, type TextProps, type ViewStyle } from 'react-native';
+import { Platform, View, useWindowDimensions, type TextProps } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -24,7 +24,7 @@ const PHONE_WIDTH_PX = 600;
 const MARK_PX = 16;
 const CARD_PADDING_PX = SURFACE_CARD_PADDING_PX.md.horizontal;
 // React Native Web passes `sticky` through to CSS; native platforms scroll the row with its card.
-const IN_VIEW: ViewStyle = Platform.OS === 'web' ? { position: 'sticky' as 'relative', bottom: 0, zIndex: 1 } : {};
+const IN_VIEW = Platform.OS === 'web' ? { position: 'sticky' as 'relative', bottom: 0, zIndex: 1 } : {};
 /** Rows the person adds have no id from the source yet. */
 const ADDED_ROW = 'added-';
 

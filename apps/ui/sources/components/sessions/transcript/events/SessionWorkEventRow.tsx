@@ -37,7 +37,7 @@ function useRecordedAnswer(event: SessionWorkEventV1, serverId: string | null): 
     const completion = useSessionSelector(helperId, serverId, session => session && requestId
         ? readSessionPresentationCompletedRequests(session)?.[requestId] : undefined);
     // The hydration owner reads only a helper that isn't here yet, or only from a list.
-    useHydrateSession(completion === undefined ? helperId : '', 'session-work-event.answer', { serverId, hydrateMessages: false, includeTurnsProjection: false });
+    useHydrateSession(completion === undefined ? helperId : '', 'session-work-event.answer', { serverId: serverId ?? undefined, hydrateMessages: false, includeTurnsProjection: false });
     return React.useMemo(() => {
         if (!isRecord(completion)) return null;
         const answers = Object.values(readCompletedQuestionAnswer(completion as Completion).described ?? {}).filter(Boolean);

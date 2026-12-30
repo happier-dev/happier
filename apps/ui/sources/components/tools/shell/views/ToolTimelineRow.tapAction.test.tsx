@@ -316,7 +316,7 @@ describe('ToolTimelineRow (tap action)', () => {
     });
 
     // The person reads and answers a plan in the conversation, however little the row shows of other calls.
-    it.each(['default', 'title'])('shows a waiting plan whole, as one card without a row above or a pointer below (detail: %s)', async detail => {
+    it.each(['default', 'title'] as const)('shows a waiting plan whole, as one card without a row above or a pointer below (detail: %s)', async detail => {
         settings = { ...settings, permissionPromptSurface: 'composer', toolViewDetailLevelDefault: detail };
         const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
             name: 'ExitPlanMode', state: 'running', completedAt: null, input: { plan: 'Check phones' },

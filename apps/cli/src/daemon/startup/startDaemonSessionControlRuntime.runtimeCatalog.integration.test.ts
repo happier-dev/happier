@@ -100,13 +100,15 @@ import {
     GITHUB_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
+
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
-import { MachineMetadataSchema } from '@/api/types';
+import { MachineMetadataSchema, type Update } from '@/api/types';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { executeOriginalAccountCliApprovalRequest } from '@/session/actions/approvals/originalAccountRequest';
@@ -3783,10 +3785,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 let onlineTransitions = 0;
                 const executions = new Map<string, ReturnType<typeof runtime.managedMachinePolicyAdapter.executePolicy>>();
                 const unavailable: unknown[] = [];
-                const unobserveUpdates = apiMachine.onUpdate(update => {
+                const unobserveUpdates = apiMachine.onUpdate((update: Update) => {
                     if (update.body.t === 'account-change') deliveredAccountEdges += 1;
                 });
-                const unobserveConnections = apiMachine.onConnectionStateChange(state => {
+                const unobserveConnections = apiMachine.onConnectionStateChange((state: ManagedConnectionState) => {
                     if (state.phase === 'online') onlineTransitions += 1;
                 });
                 apiMachine.connect();
