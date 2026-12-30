@@ -7528,9 +7528,8 @@ describe('production workflow coordinator', () => {
         await expect(read).rejects.toMatchObject({ errorCode: 'saved_content_authorship_required',
           details: { savedContentKind: 'workflow' }, effectAttempted: false });
       }
-      // A copy without the owner's seal asks once for older recovery keys, which may have made this ID.
-      expect(get.mock.calls.map(([url]) => url)).toEqual(suite === 'self' ? [artifactUrl]
-        : [artifactUrl, expect.stringMatching(/\/v1\/account\/encryption\/currentness/)]);
+      // This computer's own key carries no older recovery keys, so the source is the only read.
+      expect(get.mock.calls.map(([url]) => url)).toEqual([artifactUrl]);
     } finally {
       get.mockRestore();
       release();
