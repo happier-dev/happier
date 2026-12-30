@@ -7,32 +7,47 @@ import { ErrorState } from './State.js';
  * Property callbacks may return an Action settlement, or void for a local edit. Never replay either.
  * A settlement marked `explained: true` is already said by its page; the control adds no second notice.
  */
-export function usePropertyCommit() {
+type PropertyCommitIssue = Readonly<{ unknown: boolean; code?: string }>;
+
+export function usePropertyCommit(notify?: (message: string) => Promise<void>) {
   const translate = usePluginTranslation();
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState<Readonly<{ unknown: boolean; code?: string }> | null>(null);
+  const [issue, setIssue] = useState<PropertyCommitIssue | null>(null);
+  const title = (failure: PropertyCommitIssue) => failure.unknown
+    ? translate('happier.plugin-ui.propertyList.notConfirmed', 'Change not confirmed')
+    : translate('happier.plugin-ui.propertyList.notApplied', 'Change not applied');
+  const description = () => translate('happier.plugin-ui.propertyList.refreshBeforeRetry', 'Refresh this page to check the current value before trying again.');
+  const reportIssue = async (failure: PropertyCommitIssue | null): Promise<false> => {
+    if (failure === null || notify === undefined) {
+      setIssue(failure);
+      return false;
+    }
+    try {
+      await notify(`${title(failure)}. ${description()}`);
+      setIssue(null);
+    } catch {
+      setIssue(failure);
+    }
+    return false;
+  };
   const commit = async (apply: () => unknown): Promise<boolean> => {
     if (pending.current) return false;
     pending.current = true;
     setBusy(true);
     try {
       const result = await apply();
-      if (result === false) {
-        setIssue({ unknown: false });
-        return false;
-      }
+      if (result === false) return await reportIssue({ unknown: false });
       if (result !== null && typeof result === 'object') {
         if (Reflect.get(result, 'ok') === false) {
           const code: unknown = Reflect.get(result, 'errorCode');
-          setIssue({ unknown: code === 'action_outcome_unknown', ...(typeof code === 'string' ? { code } : {}) });
-          return false;
+          return await reportIssue({ unknown: code === 'action_outcome_unknown', ...(typeof code === 'string' ? { code } : {}) });
         }
         const status: unknown = Reflect.get(result, 'status') ?? Reflect.get(result, 'kind');
         if (status === 'refused' || status === 'failed' || status === 'uncertain') {
           const reason: unknown = Reflect.get(result, 'reason');
-          setIssue(Reflect.get(result, 'explained') === true ? null : { unknown: status === 'uncertain', ...(typeof reason === 'string' ? { code: reason } : {}) });
-          return false;
+          return await reportIssue(Reflect.get(result, 'explained') === true ? null
+            : { unknown: status === 'uncertain', ...(typeof reason === 'string' ? { code: reason } : {}) });
         }
       }
       setIssue(null);
@@ -40,19 +55,16 @@ export function usePropertyCommit() {
     } catch (error) {
       const rejection = projectPluginActionRejectionV1(error, translate);
       const code = rejection.status === 'error' || rejection.status === 'outcomeUnknown' ? rejection.code : undefined;
-      setIssue({ unknown: !isPluginActionConfirmationDeclined(rejection) && code !== 'denied' && code !== 'cancelled',
+      return await reportIssue({ unknown: !isPluginActionConfirmationDeclined(rejection) && code !== 'denied' && code !== 'cancelled',
         ...(code === undefined ? {} : { code }) });
-      return false;
     } finally {
       pending.current = false;
       setBusy(false);
     }
   };
   const notice = issue === null ? null : <ErrorState layout="line"
-    title={issue.unknown
-      ? translate('happier.plugin-ui.propertyList.notConfirmed', 'Change not confirmed')
-      : translate('happier.plugin-ui.propertyList.notApplied', 'Change not applied')}
-    description={translate('happier.plugin-ui.propertyList.refreshBeforeRetry', 'Refresh this page to check the current value before trying again.')}
+    title={title(issue)}
+    description={description()}
     {...(issue.code === undefined ? {} : { details: issue.code })} />;
   return { commit, busy, notice };
 }

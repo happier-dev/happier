@@ -4,7 +4,7 @@ import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui'
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginActionConfirmationDeclined, projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 
 import { triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
 import { internalTaskOwnerAccountIdV1 } from '../../internalTasks/identity.js';
@@ -19,6 +19,11 @@ export function internalTaskWriteFailure(result: Exclude<PluginActionResultById[
   if (result.status === 'refused') return { kind: 'refused', reason: result.reason } as const;
   if (result.status === 'uncertain') return { kind: 'uncertain', failure: { class: 'unknown', code: result.reason } } as const;
   return { kind: 'failed', failure: { class: 'transient', code: result.status === 'failed' ? result.reason : 'taskDataUnavailable' } } as const;
+}
+
+/** The person said no to the question this press asked: nothing changed and nothing failed. */
+export function isTaskConfirmationDeclined(error: unknown): boolean {
+  return isPluginActionConfirmationDeclined(projectPluginActionRejectionV1(error, (_key, fallback) => fallback ?? ''));
 }
 
 export function useTriageTaskPause({ entryRef, taskId, version, onApplied }: Readonly<{
@@ -65,7 +70,7 @@ export function useTriageTaskPause({ entryRef, taskId, version, onApplied }: Rea
       if (isPluginActionApprovalRequestCreated(execution.result)) return settle({ status: 'refused', reason: 'approvalRequired' });
       return settle(execution.result as PluginActionResultById['tasks.internal.edit']);
     }
-    if (isPluginError(execution.error) && execution.error.code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) return null;
+    if (isTaskConfirmationDeclined(execution.error)) return null;
     const refusal = triageTaskWriteInvocationFailureV1(execution.error);
     setFailure(refusal);
     return refusal;

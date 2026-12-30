@@ -1,3 +1,5 @@
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '../testing/rnwSemanticAdapter.js';
 import { act, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -11,10 +13,48 @@ import {
   SURFACE_THEME_FIXTURE,
 } from '../surfaceFixture.testSupport.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
+import { defineUiSurface } from '../surfaceEntry.js';
 import { Button } from './Button.js';
 import { Text } from './Text.js';
 import { ScrollArea } from './Layout.js';
 import { ContextMenu, Dropdown, HostedAnchoredMenu, Menu, Popover, type MenuItem } from './Overlay.js';
+
+it.each([
+  { noticeAvailable: true, location: 'the host notice' },
+  { noticeAvailable: false, location: 'the inline fallback' },
+])('sends an unexplained Action failure to $location', async ({ noticeAvailable }) => {
+  const notify = vi.fn(async (_notice: { message: string }) => {});
+  const execute = vi.fn(async () => ({ ok: false as const, errorCode: 'denied', error: 'Denied' }));
+  const controls = createPluginUiActionControlTestHost(execute);
+  function StatusMenu() {
+    const [open, setOpen] = useState(false);
+    return <Menu open={open} onOpenChange={setOpen} trigger="Open" triggerTaskStatus="unstarted"
+      triggerAccessibilityLabel="Change status" onSelect={() => {}} items={[{
+        id: 'done', label: 'Done', action: { action: 'set-status', prepare: () => ({ input: {} }), onSettled: () => undefined },
+      }]} />;
+  }
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'status-menu', mountNonce: 'failure' },
+    authorPlugin: { id: 'acme.tasks', version: '0.0.0' },
+    surface: defineUiSurface(() => <StatusMenu />),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true }),
+    handlers: noticeAvailable ? { notify } : {},
+  });
+  try {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Change status' })); });
+    await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Done' })); });
+    expect(execute).toHaveBeenCalledTimes(1);
+    if (noticeAvailable) {
+      expect(notify).toHaveBeenCalledOnce();
+      expect(notify.mock.calls[0]?.[0].message).toContain('Change not applied');
+      expect(document.body.textContent).not.toContain('Change not applied');
+    } else {
+      expect(notify).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain('Change not applied');
+    }
+  } finally { await fixture.dispose(); }
+});
 
 // @ts-expect-error Checkbox menu rows must always publish a boolean checked state.
 const invalidUncheckedCheckbox: MenuItem = { id: 'unchecked', label: 'Unchecked', kind: 'checkbox' };

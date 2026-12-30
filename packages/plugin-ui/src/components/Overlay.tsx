@@ -1,4 +1,5 @@
 import { usePropertyCommit } from './propertyCommit.js';
+import { useOptionalPluginHostApi } from '../hostApi/context.js';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 import { Avatar } from './Avatar.js';
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode, type RefObject } from 'react';
@@ -1036,7 +1037,9 @@ function MenuPresentation({
   triggerCount,
   ...popover
 }: MenuProps & MenuSheetProps & TriggerControl & Readonly<{ kind: MenuPresentationKind }>): ReactElement {
-  const write = usePropertyCommit();
+  const hostApi = useOptionalPluginHostApi();
+  const write = usePropertyCommit(hostApi?.version().methods.includes('notify') && typeof hostApi.notify === 'function'
+    ? message => hostApi.notify(message, { severity: 'warning' }) : undefined);
   const preparationLifetime = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => {
     preparationLifetime.current?.abort();

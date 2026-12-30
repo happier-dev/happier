@@ -634,11 +634,11 @@ function PropertyMoreMenu(props: Readonly<{
       readChoices: () => {
         const { editor } = item;
         const id = (choiceId: string) => `${item.id}${MORE_ID_SEPARATOR}${choiceId}`;
-        const rows = readPropertyChoices(editor.choices).map((choice): ReturnType<NonNullable<MenuSubmenu['readChoices']>>[number] => ({
-          ...propertyChoiceMenuItem(choice), id: id(choice.id),
-          ...(item.behindMore === 'always' && editor.kind === 'choice'
-            ? { kind: 'checkbox', checked: editor.value === choice.id } : {}),
-        }));
+        const rows = readPropertyChoices(editor.choices).map((choice): ReturnType<NonNullable<MenuSubmenu['readChoices']>>[number] => {
+          const row = { ...propertyChoiceMenuItem(choice), id: id(choice.id) };
+          return item.behindMore === 'always' && editor.kind === 'choice'
+            ? { ...row, kind: 'checkbox', checked: editor.value === choice.id } : row;
+        });
         if (item.behindMore === 'always' && editor.kind === 'choice' && editor.value !== null && item.clearable !== false) {
           rows.push({ id: id(CLEAR_ID), label: item.clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear') });
         }

@@ -13,6 +13,7 @@ import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import type { TaskList } from '../../internalTasks/source.js';
+import { observeTriageTaskRead } from './taskWrite.js';
 import { useTriageTaskInventory } from './job/useTriageTaskInventory.js';
 
 type TaskRevision = Readonly<{ version?: number; readiness: string | undefined }>;
@@ -94,6 +95,7 @@ export function useTriagePostMutationRow(
     let failure: PluginError | undefined;
     let exactRead: TriageExactEntryReadV1 | null = null;
     let taskRevision: TaskRevision | undefined;
+    let taskRead = false;
     const capabilities = includeTaskFieldChoices ? (requested?.observation.snapshot.taskCapabilities
       ?? resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)?.kinds.find(kind => kind.id === entryRef.kindId)?.taskCapabilities) : undefined;
     const next = await reobserveTriagePostMutationRow(hostApi, candidate ?? { entryRef }, lanes, sourceInstanceId, {
@@ -107,8 +109,10 @@ export function useTriagePostMutationRow(
       sourceInstanceRowId,
       onExactRead: (read, observation) => {
         exactRead = read;
-        if (isInternalTaskReferenceV1(entryRef) && observation.outcome.kind === 'present') {
-          taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
+        if (observation.outcome.kind === 'present') {
+          const internal = isInternalTaskReferenceV1(entryRef);
+          taskRead = internal || observation.outcome.snapshot.taskCapabilities !== undefined || capabilities !== undefined;
+          if (internal) taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
         }
         // Record before publishing, so this read's own row cannot reopen it.
         const prior = readObservation.current;
@@ -124,6 +128,7 @@ export function useTriagePostMutationRow(
       onReadFailure: (error) => { if (isPluginError(error)) failure = error; },
     });
     if (!controller.signal.aborted && reobservation.current === controller) {
+      if (taskRead && next !== null) observeTriageTaskRead(sharedScope, entryRef);
       const retained = next === null ? null : publication?.getRow(triageEntryRowKey(next.entryRef));
       // The retained owner is unfiltered. A selected entry outside the current
       // window still needs its exact result to open the subscribed detail.

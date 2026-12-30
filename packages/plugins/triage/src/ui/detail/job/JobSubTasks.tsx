@@ -78,7 +78,8 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
             ? <Text tone="secondary" value={text('plugins.triage.tasks.job.noneFound', 'No Task fits this.')} />
             : <JobPieces {...props} pieces={pieces} search={short ? undefined : { value: find, onValueChange: setFind,
               label: text('plugins.triage.tasks.job.find', 'Find a Task') }} />}
-      {props.editing === null ? null : props.editing.foot ?? (
+      {props.editing?.foot}
+      {props.editing === null || props.editing.naming ? null : (
         <Stack gap="none">
           {props.editing.addPhase === null || props.isPhase ? null
             : <AddRow title={text('plugins.triage.tasks.job.addPhase', 'Add a phase')} onPress={props.editing.addPhase} />}

@@ -39,7 +39,7 @@ import { TriageTaskOriginLink, TriageTaskReviewOriginLink } from './taskOrigin.j
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 import { TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
-import { isTaskVersionConflict, taskTransitionFieldsUnconfirmed, taskWriteMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
+import { isTaskVersionConflict, taskTransitionFieldsUnconfirmed, taskWriteNoticeMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
 import { renderTriageAssigneeFace, TriageStoryFactsProvider, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel, type TriageStoryFactsV1 } from '@happier-dev/triage-sources/ui';
 import { triageDetailKindHasTabsV1 } from './tabs.js';
@@ -104,7 +104,7 @@ type TaskTransition = Pick<NonNullable<TriageTaskCapabilitiesV1['transitions']>[
 /** Field gathering is shared by row and detail; only the native Action authorizes and writes. */
 function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, address: Readonly<{
   entryRef: TriageEntryRefV1; sourceInstanceId: string; lastKnownLocator: TriageEntryLocatorV1;
-}> | null, disabled: boolean, sourceName?: string) {
+}> | null, disabled: boolean, surface: 'row' | 'page', sourceName?: string) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const [selected, setSelected] = React.useState<TaskTransition | null>(null);
@@ -119,10 +119,12 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
   const settle = (execution: PluginUiActionControlExecution, target: string) => {
     const result = write.settle(execution);
     if (result !== undefined) setSelected(null);
-    if (result !== undefined && result.kind !== 'applied') {
-      void host.notify(taskWriteMessage(text, result, { sourceName, operation: 'edit', target }), { severity: 'warning' }).catch(() => {});
+    if (result === undefined || result.kind === 'applied') return result;
+    if (surface === 'row') {
+      void taskWriteNoticeMessage(host, text, result, { sourceName, operation: 'edit', target })
+        .then(message => host.notify(message, { severity: 'warning' })).catch(() => {});
     }
-    return result;
+    return { ...result, explained: true };
   };
   const action = <Value,>(transition: TaskTransition): PluginUiActionBinding<Value> => ({
     action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
@@ -199,7 +201,7 @@ export function TriageTaskRowStatusControl(props: Readonly<{
   const { transitionRead } = write;
   const held = write.result?.kind === 'uncertain' && transitionRead === null;
   const disabled = unavailable || write.busy || write.checking || held;
-  const workflow = useTaskTransitionFields(write, address, disabled, sourceName);
+  const workflow = useTaskTransitionFields(write, address, disabled, 'row', sourceName);
   const declared = resolveTriageSourceTaskOperationV1(context.targetedContributions, address.entryRef.source, 'transition') !== undefined;
   const transitions = transitionRead?.transitions ?? task.transitions ?? [];
   const dropped = React.useContext(TriageTaskStatusDropEditor);
@@ -1206,7 +1208,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const readFailed = !props.disabled && fields.length > 0 && (values === null || editable.length !== fields.length);
   const workflow = useTaskTransitionFields(write, selected === null ? null : { entryRef: props.row.entryRef,
     sourceInstanceId: selected.sourceInstanceId, lastKnownLocator: selected.observation.locator },
-    props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking || statusHeld, descriptor?.displayName);
+    props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking || statusHeld, 'page', descriptor?.displayName);
   const relationRows = isTask ? props.relationRows : undefined;
   const taskInventory = props.taskInventory;
   const list = taskInventory?.list;

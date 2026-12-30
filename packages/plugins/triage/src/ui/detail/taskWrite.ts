@@ -92,6 +92,11 @@ function createTaskWriteOperation() {
       publish({ ...snapshot, result: null, rebase: null, checking: false });
       return true;
     },
+    observeRead() {
+      if (!retired && !snapshot.busy && snapshot.result?.kind === 'failed' && snapshot.result.failure?.code === 'server_unreachable') {
+        publish({ ...snapshot, result: null });
+      }
+    },
     adoptCreated(created: TaskWriteSnapshot) {
       if (!retired && !snapshot.busy && snapshot.result === null) publish({ ...created });
     },
@@ -285,11 +290,11 @@ function createTaskWriteOperation() {
 type TaskWriteOperation = ReturnType<typeof createTaskWriteOperation>;
 const sharedKey = (ref: TriageEntryRefV1) => `tasks/mounted-write/v1:${triageEntryRowKey(ref)}`;
 const draftKey = (draftId: string) => `tasks/mounted-create-write/v1:${draftId}`;
-function acquire(scope: PluginEphemeralSharedScope | null, key: string) {
+function acquire(scope: PluginEphemeralSharedScope | null, key: string, retainWhenIdle = true) {
   return scope?.acquire(key, () => {
     const value = createTaskWriteOperation();
     // Uncertainty survives a detail close or virtualized row; Account/generation retirement clears it.
-    return { value, retainWhenIdle: true, dispose: () => value.dispose() };
+    return { value, ...(retainWhenIdle ? { retainWhenIdle: true as const } : {}), dispose: () => value.dispose() };
   }) ?? null;
 }
 
@@ -390,6 +395,13 @@ export function useTriageTaskCommit(onApplied: TriageDetailRefresh, address?: Ta
 /** A mounted reader subscribes only to its task or draft, with zero reads or work for unrelated writes. */
 export function useTriageTaskWriteState(address: TriageEntryRefV1 | Readonly<{ draftId: string }> | null) {
   return useTaskWriteOperation(address === null ? null : 'draftId' in address ? draftKey(address.draftId) : sharedKey(address)).snapshot;
+}
+
+/** A successful exact Task read retires the Home reachability failure; uncertainty keeps its own recovery. */
+export function observeTriageTaskRead(scope: PluginEphemeralSharedScope | null, entryRef: TriageEntryRefV1): void {
+  const lease = acquire(scope, sharedKey(entryRef), false);
+  try { lease?.value.observeRead(); }
+  finally { lease?.release(); }
 }
 
 /** Agent/MCP/CLI recovery through the incumbent mounted UI Action, using the same authoritative reader. */

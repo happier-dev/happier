@@ -146,12 +146,16 @@ export function PluginHostApiProviderInternal({
   );
 }
 
+export function useOptionalPluginHostApi(): PluginUiHostApi | undefined {
+  return useContext(PluginHostApiContext)?.hostApi;
+}
+
 export function usePluginHostApi(): PluginUiHostApi {
-  const context = useContext(PluginHostApiContext);
-  if (!context) {
+  const hostApi = useOptionalPluginHostApi();
+  if (!hostApi) {
     throw new Error('PluginHostApiProvider is required before using plugin UI host API hooks.');
   }
-  return context.hostApi;
+  return hostApi;
 }
 
 /** Internal package identity already bound by the surface entry, never inferred from its placement. */

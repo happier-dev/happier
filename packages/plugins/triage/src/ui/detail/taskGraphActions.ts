@@ -2,12 +2,11 @@ import { isPluginActionApprovalRequestCreated, type PluginActionInputById } from
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, isPluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TriageDeleteTaskActionResultV1Schema } from '../../actions/tasksProtocol.js';
 import { triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
-import { internalTaskActionAddress, internalTaskWriteFailure } from './useTaskPause.js';
+import { internalTaskActionAddress, internalTaskWriteFailure, isTaskConfirmationDeclined } from './useTaskPause.js';
 
 type TaskActions = Pick<PluginUiHostApi, 'executeAction'>;
 
@@ -65,7 +64,7 @@ export async function deleteTriageTask(host: TaskActions, entryRef: TriageEntryR
     const result = await attempt();
     return result.kind === 'refused' && result.reason === 'task_graph_changed' ? await attempt() : result;
   } catch (error) {
-    if (isPluginError(error) && error.code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) return { kind: 'cancelled' } as const;
+    if (isTaskConfirmationDeclined(error)) return { kind: 'cancelled' } as const;
     return triageTaskWriteInvocationFailureV1(error);
   }
 }

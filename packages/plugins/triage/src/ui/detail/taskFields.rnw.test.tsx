@@ -1191,6 +1191,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   openRelation?: (selection: TriageEntryRefV1 | null) => void;
   native?: NativeTaskTest;
   labelOutcome?: 'refused' | 'uncertain';
+  transitionOffline?: true;
   setUnsavedChanges?: (isDirty: boolean) => void;
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   rereadFails?: boolean;
@@ -1299,7 +1300,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
       adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: scope,
         ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }) }),
       // Host Action transport is the genuine boundary; field drafts and capability decisions stay real.
-      handlers: { openExternalLink: async ({ url }) => { opened.push(url); },
+      handlers: { openExternalLink: async ({ url }) => { opened.push(url); }, presentActionFailure: presentTestHomeFailure,
         openSurface: ({ subPath }) => { options.openRelation?.(parseTriageRouteSubPathV1(subPath).selection ?? null); },
         ...(options.setUnsavedChanges === undefined ? {} : {
           setUnsavedChanges: ({ isDirty }) => options.setUnsavedChanges?.(isDirty),
@@ -1336,6 +1337,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
           if (action === 'tasks/transition-v1') {
             transitioned.push(input);
             if (options.native) return options.native.transition(input);
+            if (options.transitionOffline) return FAILED_HOME_TRANSITION;
           }
           else {
             expect(action).toBe('tasks/edit-v1');
@@ -1557,8 +1559,7 @@ it('names the source and attempted move target in recovery and opens only its kn
   expect(transitioned).toHaveLength(1);
   expect(document.body.textContent).toContain('Review queue');
   const sourceName = createTriageSourceV1Fixture().descriptor.displayName;
-  expect(notifications).toEqual([expect.stringContaining(sourceName)]);
-  expect(notifications[0]).toContain('Review queue');
+  expect(notifications).toEqual([]);
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: `Open in ${sourceName}` })); });
   expect(opened).toEqual([sourceUrl]);
 });
@@ -2101,12 +2102,14 @@ it('keeps a personal label containing a comma when adding and reopening task lab
 });
 
 it.each(['refused', 'uncertain'] as const)('shows a %s label colour outcome without reporting it applied', async labelOutcome => {
-  const { fixture, colored, rereads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
+  const { fixture, colored, notifications, rereads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
     labelColors: [], viewerAccountId: 'account-me', labelOutcome });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, bug' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Colour of bug, No colour' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Green' })); });
-  expect(document.body.textContent).toContain(labelOutcome === 'refused' ? 'not applied' : 'not confirmed');
+  const message = labelOutcome === 'refused' ? 'Change not applied' : 'Change not confirmed';
+  expect(notifications).toEqual([expect.stringContaining(message)]);
+  expect(document.body.textContent).not.toContain(message);
   expect(colored).toHaveLength(1);
   expect(rereads()).toBe(0);
 });
@@ -2463,8 +2466,16 @@ it('does not report an unsettled commit when its authoritative reread fails', as
   expect(calls).toBe(1);
 });
 
-async function mountRowStatus(task: React.ComponentProps<typeof TriageTaskRowStatusControl>['task'], transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>) {
-  const entryRef = testkitEntryRef();
+const HOME_UNREACHABLE = 'Can’t reach this Home';
+const FAILED_HOME_TRANSITION = { kind: 'failed', failure: { class: 'transient', code: 'server_unreachable' } } as const;
+
+async function presentTestHomeFailure({ failure }: { failure: { errorCode: string } }) {
+  return { reason: failure.errorCode === 'server_unreachable' ? HOME_UNREACHABLE : null, nextStep: null, technicalDetails: [] };
+}
+
+async function mountRowStatus(task: React.ComponentProps<typeof TriageTaskRowStatusControl>['task'], transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>, offline = false) {
+  const entryRef = testkitEntryRef(offline ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
+  const notifications: string[] = [];
   const observation = testkitObservation();
   const row = foldTriageListWindow({ observations: [{ ...observation, entryRef }], lanes: [],
     configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
@@ -2481,11 +2492,12 @@ async function mountRowStatus(task: React.ComponentProps<typeof TriageTaskRowSta
       surfaceContext: createSurfaceContextFixture({ targetedContributions: targetedTaskSource(entryRef.source, entryRef.kindId, 'edit', false, ['title'], transitions) }),
       adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
       // Host Action transport is the genuine boundary.
-      handlers: { executeAction: ({ input }) => { transitioned.push(input); return { kind: 'refused', reason: 'unavailable' }; } },
+      handlers: { presentActionFailure: presentTestHomeFailure, notify: ({ message }) => { notifications.push(message); },
+        executeAction: ({ input }) => { transitioned.push(input); return offline ? FAILED_HOME_TRANSITION : { kind: 'refused', reason: 'unavailable' }; } },
     });
   });
   mounted.push(fixture);
-  return { fixture, transitioned, entryRef, rereads: () => rereads };
+  return { fixture, transitioned, entryRef, notifications, rereads: () => rereads };
 }
 
 const ROW_TRANSITIONS = [
@@ -2514,6 +2526,38 @@ it('opens the source workflow from the row glyph when no single completing trans
   await act(async () => { done!.click(); });
   expect(transitioned).toHaveLength(1);
   expect(transitioned[0]).toMatchObject({ transitionId: 'done' });
+});
+
+it('keeps the row glyph and says the Home failure once after a failed status choice', async () => {
+  const { fixture, transitioned, notifications } = await mountRowStatus({ category: 'started', statusLabel: 'In Review', relations: null,
+    transitions: [{ id: 'start', label: 'In Progress', category: 'started' }, { id: 'done', label: 'Done', category: 'completed' }] }, ROW_TRANSITIONS, true);
+  const triggerSelector = '[aria-label="Change status, In Review"]';
+  const trigger = document.querySelector<HTMLElement>(triggerSelector)!;
+  const glyph = trigger.querySelector('svg');
+  expect(glyph).not.toBeNull();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Change status, In Review' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Done' })); });
+  expect(transitioned).toHaveLength(1);
+  expect.soft(notifications).toEqual([HOME_UNREACHABLE]);
+  expect.soft(document.body.textContent).not.toContain('Change not applied');
+  expect(document.querySelector(triggerSelector)?.querySelector('svg')).toBe(glyph);
+});
+
+it('says the failed status choice in the page banner alone and clears it after reading the Task', async () => {
+  const { fixture, transitioned, notifications, reads, changeNotesOnOtherDevice } = await mountEditor({
+    internal: true, transitionOffline: true, nativeLabel: 'Open', transitions: ROW_TRANSITIONS,
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Change status, Open' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Done' })); });
+  expect(transitioned).toHaveLength(1);
+  expect.soft(notifications).toEqual([]);
+  expect.soft(document.body.textContent).not.toContain('Change not applied');
+  expect(document.body.textContent).toContain(HOME_UNREACHABLE);
+  const before = reads();
+  await changeNotesOnOtherDevice('The Home is back');
+  expect(reads()).toBe(before + 1);
+  expect(document.body.textContent).toContain('The Home is back');
+  expect(document.body.textContent).not.toContain(HOME_UNREACHABLE);
 });
 
 async function mountPlaceGapDraft(mode: 'search' | 'type', match = 'Engineering') {

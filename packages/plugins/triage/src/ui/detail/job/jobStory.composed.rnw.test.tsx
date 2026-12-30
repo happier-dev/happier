@@ -99,7 +99,9 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
         deletions.push({ action, input });
         if (action === 'tasks.internal.delete') return { kind: 'approval_request_created', artifactId: 'review', actionId: action };
         if (action === 'tasks.internal.read') return { status: 'applied', scope, todo: build, preview: expected };
-        if (cancelDelete) throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE });
+        // The App answers a declined question with a plain refusal and names the decline in its diagnostics.
+        if (cancelDelete) throw new PluginError({ code: 'denied', message: 'The person declined. Nothing changed.',
+          diagnostics: [{ severity: 'error', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE }] });
         todos = todos.filter(todo => todo.id !== build.id).map(todo => todo.parentId === build.id ? { ...todo, parentId: job.id } : todo);
         return { status: 'deleted', scope, taskId: build.id };
       }
@@ -268,7 +270,8 @@ it.each([true, false])('asks to delete a phase from its job row and leaves a dec
       const tasks = section('triage-job-sub-tasks');
       expect(tasks.textContent).toContain(build.title);
       expect(tasks.querySelector('[role="alert"]')).toBeNull();
-      expect(tasks.textContent).not.toMatch(/could not save|couldn’t be saved|cancelled/i);
+      expect(tasks.textContent).not.toMatch(/could not save|couldn’t be saved|cancelled|declined|not available/i);
+      expect(tasks.textContent).toContain('Add a phase');
     } else {
       expect(ui.listReads()).toBeGreaterThan(before);
       expect(section('triage-job-sub-tasks').textContent).not.toContain(build.title);

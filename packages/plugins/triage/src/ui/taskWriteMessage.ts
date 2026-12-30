@@ -1,3 +1,4 @@
+import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -54,6 +55,20 @@ export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresent
         : result.kind === 'refused' ? 'This change is not available for this task.' : 'The source could not save this change.');
   }
   return result.kind === 'applied' || result.message === undefined ? headline : `${headline} ${result.message}`;
+}
+
+/** Use the same host failure presentation as the Task page and pause form. */
+export async function taskWriteNoticeMessage(host: PluginUiHostApi, text: PluginTranslate,
+  result: Exclude<TaskWritePresentationResult, { kind: 'applied' }>, context: TaskWriteMessageContext): Promise<string> {
+  const fallback = taskWriteMessage(text, result, context);
+  if (result.kind !== 'failed' || result.failure?.code === undefined) return fallback;
+  const { code, requestId } = result.failure;
+  const presentation = await presentActionFailure(host, { ok: false, errorCode: code,
+    ...(result.message === undefined ? {} : { message: result.message }),
+    ...((result.requestId ?? requestId) === undefined ? {} : { requestId: result.requestId ?? requestId }),
+  }).catch(() => null);
+  if (presentation?.reason == null || presentation.reason === code) return fallback;
+  return [presentation.reason, presentation.nextStep].filter(line => line != null).join(' ');
 }
 
 export function taskSourceLinkLabel(text: PluginTranslate, sourceName?: string): string {

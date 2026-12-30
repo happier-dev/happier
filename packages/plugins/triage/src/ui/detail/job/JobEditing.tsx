@@ -21,6 +21,8 @@ export type TriageJobEditing = Readonly<{
   remove: (task: TriageJobTask) => void;
   /** Makes a Task or phase wait for another one, or no longer. */
   connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean) => void;
+  /** The name field is open, in place of the rows that add. */
+  naming: boolean;
   /** The name field and what a write said, where the person is looking. */
   foot: React.ReactNode;
 }>;
@@ -53,6 +55,7 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords): Triage
     move: (piece, to) => { const target = to.task; if (target !== null) run(() => edits.movePiece(piece, target)); },
     connect: (task, blocker, wait) => run(() => edits.connect(task, blocker, wait)),
     remove: task => run(() => edits.remove(task)),
+    naming: field !== null,
     foot: field === null && failure === null ? null : <Stack gap="small">
       {field}
       <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} />
