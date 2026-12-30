@@ -11822,6 +11822,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.complete'
     | 'plugins.triage.tasks.completed'
     | 'plugins.triage.tasks.create'
+    | 'plugins.triage.tasks.createAndAsk'
     | 'plugins.triage.tasks.createAndStart'
     | 'plugins.triage.tasks.description'
     | 'plugins.triage.tasks.draft.fromSession'
@@ -11838,6 +11839,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.draft.titlePlaceholder'
     | 'plugins.triage.tasks.draft.unavailable'
     | 'plugins.triage.tasks.draft.visibleInPlace'
+    | 'plugins.triage.tasks.draft.visibleToPerson'
     | 'plugins.triage.tasks.draft.visibleToYou'
     | 'plugins.triage.tasks.draftUnavailable'
     | 'plugins.triage.tasks.due.overdue'
@@ -12085,6 +12087,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.review.partial'
     | 'plugins.triage.tasks.review.repair'
     | 'plugins.triage.tasks.save'
+    | 'plugins.triage.tasks.savedNotAsked'
     | 'plugins.triage.tasks.scope'
     | 'plugins.triage.tasks.search'
     | 'plugins.triage.tasks.share'
@@ -24240,6 +24243,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.complete",
   "plugins.triage.tasks.completed",
   "plugins.triage.tasks.create",
+  "plugins.triage.tasks.createAndAsk",
   "plugins.triage.tasks.createAndStart",
   "plugins.triage.tasks.description",
   "plugins.triage.tasks.draft.fromSession",
@@ -24256,6 +24260,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.draft.titlePlaceholder",
   "plugins.triage.tasks.draft.unavailable",
   "plugins.triage.tasks.draft.visibleInPlace",
+  "plugins.triage.tasks.draft.visibleToPerson",
   "plugins.triage.tasks.draft.visibleToYou",
   "plugins.triage.tasks.draftUnavailable",
   "plugins.triage.tasks.due.overdue",
@@ -24503,6 +24508,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.review.partial",
   "plugins.triage.tasks.review.repair",
   "plugins.triage.tasks.save",
+  "plugins.triage.tasks.savedNotAsked",
   "plugins.triage.tasks.scope",
   "plugins.triage.tasks.search",
   "plugins.triage.tasks.share",
