@@ -180,7 +180,8 @@ function parseCloudGrowthSettlement(
 
 /** Call inside the transaction that changes the Run's lease or terminal state. */
 export async function settleCloudGrowthOccurrenceUsageInTx(
-    tx: Tx, runId: string, accountId: string, settled: boolean, disposition: 'terminal' | 'reclaimed' = 'terminal',
+    tx: Tx, runId: string, accountId: string, settled: boolean,
+    disposition: 'terminal' | 'reclaimed' | 'stopped_social' = 'terminal',
 ): Promise<void> {
     const run = await tx.automationRun.findUnique({ where: { id: runId },
         select: { cloudJobKind: true, cloudGrowthUsageReservation: true },
@@ -195,10 +196,29 @@ export async function settleCloudGrowthOccurrenceUsageInTx(
     if (parsed.crawlUsedPages !== null && disposition === 'terminal') await tx.automationRunEvent.create({ data: {
         runId, type: 'seo_crawl_progress', payload: { pagesVisited: parsed.crawlUsedPages },
     } });
-    // The terminal Run keeps this bounded charge receipt for a worker aborted after the last heartbeat.
+    // A stopped Broker publication can still report its result against the original bucket.
+    if (disposition === 'stopped_social' && !settled) return;
     if (parsed.crawlUsedPages === null || disposition === 'reclaimed') await tx.automationRun.update({ where: { id: runId }, data: {
         cloudGrowthUsageReservation: prismaRuntime.DbNull,
     }, select: { id: true } });
+}
+
+export async function reconcileStoppedCloudSocialPublication(attempt: CloudGrowthAttempt, published: boolean) {
+    return inTx(async tx => {
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: attempt.accountId, runIds: [attempt.runId] });
+        const run = await tx.automationRun.findFirst({ where: {
+            id: attempt.runId, accountId: attempt.accountId, cloudJobKind: 'social_publish', causeKind: 'trigger',
+            claimedByWorkerId: attempt.workerId, attempt: attempt.attempt, state: 'outcome_uncertain',
+        }, select: { cloudJobKind: true, cloudGrowthUsageReservation: true } });
+        if (!run?.cloudGrowthUsageReservation) return;
+        const { ownerKind, ownerId, period, metric, settledDelta } = parseCloudGrowthSettlement(run, published);
+        if (settledDelta && !await addSettledHostedUsageBucketInTx(tx, {
+            ownerKind, ownerId, period, metric, units: settledDelta, accountId: attempt.accountId,
+        })) return;
+        await tx.automationRun.update({ where: { id: attempt.runId }, data: {
+            cloudGrowthUsageReservation: prismaRuntime.DbNull,
+        }, select: { id: true } });
+    }, { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
 }
 
 /** Settles growth usage reservations across a batch of loaded runs in deterministic bucket order. */

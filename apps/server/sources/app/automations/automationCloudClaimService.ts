@@ -223,8 +223,7 @@ async function settleCloudRunInTx(params: {
     errorCode: string | null; now: Date; revision: number;
     run?: Readonly<{ automationId: string | null; causeKind: string | null; cloudJobKind: string | null; cloudGrowthTarget: unknown }>;
     deliveryOutcome?: HostedDataViewDeliveryOutcome;
-    confirmedHomeSocialPublication?: boolean;
-    retainedSocialPublication?: boolean;
+    socialPublicationUsage?: Parameters<typeof applyAutomationRunTerminalEffectsTx>[0]['socialPublicationUsage'];
     heldLease?: Readonly<{ workerId: string; attempt: number }>;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     workflowOutput?: Awaited<ReturnType<typeof settleCloudWorkflowTemplateOutputInTx>> & { ok: true };
@@ -244,7 +243,7 @@ async function settleCloudRunInTx(params: {
     if (updated.count !== 1) return false;
     await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state: params.state, now: params.now,
-        confirmedHomeSocialPublication: params.confirmedHomeSocialPublication, retainedSocialPublication: params.retainedSocialPublication });
+        socialPublicationUsage: params.socialPublicationUsage });
     if (params.run?.automationId && retiresManualSocialSchedule(params)) {
         await disableAutomationInTx(params.tx, { accountId: params.accountId,
             automationId: params.run.automationId });
@@ -842,7 +841,7 @@ export type CloudAutomationRunOutcome =
 
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
     outcome: CloudAutomationRunOutcome;
-    retainedSocialPublication?: boolean;
+    socialPublicationUsage?: 'used' | 'unused';
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
         { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
@@ -952,7 +951,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             ...(isVersionClose ? { heldLease: { workerId: params.workerId, attempt: params.attempt } } : {}),
             previousState: 'running', state: outcome.kind, errorCode: outcome.errorCode ?? null,
             now, revision: run.revision, run, workflowOutput, projection: retainProjection ? params.projection : undefined,
-            retainedSocialPublication: params.retainedSocialPublication,
+            socialPublicationUsage: params.socialPublicationUsage,
             deliveryOutcome: run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
                 && params.outcome.kind === 'succeeded' ? params.outcome.deliveryOutcome : undefined });
         if (!settled && (growth || workflowOutput)) throw new Error('Cloud effect lost its Run while settling');
@@ -1126,23 +1125,28 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
     });
 }
 
-async function readHomeSocialPublicationAtStopInTx(tx: Tx, runId: string, run: Readonly<{
+async function readSocialPublicationUsageAtStopInTx(tx: Tx, runId: string, run: Readonly<{
     accountId: string; automationId: string | null; cloudSiteId: string | null; cloudTeamId: string | null;
     cloudScheduledPostId: string | null; cloudGrowthTarget: unknown; causeKind: string | null;
     causeTriggerRevision: number | null; startedAt: Date | null; admittedPresetPlacement: unknown;
-}>): Promise<boolean> {
+}>) {
     const target = readCloudSocialRunTarget(run);
-    if (!target || target.press || !run.automationId || !run.cloudSiteId || !run.startedAt) return false;
+    if (!target || target.press || !run.automationId || !run.cloudSiteId || !run.startedAt) return;
     const startedAt = run.startedAt.getTime();
     const grouped = target.postIds.length > 1;
     let confirmed = false;
+    let pendingBroker = false;
     for (const id of target.postIds) {
         const saved = (await readScheduledSocialPostInTx(tx, run.accountId, id))?.value;
         const revision = run.causeTriggerRevision ?? saved?.activeDraftRevision;
         const draft = saved && (revision === undefined ? saved : selectedScheduledDraft(saved, revision));
-        if (draft?.brokerPublication) continue;
-        if (saved && draft && saved.automationId === run.automationId && saved.siteId === run.cloudSiteId
-            && (saved.teamId ?? null) === run.cloudTeamId) {
+        const matchesRun = saved && saved.automationId === run.automationId && saved.siteId === run.cloudSiteId
+            && (saved.teamId ?? null) === run.cloudTeamId;
+        if (draft?.brokerPublication) {
+            pendingBroker ||= matchesRun === true && run.causeKind === 'trigger';
+            continue;
+        }
+        if (saved && draft && matchesRun) {
             const publishedAt = recordedPublicationTime(selectedScheduledOutcome(saved, revision));
             if (publishedAt !== undefined && publishedAt >= startedAt) {
                 confirmed = true;
@@ -1159,7 +1163,8 @@ async function readHomeSocialPublicationAtStopInTx(tx: Tx, runId: string, run: R
             triggerRevision: run.causeTriggerRevision, outcome: { ...receipt.outcome, publishedAt: receipt.publishedAt },
         });
     }
-    return confirmed;
+    if (confirmed) return 'used' as const;
+    if (pendingBroker) return 'pending_broker' as const;
 }
 
 export async function cancelCloudAutomationRunInTx(tx: Tx, input: {
@@ -1173,12 +1178,12 @@ export async function cancelCloudAutomationRunInTx(tx: Tx, input: {
     if (!run || run.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND
         || (run.state !== 'queued' && run.state !== 'claimed' && run.state !== 'running')) return false;
     const uncertain = run.state === 'running' && run.cloudJobKind === 'social_publish';
-    const confirmedHomeSocialPublication = uncertain && run.cloudGrowthUsageReservation !== null
-        && await readHomeSocialPublicationAtStopInTx(tx, input.runId, run);
+    const socialPublicationUsage = uncertain && run.cloudGrowthUsageReservation !== null
+        ? await readSocialPublicationUsageAtStopInTx(tx, input.runId, run) : undefined;
     const cancelled = await settleCloudRunInTx({ tx, runId: input.runId, accountId: input.accountId,
         previousState: run.state, state: uncertain ? 'outcome_uncertain' : 'cancelled',
         errorCode: uncertain ? 'cloud_effect_outcome_unknown' : null, now: input.now, revision: run.revision,
-        confirmedHomeSocialPublication });
+        socialPublicationUsage });
     if (cancelled) afterTx(tx, () => publishHomeWorkerWake('growth', input.runId));
     return cancelled;
 }

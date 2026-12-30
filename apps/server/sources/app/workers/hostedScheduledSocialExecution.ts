@@ -198,10 +198,11 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
     postIds: readonly string[];
     posts: ReadonlyMap<string, CloudScheduledSocialPostRow>;
     workerSignal?: AbortSignal;
+    reportScheduledPublication?(published: boolean): void;
     retainReceipt(postId: string, publication: unknown): Promise<boolean>;
 }>) {
     const { detectSocialMediaType, selectedScheduledDraft, selectedScheduledOutcome,
-        withScheduledOutcome, brokerScheduledPublicationInput, historyError, SOCIAL_BROKER_PUBLISH_ACTION_ID,
+        withScheduledOutcome, brokerScheduledPublicationInput, historyError, recordedPublicationTime, SOCIAL_BROKER_PUBLISH_ACTION_ID,
     } = await hostedBrokerPluginImports[SOCIAL_PLUGIN_ID].load();
     const { claim, signal, postIds, posts } = input;
     const draftOf = (value: CloudScheduledSocialPost) =>
@@ -266,6 +267,8 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
     if (receipts.length > prepared.length || receipts.some((receipt, index) => receipt.entryDigest !== prepared[index]?.entryDigest)) {
         throw refusal('cloud_effect_outcome_unknown');
     }
+    if (!claim.manual) input.reportScheduledPublication?.(receipts.some(target =>
+        'outcome' in target && recordedPublicationTime(target.outcome) !== undefined));
     const results: ({ status: 'published' | 'partial' | 'outcome_unknown'; retained?: true } | { status: 'failed'; code: string })[] = [];
     const store = createHostedGrowthStore(claim.requesterAccountId);
     for (const [index, receipt] of receipts.entries()) {

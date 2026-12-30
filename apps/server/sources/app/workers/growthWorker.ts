@@ -33,6 +33,7 @@ type SocialPublishJob = Readonly<{
     workerId: string;
     signal: AbortSignal;
     occurrenceSignal: AbortSignal;
+    reportScheduledPublication?(published: boolean): void;
 }>;
 type SocialPublishResult = GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>;
 type SocialOccurrenceOutcome = ({ kind: 'succeeded' } | { kind: 'failed' | 'outcome_uncertain'; errorCode: string })
@@ -460,11 +461,22 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 });
                 return;
             }
-            const result = await worker.publish({ claim, workerId, signal, occurrenceSignal: occurrence.signal });
-            if (signal.aborted || !result) return;
-            await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+            const publication: { broker?: boolean } = {};
+            const result = await worker.publish({ claim, workerId, signal, occurrenceSignal: occurrence.signal,
+                reportScheduledPublication: published => { publication.broker = published; },
+            });
+            const settled = !signal.aborted && result && await settleCloudAutomationRun({
+                runId: claim.runId, workerId, attempt: claim.attempt,
                 outcome: 'ok' in result ? socialOccurrenceOutcome(result, claim.recoveryOnly === true) : result,
-                retainedSocialPublication: 'retainedSocialPublication' in result && result.retainedSocialPublication });
+                socialPublicationUsage: publication.broker === true ? 'used'
+                    : publication.broker === false || 'retainedSocialPublication' in result ? 'unused' : undefined,
+            });
+            if (!settled && publication.broker !== undefined) {
+                const { reconcileStoppedCloudSocialPublication } = await import('@/app/automations/automationCloudGrowthUsage');
+                await reconcileStoppedCloudSocialPublication({
+                    runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt,
+                }, publication.broker);
+            }
         } finally {
             cancelHeartbeat?.();
             if (activeOccurrences.get(claim.runId) === occurrence) activeOccurrences.delete(claim.runId);
@@ -522,7 +534,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     }
 
     const worker = {
-        publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
+        publish: ({ claim, workerId, signal, occurrenceSignal, reportScheduledPublication }: SocialPublishJob) =>
             run<SocialOccurrenceOutcome | { kind: 'retry'; dueAt: number } | GrowthFailure | undefined>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
                 if (!claim.recoveryOnly || claim.replayingBroker) {
                     const { reserveCloudGrowthOccurrenceUsage } = await import('@/app/automations/automationCloudGrowthUsage');
@@ -552,7 +564,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     });
                     const brokerResults = await executeBrokerScheduledSocialIfPinned({
                         claim, env, signal: attemptSignal, occurrenceSignal, issueGrowthMediaDeliveryGrant, acquireMediaBody,
-                        postIds, posts, retainReceipt, workerSignal: controller.signal,
+                        postIds, posts, retainReceipt, reportScheduledPublication, workerSignal: controller.signal,
                     }).catch((error: unknown) => {
                         if (!isPluginError(error) || error.code !== 'not_due') throw error;
                         return 'not_due' as const;

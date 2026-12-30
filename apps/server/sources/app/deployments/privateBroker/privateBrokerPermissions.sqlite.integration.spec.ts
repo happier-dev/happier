@@ -29,6 +29,7 @@ import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerH
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { createGrowthMediaDelivery, type AdmittedGrowthMedia } from '@/app/growth/growthMediaDelivery';
 import { claimNextCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { reconcileStoppedCloudSocialPublication } from '@/app/automations/automationCloudGrowthUsage';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { subscribeHomeWorkerWake } from '@/app/workers/homeWorkerWake';
@@ -37,6 +38,7 @@ import { executeBrokerScheduledSocialIfPinned } from '@/app/workers/hostedSchedu
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { formatUtcUsagePeriod } from '@/app/plans/hostedUsageBucket';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -115,7 +117,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
             let rejectContinuationPart = false;
             let holdPostNow: (() => Promise<void>) | undefined;
             let lostManualReply: { operationId: string; receipt: unknown } | undefined;
-            let holdDueMember: (() => Promise<void>) | undefined;
+            let holdDueMember: { text: string; status: number; wait: () => Promise<void> } | undefined;
             let observeStoppedGroup: ((answer: Promise<Response>, signal?: AbortSignal | null) => Promise<Response>) | undefined;
             let blockNext: (() => Promise<Response>) | undefined;
             let disconnectHome: (() => void) | undefined;
@@ -170,9 +172,9 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     sends.push(sent);
                     if (disconnectHome && sent.text === 'Second target in flight') disconnectHome();
                     if (blockNext && sent.text === 'Second target in flight') return blockNext();
-                    if (holdDueMember && sent.text === 'Stop fixture B') {
-                        await holdDueMember();
-                        return Response.json({}, { status: 500 });
+                    if (holdDueMember && sent.text === holdDueMember.text) {
+                        await holdDueMember.wait();
+                        return Response.json({}, { status: holdDueMember.status });
                     }
                     if (rejectContinuationPart && sent.text === 'Unsent reply') return Response.json({}, { status: 429 });
                     if (providerStatus) return Response.json({}, { status: providerStatus });
@@ -203,7 +205,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     lost.receipt = await settled.json();
                     throw new TypeError('Fixture lost the Home reply before the History write');
                 }
-                return observeStoppedGroup && String(init?.body).includes('Stop fixture B')
+                return observeStoppedGroup && holdDueMember && String(payload).includes(holdDueMember.text)
                     ? observeStoppedGroup(response, init?.signal) : response;
             });
             try {
@@ -1190,22 +1192,9 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     }
                 }
 
-                {
-                    const beforeSend = sends.length;
-                    const beginB = Promise.withResolvers<void>();
-                    const releaseB = Promise.withResolvers<void>();
-                    const brokerAnswer = Promise.withResolvers<Response>();
-                    holdDueMember = () => { beginB.resolve(); return releaseB.promise; };
-                    observeStoppedGroup = (answer, requestSignal) => {
-                        void answer.then(response => brokerAnswer.resolve(response.clone()), brokerAnswer.reject);
-                        return new Promise((resolve, reject) => {
-                            const abort = () => reject(requestSignal?.reason);
-                            if (requestSignal?.aborted) return abort();
-                            requestSignal?.addEventListener('abort', abort, { once: true });
-                            void answer.then(resolve, reject).finally(() => requestSignal?.removeEventListener('abort', abort));
-                        });
-                    };
-                    const targets = [first, second, third].map((entry, index) => {
+                for (const stopCase of ['published', 'unknown', 'earlier-manual'] as const) {
+                    const earlierManual = stopCase === 'earlier-manual';
+                    const targets = (earlierManual ? [first, second] : [first, second, third]).map((entry, index) => {
                         const { ref: destination } = entry.signedEntry.entry;
                         if (!('service' in destination)) throw new Error('Expected a Social account entry');
                         return { destination, entryDigest: entry.entryDigest, parts: [{ text: `Stop fixture ${'ABC'[index]}` }] };
@@ -1213,14 +1202,21 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     const postIds = targets.map(() => randomUUID());
                     const now = Date.now();
                     const slot = now + 10_000;
+                    const period = formatUtcUsagePeriod(new Date(slot + 1));
+                    const readUsage = () => db.hostedUsageBucket.findUnique({
+                        where: { ownerKind_ownerId_period_metric: { ownerKind: 'account', ownerId: accountId, period,
+                            metric: 'growth_social_jobs' } },
+                        select: { reserved: true, settled: true },
+                    });
                     const rule = await db.automation.create({ data: {
-                        accountId, name: 'Stop during due Social group', templateCiphertext: 'opaque-social-definition', templateVersion: 1,
+                        accountId, name: 'Stop during due Social group', templateCiphertext, templateVersion: 1,
                         cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: postIds[0]!,
                         cloudGrowthTarget: { additionalScheduledPostIds: postIds.slice(1) },
                         triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                             scheduledAt: new Date(slot), nextRunAt: new Date(slot) } },
                     }, include: { triggers: true } });
-                    const signed = await enrollment({ draft: { targets }, slot, signedAt: now,
+                    const draft = { targets };
+                    const signed = await enrollment({ draft, slot, signedAt: now,
                         automationId: rule.id, triggerId: rule.triggers[0]!.id, entryDigests: targets.map(target => target.entryDigest) });
                     const enrolled = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, signed.body);
                     expect(enrolled.statusCode, enrolled.body).toBe(201);
@@ -1231,47 +1227,118 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             brokerPublication: { brokerId, permission: signed.ref, entryDigest: target.entryDigest },
                         })).toMatchObject({ ok: true, revision: 1 });
                     }
+                    const releaseMember = Promise.withResolvers<void>();
+                    const deliverReply = Promise.withResolvers<void>();
+                    const beginMember = Promise.withResolvers<void>();
+                    const brokerAnswer = Promise.withResolvers<Response>();
                     vi.useFakeTimers({ toFake: ['Date'] });
-                    vi.setSystemTime(new Date(slot + 1));
+                    vi.setSystemTime(new Date(now));
                     const worker = startGrowthWorker();
                     const stopWake = Promise.withResolvers<string>();
                     const unsubscribe = subscribeHomeWorkerWake('growth', runId => {
                         if (runId) stopWake.resolve(runId);
                     }, false);
                     try {
+                        let manualHistory: Awaited<ReturnType<typeof store.readScheduledSocialPost>> | undefined;
+                        if (earlierManual) {
+                            const press = await prepareInstalledBrokerPress(authority, {
+                                actionId, brokerId, entries: [second], proofLifetimeMs,
+                                input: { targets: targets.slice(1) }, schedulePermission: signed.ref,
+                            });
+                            if (!press) throw new Error('Expected the App to sign Post now');
+                            const admitted = await fromHome(`/v3/automations/${rule.id}/run-now`, {
+                                socialBrokerPress: press.press, scheduledSocialPostId: postIds[1],
+                            });
+                            expect(admitted.statusCode, admitted.body).toBe(200);
+                            await vi.waitFor(async () => {
+                                expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.json().run.id } }))
+                                    .toMatchObject({ state: 'succeeded' });
+                            }, { timeout: 10_000 });
+                            manualHistory = await store.readScheduledSocialPost(postIds[1]!);
+                            expect(manualHistory?.value.outcome).toMatchObject({ status: 'published' });
+                        }
+                        const beforeSend = sends.length;
+                        const before = await readUsage();
+                        const settledBefore = before?.settled ?? 0;
+                        expect(before?.reserved ?? 0).toBe(0);
+                        const heldIndex = earlierManual ? 0 : 1;
+                        holdDueMember = { text: targets[heldIndex]!.parts[0]!.text,
+                            status: earlierManual ? 403 : 500,
+                            wait: () => { beginMember.resolve(); return releaseMember.promise; } };
+                        if (stopCase === 'unknown') providerStatus = 500;
+                        observeStoppedGroup = async answer => {
+                            const response = await answer;
+                            brokerAnswer.resolve(response.clone());
+                            await deliverReply.promise;
+                            return response;
+                        };
+                        vi.setSystemTime(new Date(slot + 1));
                         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
                         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id, causeKind: 'trigger' } });
-                        await beginB.promise;
-                        expect(sends.slice(beforeSend)).toEqual(targets.slice(0, 2).map(target => expect.objectContaining(target.parts[0]!)));
-                        const stopped = await fromHome(`/v3/automations/runs/${run.id}/cancel`, {});
+                        await beginMember.promise;
+                        expect(sends.slice(beforeSend)).toEqual(targets.slice(0, heldIndex + 1)
+                            .map(target => expect.objectContaining(target.parts[0]!)));
+                        expect(await readUsage()).toEqual({ reserved: 1, settled: settledBefore });
+                        const stopUrl = `/v3/automations/runs/${run.id}/cancel`;
+                        const stopped = await fromHome(stopUrl, {});
                         expect(stopped.statusCode, stopped.body).toBe(200);
                         expect(await stopWake.promise).toBe(run.id);
                         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'outcome_uncertain' });
+                        expect(await readUsage()).toEqual({ reserved: 0, settled: settledBefore });
                         expect(await claimNextCloudAutomationRun({ workerId: 'stopped-due-worker' })).toBeNull();
-                        releaseB.resolve();
+
+                        releaseMember.resolve();
                         const answer = await brokerAnswer.promise;
                         expect(answer.status).toBe(200);
                         const { result } = BrokerJobSuccessV1Schema.parse(await answer.json());
                         const receipt = z.object({
-                            operationId: z.string(), targets: z.array(z.object({ outcome: z.looseObject({ status: z.string() }) })),
+                            operationId: z.string(),
+                            targets: z.array(z.union([
+                                z.object({ outcome: z.looseObject({ status: z.string() }) }),
+                                z.object({ retained: z.string() }),
+                            ])),
                         }).parse(result);
                         const stored = await brokerDb.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [receipt.operationId]);
                         expect(stored.rows).toEqual([{ result: { ok: true, result } }]);
-                        expect(receipt.targets.map(target => target.outcome.status))
-                            .toEqual(['published', 'outcome_unknown', 'published']);
-                        expect(sends.slice(beforeSend)).toEqual(targets.map(target => expect.objectContaining(target.parts[0]!)));
+                        const expectedTargets = earlierManual ? [
+                            { outcome: { status: 'failed' } }, { retained: 'published' },
+                        ] : ['published', 'outcome_unknown', 'published'].map(status => ({
+                            outcome: { status: stopCase === 'unknown' ? 'outcome_unknown' : status },
+                        }));
+                        expect(receipt.targets).toMatchObject(expectedTargets);
+                        // Replay the original due job through the Broker. Its stored answer must produce no more sends.
+                        expect((await due(signed.ref, draft, slot)).json()).toEqual({ ok: true, result });
+                        expect(sends.slice(beforeSend)).toEqual((earlierManual ? targets.slice(0, 1) : targets)
+                            .map(target => expect.objectContaining(target.parts[0]!)));
+
+                        // Receive the reply after the original billing period even though the Broker executed during it.
+                        const month = new Date(slot + 1);
+                        vi.setSystemTime(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1));
+                        deliverReply.resolve();
                         await vi.waitFor(async () => {
                             const reopened = await Promise.all(postIds.map(id => store.readScheduledSocialPost(id)));
-                            expect(reopened.map(post => post?.value.outcome)).toEqual(receipt.targets.map(
-                                target => ({ ...target.outcome, brokerOperationId: receipt.operationId })));
+                            expect(reopened.map(post => post?.value.outcome)).toEqual(receipt.targets.map(target => 'retained' in target ? manualHistory?.value.outcome
+                                : { ...target.outcome, brokerOperationId: receipt.operationId }));
                         }, { timeout: 5000 });
-                        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'outcome_uncertain' });
+                        await worker.stop();
+                        const terminal = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                        expect(terminal.state).toBe('outcome_uncertain');
+                        const settledUsage = { reserved: 0, settled: settledBefore + (stopCase === 'published' ? 1 : 0) };
+                        expect(await readUsage(), stopCase).toEqual(settledUsage);
+                        expect((await fromHome(stopUrl, {})).statusCode).toBe(404);
+                        if (!terminal.claimedByWorkerId) throw new Error('Expected the stopped worker attempt');
+                        await reconcileStoppedCloudSocialPublication({
+                            runId: run.id, accountId, workerId: terminal.claimedByWorkerId, attempt: terminal.attempt,
+                        }, stopCase === 'published');
+                        expect(await readUsage(), `replayed ${stopCase}`).toEqual(settledUsage);
                     } finally {
-                        releaseB.resolve();
+                        releaseMember.resolve();
+                        deliverReply.resolve();
                         unsubscribe();
                         await worker.stop();
                         observeStoppedGroup = undefined;
                         holdDueMember = undefined;
+                        providerStatus = undefined;
                         vi.useRealTimers();
                     }
                 }
