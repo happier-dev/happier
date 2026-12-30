@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { createServer } from 'node:http';
 import { on, once } from 'node:events';
+import { registerHooks } from 'node:module';
 import { configuration } from '@/configuration';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -65,6 +66,10 @@ import { describeEngine } from './engineContract';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 // The engine replay uses App presentation in Node, without the device SDKs.
+vi.mock('expo-router', () => import('../../../../ui/sources/dev/expoRouterStub'));
+vi.mock('expo-router/build/react-navigation/native/index', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/reactNavigation')
+).createReactNavigationNativeMock());
 vi.mock('expo-updates', async () => (
   await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')
 ).createExpoUpdatesMock());
@@ -78,7 +83,22 @@ vi.mock('react-native-typography', async () => (
   await import('../../../../ui/sources/dev/testkit/mocks/reactNativeTypography')
 ).createReactNativeTypographyMock());
 
-const { prepareTranscriptMessageBody } = await import('../../../../ui/sources/components/sessions/transcript/messageDisplayText');
+// Node needs Metro's static image handles when importing the real App presenter.
+const uiRoot = new URL('../../../../ui/sources/', import.meta.url).href;
+const assets = registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.startsWith(uiRoot) && /^@\/assets\/images\/gradients\/\d+\.png$/u.test(specifier)) {
+      return { url: 'test-asset:gradient', format: 'commonjs', shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url === 'test-asset:gradient') return { format: 'commonjs', source: 'module.exports = 1;', shortCircuit: true };
+    return next(url, context);
+  },
+});
+const { prepareTranscriptMessageBody } = await import('../../../../ui/sources/components/sessions/transcript/messageDisplayText')
+  .finally(() => assets.deregister());
 
 type TerminalVendor = SimulatedVendor & {
   prompts: (VendorPrompt & { terminalMode: string; promptId: string })[];
