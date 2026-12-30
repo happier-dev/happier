@@ -894,7 +894,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                     replacement.dataEncryptionKey,
                 ),
                 seq: replacement.seq + 1,
-                updatedAt: new Date(),
+                updatedAt: replacement.retainedHead.createdAt,
             },
         });
         if (updated.count !== 1) {

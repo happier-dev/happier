@@ -2443,6 +2443,7 @@ it('keeps returned editions through repeated Account encryption switches', async
     const { openArtifactStoredContentBytes } = await import('../../../../../server/sources/app/artifacts/artifactStoredContent');
     const { openArtifactBlobBytes } = await import('../../../../../server/sources/app/artifacts/artifactBlobService');
     const { isPlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { fetchArtifacts } = await import('@/sync/api/artifacts/apiArtifacts');
     const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { readArtifactPicture } = await import('@/components/artifacts/readArtifactPicture');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -2624,12 +2625,22 @@ it('keeps returned editions through repeated Account encryption switches', async
             const plainBlobBytes = await Promise.all(plainBlobs.map(blob => openArtifactBlobBytes(accountId, blob)));
             expect(plainBlobBytes.some(bytes => Buffer.from(bytes).includes(before[0]!.files[1]!.markers[0]!))).toBe(true);
             await reopen(plain, before, 'Plain baseline');
+            const returnedIds = new Set(before.flatMap(report => report.artifactIds));
+            const readLastEdits = async (credentials: AuthCredentials) => (await fetchArtifacts(credentials, {
+                serverId, browserListed: true, fresh: true,
+            })).filter(({ id }) => returnedIds.has(id)).map(({ id, updatedAt }) => ({ id, updatedAt }));
+            const lastEdits = await readLastEdits(fixture.credentials);
+            expect(new Set(lastEdits.map(({ id }) => id))).toEqual(returnedIds);
+            expect(new Set(lastEdits.map(({ updatedAt }) => updatedAt)).size).toBeGreaterThan(1);
             await withEncryptionSettings(fixture, async (toggle) => {
                 for (const [index, enabled] of [true, false, true, false].entries()) {
                     await toggle(enabled);
                     expect(migrations).toEqual(Array(index + 1).fill(200));
                     const mode = enabled ? 'e2ee' : 'plain';
-                    await reopen(terminal(await savedCredentials(), mode), before, `after switch ${index + 1} to ${mode}`);
+                    const credentials = await savedCredentials();
+                    const stage = `after switch ${index + 1} to ${mode}`;
+                    expect.soft(await readLastEdits(credentials), `Last edits and list order ${stage}`).toEqual(lastEdits);
+                    await reopen(terminal(credentials, mode), before, stage);
                     if (enabled) await assertSealed(before, index === 0 ? plainBlobs : []);
                     else expect((await homeStorage(before)).blobs.every(blob => blob.encryptionMode === 'plain')).toBe(true);
                 }

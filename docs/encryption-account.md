@@ -2859,7 +2859,7 @@ budget. Both versions use the same converted blob. A switch keeps all available
 versions even at the configured retention count. An ordinary save or trim
 applies the existing retention policy. The mode-switch App producer and Home
 schema ship together so the request includes the former head’s provenance when
-present.
+present. The converted Artifact head keeps its last edit time.
 A mode switch uses the existing pending Deploy cancellation in the same
 transaction for Environments owned by the Account. A waiting intent uses the
 Environment's Artifact content mode, so a new Deploy captures the intent again
