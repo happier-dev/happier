@@ -23,7 +23,7 @@ import { createDeploymentSocketHome } from '../../../../server/sources/testkit/d
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createS0DeploymentDaemonIngress, readS0ControllerCredentials } from '@/deployments/deploymentDaemonIngress.composed.testkit';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -51,9 +51,15 @@ it('projects only operator-granted verification through fresh public reads and r
         } });
         let ingress: Awaited<ReturnType<typeof createS0DeploymentDaemonIngress>> | undefined;
         try {
-            await adoptServerProfileHomeConnectionDescriptor({ descriptor: { v: 1, homeServerIdentityId: home.serverId,
-                canonicalServerUrl: home.baseUrl, revision: 1, endpoints: [{ kind: 'https', url: home.baseUrl }] },
-                expectedProfileId: configuration.activeServerId, createIfMissing: true, observation: 'exact' });
+            // This paired Machine fixture uses the Home identity as its local profile id.
+            // Select that saved profile so the settings refresh reaches the receiving daemon's scope.
+            const { profile } = await adoptServerProfileHomeConnectionDescriptor({
+                descriptor: { v: 1, homeServerIdentityId: home.serverId,
+                    canonicalServerUrl: home.baseUrl, revision: 1, endpoints: [{ kind: 'https', url: home.baseUrl }] },
+                expectedProfileId: home.serverId, createIfMissing: true, observation: 'exact', use: true,
+            });
+            reloadConfiguration();
+            expect(configuration.activeServerId).toBe(profile.id);
             // Installation keys live at the OS boundary; all admission,
             // requester projection, signing and execution remain real.
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
