@@ -15,7 +15,8 @@ import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { readDisplayMachineIdForSession } from '@/sync/ops/sessionMachineTarget';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
-import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
+import { UserActionPromptCard, type QuestionWaits } from '@/components/tools/shell/userActions/UserActionPromptCard';
+import { useHelperQuestionAskers } from '@/components/tools/shell/userActions/useHelperQuestionAskers';
 import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { deriveTranscriptInteractionFromSession, isQuestionAnsweredAfterResume } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -162,7 +163,23 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
 
     const sessionTitle = readInboxSessionTitle(session, props.serverId);
     const openAsker = props.onSelect ?? openSession;
-    const asker = React.useMemo(() => questionLeads ? { askerName: sessionTitle, onOpen: openAsker } : undefined, [openAsker, questionLeads, sessionTitle]);
+    // A helper's question names the helper. Its Session stands in the row above; without that row, beside "Question".
+    const helperAskers = useHelperQuestionAskers({ sessionId: session.id, serverId: sessionServerId, requests: statusOnly ? NO_REQUESTS : props.userActionRequests });
+    const { canApprovePermissions } = transcriptInteraction;
+    const waitsById = React.useMemo(() => new Map(props.userActionRequests.map((request): [string, QuestionWaits | undefined] => {
+        const helperName = helperAskers.get(request.id);
+        if (helperName === undefined) return [request.id, questionLeads ? { askerName: sessionTitle, onOpen: openAsker } : undefined];
+        if (!questionLeads) return [request.id, canApprovePermissions ? { askerName: helperName } : undefined];
+        return [request.id, { askerName: helperName, wrapTitle: (title) => (
+            <View style={styles.titleWithSession}>
+                {title}
+                <Text testID="inbox.session_attention.asker_session" style={styles.askerSession} numberOfLines={1} onPress={openAsker}
+                    accessibilityRole="link" accessibilityLabel={t('inbox.openSession', { session: sessionTitle })}>
+                    {`· ${sessionTitle}`}
+                </Text>
+            </View>
+        ) }];
+    })), [canApprovePermissions, helperAskers, openAsker, props.userActionRequests, questionLeads, sessionTitle]);
 
     return (
         // Its requests are answered in Inbox → Needs you, which then moves on to the next item.
@@ -218,7 +235,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                 {(statusOnly || stoppedWithPendingRequests ? [] : props.userActionRequests).map((request) => pageSection && transcriptInteraction.canApprovePermissions
                     && request.currentHandler?.kind !== 'session' && readQuickQuestion(request) ? (
                     <View key={request.id} style={styles.quickQuestion}>
-                        <InboxQuickQuestion leftToYou={whyLeftToYou(request)} request={request} sessionId={session.id} session={session} serverId={sessionServerId ?? null} />
+                        <InboxQuickQuestion helperName={helperAskers.get(request.id)} leftToYou={whyLeftToYou(request)} request={request} sessionId={session.id} session={session} serverId={sessionServerId ?? null} />
                     </View>
                 ) : (
                     <UserActionPromptCard
@@ -235,7 +252,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                         chrome={requestChrome}
                         inRow={pageSection !== null}
                         answersInFoot={questionLeads}
-                        waits={asker}
+                        waits={waitsById.get(request.id)}
                     />
                 ))}
             </View></InboxRowControls>
@@ -269,6 +286,8 @@ const styles = StyleSheet.create((theme) => ({
     paneRowItems: { paddingHorizontal: Math.max(0, HAPPIER_WORK_PANE_METRICS.rowInsetPx - theme.space.s12), paddingBottom: 0 },
     // With the inline prompt's own 12 these are the card's edges.
     leadingQuestion: { paddingHorizontal: { xs: theme.space.s2, md: theme.space.s6 }, paddingTop: { xs: 0, md: theme.space.s2 }, paddingBottom: 0 },
+    titleWithSession: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s4 },
+    askerSession: { ...Typography.variant('body'), color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
     // On the row's text column, as an inline prompt's own words are.
     quickQuestion: { paddingLeft: theme.space.s12, paddingRight: theme.space.s12, paddingBottom: theme.space.s16 },
     stoppedRow: { gap: theme.space.s8, minHeight: 44 },

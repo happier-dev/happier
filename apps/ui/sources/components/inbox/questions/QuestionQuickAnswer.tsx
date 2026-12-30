@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import type { QuestionSummary } from '@/activity/presentation/questionSummary';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -11,11 +11,11 @@ import { Typography } from '@/constants/Typography';
 import type { QuickQuestionAnswerPhase } from '@/hooks/inbox/useQuickQuestionAnswer';
 import { t } from '@/text';
 
-/** Whether the asker stands still or goes on, and with what. Null when the question's source doesn't say. */
-export function describeQuestionState(state: QuestionSummary['state']): string | null {
-    if (state.kind === 'waiting') return t('tools.askUserQuestion.trayWaits');
-    if (state.kind === 'continuing') return t('inbox.work.question.continuing', { assumption: state.assumption });
-    return null;
+/** Whether the asker stands still or goes on, and with what. Null when the question's source doesn't say. A helper is named. */
+export function describeQuestionState(state: QuestionSummary['state'], helperName?: string | null): string | null {
+    if (state.kind === 'continuing') return joinHappierFacts(helperName, t('inbox.work.question.continuing', { assumption: state.assumption }));
+    if (helperName) return t('tools.askUserQuestion.trayAsks', { name: helperName });
+    return state.kind === 'waiting' ? t('tools.askUserQuestion.trayWaits') : null;
 }
 
 const OUTCOMES = {
@@ -29,6 +29,8 @@ const OUTCOMES = {
 export function QuestionQuickAnswer(props: Readonly<{
     testID: string;
     summary: QuestionSummary;
+    /** The helper that asks, where the place around it names only its Session. */
+    helperName?: string | null;
     /** Why it stands here and wasn't answered for the person. */
     leftToYou?: string | null;
     phase: QuickQuestionAnswerPhase;
@@ -49,7 +51,7 @@ export function QuestionQuickAnswer(props: Readonly<{
 }>) {
     const { summary, phase } = props;
     const [chosen, setChosen] = React.useState<number | null>(null);
-    const state = describeQuestionState(summary.state);
+    const state = describeQuestionState(summary.state, props.helperName);
     const answering = phase === 'sending' || phase === 'sent' || phase === 'waiting_for_computer';
     const closed = answering || phase === 'replaced' || phase === 'not_confirmed' || props.answeredElsewhere === true;
     const outcome = props.answeredElsewhere ? `${t('tools.askUserQuestion.answered')} ${t('tools.askUserQuestion.answeredElsewhere')}`

@@ -19,7 +19,11 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { createQuestionAttentionFixture } from './questionAttentionFixtures';
+import { InboxWorkItemRow } from '@/components/inbox/workGroups/InboxWorkItemRow';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { ResultSheet } from '@/components/results/ReturnedResults';
+import { subscribeRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { createQuestionAttentionFixture, HELPER_QUESTION_RUNS } from './questionAttentionFixtures';
 import { useAccountCauseFixture } from './accountCauseFixtures';
 import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseFixtures';
 
@@ -29,7 +33,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'failedStep' | 'questions' | 'questionsOldest' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -182,9 +186,10 @@ function buildModel(scene: InboxStatesSpecimenScene, scope: ServerAccountScope |
   const signIn = SIGN_IN_SCENES.includes(scene);
   const machineCause = scene === 'machineCause' || scene === 'machineCauseRepaired';
   const accountCause = scene === 'accountCause' || scene === 'accountCauseSignedIn';
-  const questions = scene === 'questions' || scene === 'questionsOldest' || machineCause || accountCause;
+  const helpers = scene === 'helperQuestions' || scene === 'helperQuestionsOverview';
+  const questions = helpers || scene === 'questions' || scene === 'questionsOldest' || machineCause || accountCause;
   const order = scene === 'questionsOldest' ? 'oldest' : undefined;
-  const source = questions ? createQuestionAttentionFixture(now) : undefined;
+  const source = questions ? createQuestionAttentionFixture(now, helpers) : undefined;
   const overview = source ? buildActivityOverviewFromSource({ source, nowMs: now }) : undefined;
   const sessionPresentation = overview ? buildInboxSessionPresentation({ overview, order }) : {
     sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [],
@@ -293,6 +298,19 @@ function buildModel(scene: InboxStatesSpecimenScene, scope: ServerAccountScope |
   } as unknown as InboxModel;
 }
 
+/** The Run list of the specimen's Sessions, which names the helpers that ask. The rows read it once it is served. */
+function useHelperQuestionRuns(enabled: boolean): boolean {
+  const [served, setServed] = React.useState(false);
+  React.useEffect(() => {
+    if (!enabled) return;
+    const stops = [...new Set(HELPER_QUESTION_RUNS.map(({ sessionId }) => sessionId))].map(sessionId => subscribeRunningExecutionRunRoster(
+      { serverId: SERVER, sessionId }, () => {}, async () => HELPER_QUESTION_RUNS.filter(row => row.sessionId === sessionId).map(row => row.run)));
+    setServed(true);
+    return () => { for (const stop of stops) stop(); };
+  }, [enabled]);
+  return served;
+}
+
 export function InboxStatesSpecimen(
   props: Readonly<{ scene: InboxStatesSpecimenScene; /** A shared cause's own detail instead of the list it stands in. */ detail?: boolean }>,
 ) {
@@ -303,10 +321,18 @@ export function InboxStatesSpecimen(
   const model = React.useMemo(() => accountCause ? { ...built, sharedCauses: accountCauses } : built, [accountCause, accountCauses, built]);
   const machineCause = props.scene === 'machineCause' || props.scene === 'machineCauseRepaired';
   useMachineCauseNames(machineCause);
+  const helpers = props.scene === 'helperQuestions' || props.scene === 'helperQuestionsOverview';
+  const helpersNamed = useHelperQuestionRuns(helpers);
   const needsYou = props.scene === 'number' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
   if (props.detail && model.sharedCauses[0]) return <InboxCauseDetail cause={model.sharedCauses[0]} />;
+  if (helpers && !helpersNamed) return null;
+  // The same rows as a Project's Overview draws them, each on its own card.
+  if (props.scene === 'helperQuestionsOverview') {
+    return <ItemList>{model.workGroups.flatMap(group => group.items).map(item => <ResultSheet key={item.key}><InboxWorkItemRow item={item} spansHomes={false}
+      workflowServerId={null} identityDisplay="agentLogo" presentation="popover" placeInHeader navigate={() => {}} settle={async () => {}} setReminder={async () => {}} /></ResultSheet>)}</ItemList>;
+  }
   // The question scenes are read as the Inbox page draws them: its rows in the page's own sheets.
-  if (machineCause || accountCause || props.scene === 'questions' || props.scene === 'questionsOldest') {
+  if (machineCause || accountCause || helpers || props.scene === 'questions' || props.scene === 'questionsOldest') {
     return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;
   }
   return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' || props.scene === 'numberBack' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} />;

@@ -41,7 +41,7 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
     questionPresentation?: QuestionPresentation;
-    /** Who asks, where the place doesn't say it: the line under "Question" names them. Pressing the name opens their chat. */
+    /** Who asks, where the place doesn't say it: the line under "Question" names them, in a row the line above the question does (a helper). Pressing the name opens their chat. */
     waits?: QuestionWaits;
     /** The foot holds a field for the person's own words; dismissing stands in the "…" (a Project's Overview). */
     answersInFoot?: boolean;
@@ -93,14 +93,19 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
     const isQuestion = headerText.normalizedToolName === 'AskUserQuestion';
     // Nothing waits for someone who can't answer: the question's own line says why.
     const waits = props.waits ?? (isQuestion && props.canApprovePermissions ? ASKER_UNNAMED : undefined);
+    // A row says that an answer is awaited; a question that goes on says so itself, and then only the helper is named.
+    const rowAwaits = props.request.questionV1?.mode !== 'continue' && props.request.currentHandler?.kind !== 'session';
+    const helperName = props.waits?.askerName;
+    const rowState = rowAwaits && helperName ? t('tools.askUserQuestion.trayAsks', { name: helperName })
+        : rowAwaits && props.request.questionV1?.mode === 'wait' ? t('tools.askUserQuestion.trayWaits') : helperName;
     const title = <Text style={styles.title} numberOfLines={1}>{headerText.title}</Text>;
 
     return (
         <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null]}>
             {props.inRow && isQuestion ? (
                 // The question itself says what it continues with; that an answer is awaited is said here.
-                props.questionPresentation !== 'set' && props.request.questionV1?.mode === 'wait' && props.request.currentHandler?.kind !== 'session' && !answerWaits ? (
-                    <Text testID="user-action-prompt-card.waits.phrase" style={styles.rowState}>{t('tools.askUserQuestion.trayWaits')}</Text>
+                props.questionPresentation !== 'set' && rowState && !answerWaits ? (
+                    <Text testID="user-action-prompt-card.waits.phrase" style={[styles.rowState, rowAwaits ? null : styles.rowStateQuiet]}>{rowState}</Text>
                 ) : null
             ) : <View style={styles.header}>
                 <View style={styles.icon}>
@@ -210,6 +215,9 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.state.attention.foreground,
         paddingHorizontal: theme.space.s12,
         paddingBottom: theme.space.s4,
+    },
+    rowStateQuiet: {
+        color: theme.colors.text.secondary,
     },
     header: {
         flexDirection: 'row',
