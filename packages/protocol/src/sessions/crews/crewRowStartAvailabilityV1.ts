@@ -35,7 +35,8 @@ export const RetainedCrewRunStartsV1Schema = lazyZodSchema(() => z.array(z.stric
 })));
 export type RetainedCrewRunStartsV1 = z.infer<typeof RetainedCrewRunStartsV1Schema>;
 
-export function readRetainedCrewRunSetupV1(starts: RetainedCrewRunStartsV1 | undefined, rowId: string, presetId: string) {
+export function readRetainedCrewRunSetupV1(starts: RetainedCrewRunStartsV1 | undefined, rowId: string, presetId: string):
+  RetainedCrewRunSetupV1 | ActionExecuteFailure | undefined {
   return starts?.find(entry => entry.rowId === rowId && entry.presetId === presetId)?.start;
 }
 
@@ -88,7 +89,7 @@ export function acceptCrewStartRoleV1(roleId: string, role: ResolvedRoleV1 | und
 export function readRetainedCrewRowStartV1(
   row: CrewRowV1,
   ports: Readonly<{ roles: ResolvedRolesSnapshotV1; rolesLeftOut?: readonly RoleLeftOutV1[]; crewStarts?: RetainedCrewRunStartsV1 }>,
-) {
+): ActionExecuteFailure | Readonly<{ ok: true; role: ResolvedRoleV1 | undefined; preset: RetainedCrewRunSetupV1 | undefined }> {
   const setup = row.setup;
   const preset = setup?.kind === 'preset' ? readRetainedCrewRunSetupV1(ports.crewStarts, row.rowId, setup.presetId) : undefined;
   if (setup?.kind === 'preset' && !preset) return refuseCrewRowPresetV1(setup);
