@@ -23,6 +23,11 @@ import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
 import type { TrackedSession } from '@/daemon/types';
 import type { PlannedRunnerRestartNotSignaledReason } from '@/daemon/plannedRunnerRestart/types';
+import {
+  SessionRunnerRestartAdmissionBusyError,
+  SessionRunnerRestartAdmissionUnsupportedError,
+  type SessionRunnerRestartAdmissionRelease,
+} from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { SessionTranscriptRuntimeUnavailableError } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { ConnectedServiceContinuationOutcome } from '../continuation/createConnectedServiceContinuationMessageDispatcher';
 import type { ConnectedServiceAccountTransitionVerificationResult } from '../runtimeAuth/types';
@@ -60,6 +65,7 @@ import { buildConnectedServiceSwitchContinuationAttemptId } from './buildConnect
 import { resolveTrackedConnectedServiceVendorResumeId } from './resolveTrackedConnectedServiceSwitchContinuityContext';
 import {
   ConnectedServiceSwitchDeferralConflictError,
+  withConnectedServiceRunnerHold,
   type ConnectedServiceSwitchDeferralQueue,
 } from './connectedServiceSwitchDeferralQueue';
 import { readConnectedServiceAccountSwitchTiming } from '../catalogHooks';
@@ -636,7 +642,13 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   terminalPoolAccountChanged?: true;
   ownMachine?: boolean;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
-  turnDeferral?: Readonly<{ queue: ConnectedServiceSwitchDeferralQueue; signal?: AbortSignal }>;
+  turnDeferral?: Readonly<{
+    queue: ConnectedServiceSwitchDeferralQueue;
+    signal?: AbortSignal;
+    prepareRunnerHold?(signal: AbortSignal, acknowledge: () => void,
+      tracked: TrackedSession): Promise<SessionRunnerRestartAdmissionRelease | null>;
+    onRunnerHoldReleaseFailure?: () => void;
+  }>;
   getChildren: () => ReadonlyArray<TrackedSession>;
   /**
    * Waits for resume spawns of this Session that were in flight when the inactive switch persisted
@@ -693,6 +705,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     tracked: TrackedSession,
     acknowledgeBoundary?: () => void,
     switchSignal?: AbortSignal,
+    heldAdmission?: SessionRunnerRestartAdmissionRelease,
   ): Promise<void | Readonly<{
     signaled: boolean;
     notSignaledReason?: PlannedRunnerRestartNotSignaledReason;
@@ -2448,7 +2461,9 @@ export async function switchSessionConnectedServiceAuth(
   const switchReason = input.reason ?? 'manual';
   const { core, transitionLockMode, turnDeferral, releaseReplacedUsageLimitWait, ...applyInput } = input;
   const { sessionId } = input.request;
-  const apply = (signal?: AbortSignal, acknowledgeBoundary?: () => void) => runSerializedConnectedServiceTransition({
+  const apply = (signal?: AbortSignal, acknowledgeBoundary?: () => void,
+    heldAdmission?: SessionRunnerRestartAdmissionRelease,
+  ) => runSerializedConnectedServiceTransition({
     core,
     transitionLockMode,
     sessionId,
@@ -2475,7 +2490,7 @@ export async function switchSessionConnectedServiceAuth(
               } }
             : {}),
           ...(signal || acknowledgeBoundary
-            ? { restartSession: (tracked: TrackedSession) => input.restartSession(tracked, acknowledgeBoundary, signal) }
+            ? { restartSession: (tracked: TrackedSession) => input.restartSession(tracked, acknowledgeBoundary, signal, heldAdmission) }
             : {}),
         });
       } finally {
@@ -2486,15 +2501,62 @@ export async function switchSessionConnectedServiceAuth(
 
   // Wait before taking the transition lock. A newer manual choice can replace the
   // pending choice, and the active turn keeps its original materialized credentials.
-  if (turnDeferral && switchReason === 'manual' && !input.dryRun && turnDeferral.queue.isTurnInFlight(sessionId)) {
+  if (turnDeferral && switchReason === 'manual' && !input.dryRun
+    && (turnDeferral.queue.isTurnInFlight(sessionId) || turnDeferral.queue.hasRunnerHeldSwitch(sessionId))) {
     const tracked = findTrackedSession(input.getChildren(), sessionId);
     const agentId = tracked ? resolveTrackedSessionCatalogAgentId(tracked) : null;
     const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(input.request.bindings);
-    if (matchesSessionAgentId(input.request.agentId, agentId) && parsed.success) {
+    if (tracked && agentId && matchesSessionAgentId(input.request.agentId, agentId) && parsed.success) {
+      const prepareRunnerHold = turnDeferral.prepareRunnerHold;
       const selection = Object.entries(parsed.data.bindingsByServiceId).find(([serviceId]) =>
-        readConnectedServiceAccountSwitchTiming(agentId, serviceId) === 'turn_end');
+        prepareRunnerHold || readConnectedServiceAccountSwitchTiming(agentId, serviceId) === 'turn_end');
       if (selection) {
         const [serviceId, binding] = selection;
+        const admittedSelection = prepareRunnerHold ? await normalizeRequestedBindings({
+          api: input.api,
+          qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
+          agentId,
+          previousByServiceId: previousEffectiveBindings(
+            readConnectedServiceBindingsOrEmpty(resolveTrackedConnectedServiceBindingsRaw(tracked)),
+            tracked.spawnOptions?.environmentVariables,
+          ),
+          ownMachine: input.ownMachine ?? true,
+          request: input.request,
+        }) : undefined;
+        if (admittedSelection && !admittedSelection.ok) return await settleEvidence(admittedSelection);
+        const runnerHold = prepareRunnerHold && admittedSelection ? {
+          receipt: { ok: true, action: 'restart_requested', normalizedBindings: admittedSelection.normalized,
+            continuityByServiceId: {}, warnings: [] } satisfies SessionConnectedServiceAuthSwitchResult,
+          credentialRevision: JSON.stringify(admittedSelection.normalized),
+          run: (hold: Parameters<typeof withConnectedServiceRunnerHold>[0]) => withConnectedServiceRunnerHold(
+            hold, (signal, acknowledge) => prepareRunnerHold(signal, acknowledge, tracked), turnDeferral.onRunnerHoldReleaseFailure,
+          ),
+          keepOnShutdown: async (): Promise<SessionConnectedServiceAuthSwitchResult> => {
+            const { persistSessionBindings } = input;
+            if (!persistSessionBindings) return failureResult('metadata_update_failed');
+            try {
+              const persisted = await persistSessionBindings({
+                sessionId,
+                normalizedBindings: admittedSelection.normalized,
+                connectedServiceMaterializationIdentityV1: resolveMaterializationIdentityForAcceptedBindings({
+                  existingIdentity: tracked.spawnOptions?.connectedServiceMaterializationIdentityV1,
+                  normalizedBindings: admittedSelection.normalized,
+                }),
+              });
+              if (persisted?.endedUsageLimitWait) {
+                await releaseReplacedUsageLimitWait?.({ sessionId, wait: persisted.endedUsageLimitWait });
+              }
+              return { ok: true, action: 'restart_requested', normalizedBindings: admittedSelection.normalized,
+                continuityByServiceId: {}, warnings: [] };
+            } catch {
+              return failureResult('metadata_update_failed');
+            }
+          },
+          onSettledAfterAcknowledgement: async (result: unknown) => {
+            await settleEvidence(result && typeof result === 'object' && 'ok' in result && typeof result.ok === 'boolean'
+              ? result as SessionConnectedServiceAuthSwitchResult : failureResult('restart_failed'));
+          },
+        } : undefined;
         const result = await turnDeferral.queue.requestSwitch({
           sessionId,
           source: 'manual',
@@ -2507,10 +2569,19 @@ export async function switchSessionConnectedServiceAuth(
           }),
           requestIdentity: randomUUID(),
           signal: turnDeferral.signal,
+          runnerHold,
           runSwitch: apply,
         }).catch((error: unknown): SessionConnectedServiceAuthSwitchResult => {
           if (error instanceof ConnectedServiceSwitchDeferralConflictError && error.code === 'switch_cancelled') {
             return { ok: false, errorCode: error.code, serviceId };
+          }
+          if (error instanceof SessionRunnerRestartAdmissionUnsupportedError) {
+            return failureResult('restart_failed', { serviceId, ...restartFailure(switchReason,
+              new ConnectedServiceRestartNotCompletedError('restart_admission_unsupported')) });
+          }
+          if (error instanceof SessionRunnerRestartAdmissionBusyError) {
+            return failureResult('restart_failed', { serviceId, ...restartFailure(switchReason,
+              new ConnectedServiceRestartNotCompletedError('turn_in_progress')) });
           }
           throw error;
         });

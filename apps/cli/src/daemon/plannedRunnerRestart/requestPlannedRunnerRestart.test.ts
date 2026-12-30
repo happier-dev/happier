@@ -1259,7 +1259,7 @@ describe('requestPlannedRunnerRestart selected deferral outcome', () => {
     { order: 'account then model', source: 'manual', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
     { order: 'model then account', source: 'manual', modelFirst: true, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
     { order: 'automatic account then model', source: 'automatic', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'restart', nextAccount: 'new-account' },
-    { order: 'account then model then Stop', source: 'manual', modelFirst: false, terminal: 'turn_cancelled', accountOutcome: 'restart', nextAccount: 'old-account' },
+    { order: 'account then model then Stop', source: 'manual', modelFirst: false, terminal: 'turn_cancelled', accountOutcome: 'restart', nextAccount: 'new-account' },
     { order: 'account applied in place then model', source: 'manual', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'hot_apply', nextAccount: 'new-account' },
     { order: 'account refused then model', source: 'automatic', modelFirst: false, terminal: 'assistant_message_end', accountOutcome: 'refused', nextAccount: 'old-account' },
   ] as const)('delivers the next input after $order', async ({
@@ -1356,7 +1356,7 @@ describe('requestPlannedRunnerRestart selected deferral outcome', () => {
       boundary.resolve();
       const outcomes = await Promise.all(choices);
       expect(outcomes[modelFirst ? 0 : 1]).toBeUndefined();
-      if (accountOutcome === 'restart' && terminal !== 'turn_cancelled') {
+      if (accountOutcome === 'restart') {
         expect(outcomes[modelFirst ? 1 : 0]).toEqual({ signaled: true });
       }
 
@@ -1364,7 +1364,7 @@ describe('requestPlannedRunnerRestart selected deferral outcome', () => {
       await expect(next.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({ message: 'next message' });
       expect(replacement?.connectedServices).toMatchObject({ bindingsByServiceId: { 'happier.agent.claude/claude-subscription': { profileId: nextAccount } } });
       expect(replacement?.modelSelection).toEqual(newModel);
-      expect(restarts).toEqual([accountOutcome === 'restart' && terminal !== 'turn_cancelled' ? 'account' : 'model']);
+      expect(restarts).toEqual([accountOutcome === 'restart' ? 'account' : 'model']);
       expect(accountHeldUntilBoundary).toBe(true);
     } finally {
       input.releaseInputBatch();

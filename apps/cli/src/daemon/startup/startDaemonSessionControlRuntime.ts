@@ -136,7 +136,7 @@ import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILU
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { readTrackedSessionInputLiveWorkRequired } from '../lifecycle/readTrackedSessionInputLiveWork';
 import { endRunnerForItsPerson } from '../plannedRunnerRestart/endRunnerForItsPerson';
-import { prepareSessionRunnerRestartAdmission, SessionRunnerRestartAdmissionBusyError, SessionRunnerRestartAdmissionUnsupportedError } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { prepareSessionRunnerRestartAdmission, SessionRunnerRestartAdmissionBusyError, SessionRunnerRestartAdmissionUnsupportedError, type SessionRunnerRestartAdmissionRelease } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { readTrackedSessionMaterializedStateObservationBinding } from '../sessions/trackedSessionFromMarker';
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
@@ -867,6 +867,7 @@ import {
 import {
   ConnectedServiceSwitchDeferralConflictError,
   createConnectedServiceSwitchDeferralQueue,
+  withConnectedServiceRunnerHold,
   type ConnectedServiceSwitchTarget,
 } from '../connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import {
@@ -6624,6 +6625,7 @@ export async function startDaemonSessionControlRuntime(
       target: ConnectedServiceSwitchTarget;
       signal?: AbortSignal;
       acknowledgeTurnBoundary?: () => void;
+      heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease;
       restartSignalDelayMs: number;
       beforeReplacementLaunch?: SpawnSessionOptions['beforeSessionRunnerLaunch'];
       restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
@@ -6647,6 +6649,7 @@ export async function startDaemonSessionControlRuntime(
       await requestPlannedRunnerRestart({
         reason: input.restartDiagnostic.reason ?? input.restartDiagnostic.trigger,
         hasKnownRuntimeAuthRecovery: input.hasKnownRuntimeAuthRecovery,
+        heldRunnerAdmission: input.heldRunnerAdmission,
         prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
           AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
           undefined, () => { acknowledgeForegroundWait(); input.acknowledgeTurnBoundary?.(); }),
@@ -6722,6 +6725,7 @@ export async function startDaemonSessionControlRuntime(
       requesterReason?: Parameters<typeof restartSessionRunnerOnCurrentRuntime>[0]['request']['reason']
         | 'request_auth_source_cutover' | typeof DIRECT_SIGN_IN_REFUSED_RESTART;
       preparedProviderRestart?: PreparedConnectedAccountModelRestart;
+      heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease;
       onSignaled?: () => void;
       beforeSignal?: AbortSignal;
       acknowledgeForegroundWait?: () => void;
@@ -6760,6 +6764,7 @@ export async function startDaemonSessionControlRuntime(
       reason: input.requesterReason ?? input.reason,
       onSignaled: input.onSignaled,
       beforeSignal: input.beforeSignal,
+      heldRunnerAdmission: input.heldRunnerAdmission,
       ...(input.requesterReason === 'request_auth_source_cutover' ? {} : {
         prepareSignal: (signal: AbortSignal, acknowledgeForegroundWait: () => void) =>
           prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
@@ -13696,7 +13701,11 @@ export async function startDaemonSessionControlRuntime(
     };
     const answer = (status: 'accepted' | 'unchanged') =>
       reply.resolve({ ok: true, result: { kind: 'model_transition.refresh', status } });
-    const run = async (signal?: AbortSignal, acknowledgeForegroundWait?: () => void) => {
+    const run = async (
+      signal?: AbortSignal,
+      acknowledgeForegroundWait?: () => void,
+      heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease,
+    ) => {
       const agentId = resolveTrackedSessionCatalogAgentId(tracked);
       if (!agentId) {
         reply.resolve(refused('provider_authorization_changed'));
@@ -13781,6 +13790,7 @@ export async function startDaemonSessionControlRuntime(
               accountAdmission, retain },
             beforeSignal: signal,
             acknowledgeForegroundWait,
+            heldRunnerAdmission,
             canSignal: () => planned.tracked === tracked && (planned.canSignal?.() ?? true),
             onSignaled: () => answer('accepted'),
           }));
@@ -13800,10 +13810,10 @@ export async function startDaemonSessionControlRuntime(
         ? { connectedAccountBinding: operation.connectedAccountBinding } : {}) },
       requestIdentity: sessionId,
       signal,
-      runSwitch: async (switchSignal, acknowledgeBoundary) => {
+      runSwitch: async (switchSignal, acknowledgeBoundary, heldRunnerAdmission) => {
         // The retiring runner can release its input batch after this receipt.
         acknowledgeBoundary?.();
-        await run(switchSignal, acknowledgeBoundary);
+        await run(switchSignal, acknowledgeBoundary, heldRunnerAdmission);
         return await reply.promise;
       },
     }).then(selected => {
@@ -15158,19 +15168,17 @@ export async function startDaemonSessionControlRuntime(
     if (!isCurrentScopedRunner(tracked)) return { ok: false, errorCode: 'session_not_found' };
     if (tracked.plannedRestartAdmission?.signal.aborted === false) return refusal();
     const expectedPid = tracked.sessionRunnerPid ?? tracked.pid;
-    const admission = await prepareSessionRunnerRestartAdmission({
-      expectedPid, signal, acknowledgeForegroundWait,
-      onHold: attempt => trackSessionRunnerRestartAdmission(tracked, attempt),
-      callRpc: (request, requestSignal) => callLocalSessionRunnerRestartAdmission({
-        sessionId, expectedHostPid: expectedPid, request, signal: requestSignal,
-      }),
-    }).catch(() => null);
-    if (!admission) return refusal();
-    try {
-      return await apply(admission.signal);
-    } finally {
-      await admission().catch(() => logger.warn('[DAEMON RUN] Could not release the scoped runner hold', { sessionId }));
-    }
+    return await withConnectedServiceRunnerHold(
+      { signal, acknowledge: acknowledgeForegroundWait, apply },
+      (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
+        expectedPid, signal, acknowledgeForegroundWait,
+        onHold: attempt => trackSessionRunnerRestartAdmission(tracked, attempt),
+        callRpc: (request, requestSignal) => callLocalSessionRunnerRestartAdmission({
+          sessionId, expectedHostPid: expectedPid, request, signal: requestSignal,
+        }),
+      }).catch(() => null),
+      () => logger.warn('[DAEMON RUN] Could not release the scoped runner hold', { sessionId }),
+    );
   };
 
   const keepScopedRunnerAccountChoice = async (
@@ -18381,7 +18389,15 @@ export async function startDaemonSessionControlRuntime(
             // gate at respawn, binding persistence, hot-apply-in-place when eligible).
             const result = await switchSessionConnectedServiceAuth({
               core: connectedServiceSessionAuthSwitchCore,
-              turnDeferral: { queue: connectedServiceTurnDeferralQueue, signal },
+              turnDeferral: {
+                queue: connectedServiceTurnDeferralQueue,
+                signal,
+                prepareRunnerHold: (attemptSignal, acknowledge, tracked) =>
+                  prepareSessionRunnerSignal(input.sessionId, tracked.sessionRunnerPid ?? tracked.pid,
+                    AbortSignal.any([attemptSignal, shutdownCancellationDomains.daemonWorkSignal]), undefined, acknowledge),
+                onRunnerHoldReleaseFailure: () =>
+                  logger.warn('[DAEMON RUN] Could not release the runner hold', { sessionId: input.sessionId }),
+              },
               getChildren: () => Array.from(params.trackedSessionsByKey.values()),
               sessionLaunchActivity: spawnRequestCoalescer,
               resolveInactiveSession: async ({ sessionId }) => {
@@ -18489,7 +18505,7 @@ export async function startDaemonSessionControlRuntime(
                   },
                 );
               },
-              restartSession: async (tracked, acknowledgeTurnBoundary, switchSignal) => {
+              restartSession: async (tracked, acknowledgeTurnBoundary, switchSignal, heldRunnerAdmission) => {
                 const serviceIds = Object.keys(
                   input.bindings.bindingsByServiceId,
                 );
@@ -18515,6 +18531,7 @@ export async function startDaemonSessionControlRuntime(
                   policy: 'defer_until_turn_boundary',
                   signal: switchSignal ?? signal,
                   acknowledgeTurnBoundary,
+                  heldRunnerAdmission,
                   target: normalizeSwitchTarget({
                     serviceId: primaryServiceId,
                     profileId:

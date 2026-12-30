@@ -27,10 +27,15 @@ import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/pro
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { TrackedSession } from '@/daemon/types';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { createSessionRunnerRestartAdmission, prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '@/daemon/spawn/spawnRequestCoalescer';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
 import { isPidSafeHappySessionProcess } from '@/daemon/pidSafety';
 import { adoptTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
 import { resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/startup/startDaemonSessionControlRuntime';
@@ -418,6 +423,138 @@ describe('switchSessionConnectedServiceAuth', () => {
       runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini', 'happier.agent.muse'] } });
   });
   afterAll(async () => { await catalogRuntime?.dispose(); });
+  it.each([
+    { queued: 0, terminal: 'assistant_message_end' },
+    { queued: 3, terminal: 'assistant_message_end' },
+    { queued: 0, terminal: 'turn_cancelled' },
+    { queued: 3, terminal: 'account_then_model' },
+    { queued: 3, terminal: 'daemon_shutdown' },
+    { queued: 1, terminal: 'pool_moves' },
+  ] as const)('holds own next-turn input across an acknowledged account choice ($terminal, $queued waiting)', async ({ queued, terminal }) => {
+    const sessionId = 'sess_1';
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const tracked = trackedSession({ pid: process.pid, spawnOptions: {
+      directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      connectedServices: codexBindings('original'),
+    } });
+    const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+    const lifetime = new AbortController();
+    const messageQueue = new MessageQueue2<string, string>(mode => mode);
+    const waiting = Array.from({ length: queued + 1 }, (_, index) => `message ${index + 1}`);
+    const pending = ['active answer'];
+    let activeAccount = 'original';
+    let activeModel = 'original';
+    let activePoolAccount = 'pool-a';
+    const poolChoice = terminal === 'pool_moves';
+    const persisted: ConnectedServiceBindingsV2[] = [];
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const consumer = createSessionProviderInputConsumer({ messageQueue, session: {
+      waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+      hasPendingProviderInput: () => pending.length > 0,
+      materializeNextPendingMessageSafely: async options =>
+        await rpc.runSessionPendingInput(options?.admissionSignal ?? lifetime.signal, async () => {
+          const claim = async () => {
+            const message = pending.shift();
+            if (!message) return { type: 'no_pending' as const };
+            messageQueue.pushImmediate(message, terminal === 'account_then_model' ? `${activeAccount}/${activeModel}` : activeAccount);
+            return { type: 'materialized' as const, localId: message, seq: 1, content: null };
+          };
+          return await (options?.runAdmittedMaterialization?.(claim) ?? claim());
+        }) ?? { type: 'no_pending' },
+    } });
+    const receiveAdmission = createSessionRunnerRestartAdmission(() => rpc, {
+      observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
+      readHoldCurrent: async () => true,
+    });
+    const turnDeferral = { queue, signal: lifetime.signal,
+      prepareRunnerHold: (signal: AbortSignal, acknowledge: () => void) => prepareSessionRunnerRestartAdmission({
+        expectedPid: tracked.pid, signal, acknowledgeForegroundWait: acknowledge,
+        callRpc: (request, requestSignal) => receiveAdmission(request, requestSignal ?? signal),
+      }),
+    };
+    await expect(consumer.waitForNextInput({ abortSignal: lifetime.signal }))
+      .resolves.toMatchObject({ message: 'active answer', mode: terminal === 'account_then_model' ? 'original/original' : 'original' });
+    queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+    pending.push(...waiting.slice(0, -1));
+    let received: Awaited<ReturnType<typeof switchSessionConnectedServiceAuthImpl>> | undefined;
+    const choice = switchSessionConnectedServiceAuth({
+      core: createCore(), getChildren: () => [tracked], turnDeferral,
+      postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
+      api: { listConnectedServiceProfiles: async () => ({ serviceId,
+        profiles: ['backup', 'pool-a', 'pool-b'].map(profileId => ({ profileId, status: 'connected' as const })) }),
+        getConnectedServiceAuthGroup: async () => poolChoice ? group({
+          activeProfileId: activePoolAccount, generation: activePoolAccount === 'pool-a' ? 4 : 5,
+          members: ['pool-a', 'pool-b'].map(profileId => ({ ...group().members[0]!, profileId })),
+        }) : null },
+      resolveContinuity: async () => ({ mode: 'hot_apply' }),
+      persistSessionBindings: async ({ normalizedBindings }) => { persisted.push(normalizedBindings); },
+      restartSession: async () => { throw new Error('Hot apply should preserve the runner'); },
+      hotApply: async ({ tracked: applying }) => {
+        const selected = readConnectedServiceChildSelectionsFromEnv(applying.spawnOptions?.environmentVariables ?? {})?.get(serviceId);
+        if (!selected) throw new Error('Expected the applied account');
+        activeAccount = selected.kind === 'group' ? `${selected.activeProfileId}@${selected.generation}` : selected.profileId;
+        return { ok: true };
+      },
+      registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+      request: { sessionId, agentId: 'codex', bindings: poolChoice ? { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'group', groupId: 'work', profileId: 'pool-a' },
+      } } : codexBindings('backup') },
+    }).then(result => { received = result; });
+    void choice.catch(() => undefined);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      pending.push(waiting.at(-1)!);
+      await vi.waitFor(() => expect(received).toMatchObject({ ok: true }));
+      expect(activeAccount).toBe('original');
+      expect(pending).toEqual(waiting);
+      if (poolChoice) {
+        expect(received).toMatchObject({ normalizedBindings: { bindingsByServiceId: { [serviceId]: { selection: 'group', groupId: 'work' } } } });
+        activePoolAccount = 'pool-b';
+      }
+      if (terminal === 'daemon_shutdown') {
+        await queue.keepAcknowledgedRunnerHeldSwitches();
+        expect(persisted).toEqual([codexBindings('backup')]);
+        expect(activeAccount).toBe('original');
+        expect(pending).toEqual(waiting);
+        const replacement = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+          sessionId, vendorResumeId: 'original-conversation', spawnOptions: tracked.spawnOptions!,
+          defaultOptions: tracked.spawnOptions!, readPersistedSessionMetadata: async () => ({
+            agent: 'codex', connectedServices: persisted.at(-1), connectedServicesUpdatedAt: 2,
+          }),
+        });
+        expect(replacement.connectedServices).toEqual(codexBindings('backup'));
+        expect(replacement.observedRespawnVendorResumeId?.value).toBe('original-conversation');
+        return;
+      }
+      const modelChoice = terminal === 'account_then_model' ? queue.requestSwitch({
+        sessionId, source: 'manual', policy: 'defer_until_turn_boundary', requestIdentity: 'model',
+        target: { kind: 'model', ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'chosen-model' } },
+        runSwitch: async () => {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          activeModel = 'chosen-model';
+        },
+      }) : undefined;
+      void modelChoice?.catch(() => undefined);
+      if (terminal === 'turn_cancelled') queue.recordForegroundStop(sessionId);
+      consumer.releaseInputBatch();
+      const next = consumer.waitForNextInput({ abortSignal: lifetime.signal });
+      await queue.recordTurnLifecycleEvent({ sessionId, event: terminal === 'turn_cancelled' ? terminal : 'assistant_message_end' });
+      const expectedAccount = poolChoice ? 'pool-b@5' : terminal === 'account_then_model' ? 'backup/chosen-model' : 'backup';
+      for (const [index, message] of waiting.entries()) {
+        await expect(index === 0 ? next : consumer.waitForNextInput({ abortSignal: lifetime.signal }))
+          .resolves.toMatchObject({ message, mode: expectedAccount });
+        consumer.releaseInputBatch();
+      }
+      expect(pending).toEqual([]);
+      await modelChoice;
+    } finally {
+      lifetime.abort();
+      consumer.releaseInputBatch();
+      await queue.cancelAll('daemon_shutdown');
+      await choice;
+    }
+  });
+
   it.each([{ profiles: ['backup'] }, { profiles: ['alternate', 'backup'] }])(
     'keeps the active Codex answer on its original account when choosing $profiles',
     async ({ profiles }) => {

@@ -4,6 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ConnectedAccountServiceKey, QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 
+import type { SessionRunnerRestartAdmissionRelease } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+
 type ConnectedServiceSwitchDeferralPolicy =
     | 'defer_until_turn_boundary'
     | 'defer_until_idle';
@@ -35,17 +37,36 @@ export type ConnectedServiceTurnLifecycleEvent =
     | 'assistant_message_end'
     | 'turn_cancelled';
 
+type RunHeldSwitch = Readonly<{
+    signal: AbortSignal;
+    acknowledge: () => void;
+    apply: (signal: AbortSignal, admission: SessionRunnerRestartAdmissionRelease) => Promise<unknown>;
+}>;
+
+export async function withConnectedServiceRunnerHold(
+    { signal, acknowledge, apply }: RunHeldSwitch,
+    prepare: (signal: AbortSignal, acknowledge: () => void) => Promise<SessionRunnerRestartAdmissionRelease | null>,
+    onReleaseFailure?: () => void,
+): Promise<unknown> {
+    const admission = await prepare(signal, acknowledge);
+    if (!admission) return { ok: false, errorCode: signal.aborted ? 'switch_cancelled' : 'restart_failed' };
+    try {
+        return await apply(admission.signal, admission);
+    } finally {
+        await admission().catch(() => onReleaseFailure?.());
+    }
+}
+
 type RunnerHeldSwitch = Readonly<{
     receipt: unknown;
     credentialRevision: string;
     keepOnShutdown: () => Promise<unknown>;
     onSettledAfterAcknowledgement: (result: unknown) => Promise<void>;
-    run: (input: Readonly<{
-        signal: AbortSignal;
-        acknowledge: () => void;
-        apply: (signal: AbortSignal) => Promise<unknown>;
-    }>) => Promise<unknown>;
+    run: (input: RunHeldSwitch) => Promise<unknown>;
 }>;
+
+type RunSwitch = (signal?: AbortSignal, acknowledgeBoundary?: () => void,
+    heldAdmission?: SessionRunnerRestartAdmissionRelease) => Promise<unknown>;
 
 type ConnectedServiceSwitchRequest = Readonly<{
     sessionId: string;
@@ -56,7 +77,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     signal?: AbortSignal;
     announceAccountSwitch?: false;
     runnerHold?: RunnerHeldSwitch;
-    runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
+    runSwitch: RunSwitch;
 }>;
 
 type ConnectedServiceSwitchDeferralQueueParams = Readonly<{
@@ -78,7 +99,7 @@ type PendingSwitch = {
     target: TurnDeferralTarget;
     noticeOccurrenceId: string | null;
     runnerHold?: RunnerHeldSwitch;
-    runSwitch: (signal?: AbortSignal, acknowledgeBoundary?: () => void) => Promise<unknown>;
+    runSwitch: RunSwitch;
     executionCancellation: AbortController;
     requests: DeferredRequest[];
     settled: boolean;
@@ -256,14 +277,18 @@ export function createConnectedServiceSwitchDeferralQueue(
     const executePendingSwitch = async (
         pending: PendingSwitch,
         reason: ConnectedServiceSwitchDeferralCompletionReason,
-        acknowledgeBoundary: () => void,
+        acknowledgeBoundary: (() => void) | undefined,
+        heldAdmission?: SessionRunnerRestartAdmissionRelease,
     ): Promise<void> => {
         if (pending.settled || pending.executing || pending.executionCancellation.signal.aborted) return;
         // Claim execution synchronously, before the first await, so concurrent terminal events (or a
         // cancellation racing a terminal event) cannot both pass the guard and double-invoke runSwitch.
         pending.executing = true;
         try {
-            pending.selectedResult = await pending.runSwitch(pending.executionCancellation.signal, acknowledgeBoundary);
+            const signal = heldAdmission
+                ? AbortSignal.any([pending.executionCancellation.signal, heldAdmission.signal])
+                : pending.executionCancellation.signal;
+            pending.selectedResult = await pending.runSwitch(signal, acknowledgeBoundary, heldAdmission);
             pending.effectApplied = true;
             if (pending.settled) return;
             admitPendingEvent(pending, {
@@ -366,7 +391,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         const target = 'kind' in input.target ? input.target : normalizeTarget(input.target);
         const pendingBySessionId = pendingFor(target);
         const pending = pendingBySessionId.get(sessionId);
-        if (!input.runnerHold && shouldRunImmediately(input)) {
+        if (!input.runnerHold && !pending?.runnerHold && shouldRunImmediately(input)) {
             return await input.runSwitch(input.signal);
         }
         if (pending?.runnerHold && input.runnerHold && !pending.settled && !pending.executionCancellation.signal.aborted) {
@@ -448,15 +473,29 @@ export function createConnectedServiceSwitchDeferralQueue(
                     pending.selectedResult = pending.runnerHold?.receipt;
                     for (const request of pending.requests.splice(0)) request.resolve(pending.selectedResult);
                 },
-                apply: async (signal) => {
+                apply: async (signal, admission) => {
                     if (pending.settled || pending.executionCancellation.signal.aborted) throw switchCancelled();
                     pending.executing = true;
-                    return await pending.runSwitch(signal);
+                    const applied = await pending.runSwitch(signal, undefined, admission);
+                    // A planned account restart settles the model with the retiring runner.
+                    // If the runner remains, apply the model before releasing its input hold.
+                    const model = pendingModels.get(pending.sessionId);
+                    if (model && !admission.signal.aborted) {
+                        await executePendingSwitch(model, 'completed_at_boundary', undefined, admission);
+                    }
+                    return applied;
                 },
             });
             if (pending.settled) return;
             const acknowledged = pending.selectedResult !== undefined;
             pending.selectedResult = result;
+            pending.effectApplied = true;
+            admitPendingEvent(pending, {
+                type: 'connected_service_account_switch_deferral_completed',
+                policy: pending.policy,
+                reason: 'completed_at_boundary',
+            });
+            await pending.admissionTail.catch(() => undefined);
             settlePending(pending, 'resolve');
             if (acknowledged) await pending.runnerHold?.onSettledAfterAcknowledgement(result);
         } catch (error) {
@@ -464,6 +503,11 @@ export function createConnectedServiceSwitchDeferralQueue(
             const acknowledged = pending.selectedResult !== undefined;
             settlePending(pending, 'reject', error);
             if (acknowledged) await pending.runnerHold?.onSettledAfterAcknowledgement(error);
+        } finally {
+            const model = pendingModels.get(pending.sessionId);
+            if (model && !pendingAccounts.has(pending.sessionId) && !isTurnInFlight(pending.sessionId)) {
+                await executePendingSwitch(model, 'completed_at_boundary', undefined);
+            }
         }
     };
 
@@ -492,8 +536,9 @@ export function createConnectedServiceSwitchDeferralQueue(
             return;
         }
         state.inFlight = false;
-        const entry = pendingAccounts.get(sessionId);
-        const account = entry?.runnerHold ? undefined : entry;
+        const account = pendingAccounts.get(sessionId);
+        // The receiving runner owns the boundary for both choices while an account hold is active.
+        if (account?.runnerHold) return;
         const model = pendingModels.get(sessionId);
         if ((!account && !model) || account?.executing || model?.executing) return;
 

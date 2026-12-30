@@ -58,6 +58,7 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
   waitForChildTurns?: (signal: AbortSignal, admission: PlannedRunnerRestartSignalAdmission, acknowledgeBoundary?: () => void) =>
     Promise<PlannedRunnerRestartSignalGateResult>;
   /** Once ready, receiving admission remains closed through capture, the final check and the signal. */
+  heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease;
   prepareSignal?: (signal: AbortSignal, acknowledgeForegroundWait: () => void) => Promise<SessionRunnerRestartAdmissionRelease | null>;
   reason?: string;
   hasKnownRuntimeAuthRecovery?: () => boolean;
@@ -250,10 +251,10 @@ export async function requestPlannedRunnerRestart(
       return trackedWitnessIsCurrent();
     };
     let signalResult: PlannedRunnerRestartSignalResult = { status: 'skipped_stale_owner' };
-    let releaseSignalAdmission: SessionRunnerRestartAdmissionRelease | undefined;
+    let releaseSignalAdmission = params.heldRunnerAdmission;
     let capturedRemainder: OwnerRemainderCapture | undefined;
     const prepareReceivingAdmission = async (): Promise<boolean> => {
-      if (signal.aborted) {
+      if (signal.aborted || releaseSignalAdmission?.signal.aborted) {
         notSignaledReason = 'activity_in_progress';
         return false;
       }
@@ -290,13 +291,14 @@ export async function requestPlannedRunnerRestart(
     };
     const admission: PlannedRunnerRestartSignalAdmission = {
       // A ready receiving hold owns the foreground boundary for account switches.
-      holdsForegroundInput: () => params.deferral.kind === 'connected_service_switch'
+      holdsForegroundInput: () => (params.deferral.kind === 'connected_service_switch' || params.heldRunnerAdmission !== undefined)
         && releaseSignalAdmission !== undefined && !releaseSignalAdmission.signal.aborted,
       prepare: async () => await prepareReceivingAdmission() && await captureRemainder(),
       release: async () => {
-        const release = releaseSignalAdmission;
-        releaseSignalAdmission = undefined;
         capturedRemainder = undefined;
+        const release = releaseSignalAdmission;
+        if (release === params.heldRunnerAdmission) return;
+        releaseSignalAdmission = undefined;
         await release?.();
       },
     };
@@ -332,7 +334,7 @@ export async function requestPlannedRunnerRestart(
           }
           // Refresh and source-cutover requests have no connected-service deferral policy.
           // Read exact custody after every awaited probe; account switches retain their own policy.
-          const foreground = params.deferral.kind === 'none'
+          const foreground = params.deferral.kind === 'none' && !admission.holdsForegroundInput()
             ? resolveTrackedSessionRunnerActivity(params.tracked) : null;
           if (foreground) {
             notSignaledReason = foreground.reasonCode;
@@ -368,7 +370,9 @@ export async function requestPlannedRunnerRestart(
       });
     } finally {
       try {
-        if (signalResult.status === 'skipped_stale_owner') await releaseSignalAdmission?.();
+        if (signalResult.status === 'skipped_stale_owner' && releaseSignalAdmission !== params.heldRunnerAdmission) {
+          await releaseSignalAdmission?.();
+        }
       } finally {
         // The deferral queue retires its callback signal after applying a switch.
         // Once signalled, receiver retirement/completion owns the hold instead.
@@ -431,6 +435,8 @@ export async function requestPlannedRunnerRestart(
   try {
     if (params.deferral.kind === 'none') {
       selectedExecution = await runSwitch();
+    } else if (params.heldRunnerAdmission) {
+      selectedExecution = await runSwitch(params.deferral.signal);
     } else {
       selectedExecution = await params.deferral.turnDeferralQueue.requestSwitch({
         sessionId: params.sessionId,
@@ -476,7 +482,8 @@ export async function requestPlannedRunnerRestart(
     }
     return { signaled: true, completion };
   }
-  if (!signaled && notSignaledReason === 'turn_in_progress' && params.deferral.kind === 'connected_service_switch'
+  if (!signaled && !params.heldRunnerAdmission && notSignaledReason === 'turn_in_progress'
+    && params.deferral.kind === 'connected_service_switch'
     && (selected.foregroundBoundary ? await selected.foregroundBoundary
       : params.deferral.turnDeferralQueue.isTurnInFlight?.(params.sessionId))) {
     // A turn began between the boundary and the signal. The queue holds the request until that turn's boundary.
