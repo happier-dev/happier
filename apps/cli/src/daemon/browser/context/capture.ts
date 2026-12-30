@@ -255,6 +255,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
     return {
       lifecycleState: privacy?.lifecycleState ?? 'policyDenied' as const,
       disabledReason: facts.ok ? 'browser context blocked by source privacy' : 'browser context privacy unavailable',
+      ...(purpose === 'screenshot' && !facts.ok && facts.failure ? { failure: facts } : {}),
     };
   }
 
@@ -299,6 +300,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
   ): Extract<BrowserContextCaptureResult, { status: 'unavailable' }> {
     return {
       status: 'unavailable',
+      ...(failure.failure ? { failure: failure.failure } : {}),
       item: buildSidecarContextUnavailableItem({
         contextId: request.contextId,
         sourceViewId: request.viewId,
@@ -342,6 +344,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
       if (!isOwner(request)) return { status: 'denied' };
       const denial = await admissionDenial(request, 'screenshot');
       if (denial) {
+        if ('failure' in denial && denial.failure) return unavailableSummary(request, 'browserDomSnapshotSummary', denial.failure);
         return { status: 'unavailable', item: buildSidecarContextUnavailableItem({
           contextId: request.contextId, sourceViewId: request.viewId, capturedAtMs: now(),
           navigationGeneration: request.navigationGeneration, kind: 'browserDomSnapshotSummary',
@@ -356,6 +359,7 @@ export function createBrowserContextCaptureService(input: Readonly<{
       }
 
       const privacy = await sourcePrivacyDenial(request, 'screenshot');
+      if (privacy?.failure) return unavailableSummary(request, 'browserDomSnapshotSummary', privacy.failure);
       if (privacy) return { status: 'unavailable', item: buildSidecarContextUnavailableItem({
         contextId: request.contextId, sourceViewId: request.viewId, capturedAtMs: now(),
         navigationGeneration: request.navigationGeneration, kind: 'browserDomSnapshotSummary', ...privacy,

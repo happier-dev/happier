@@ -5,6 +5,7 @@ import { RenderStyleObservationResultV1Schema, RenderStyleObservationV1Schema, t
 import { collectFixedRenderStyles } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
 import { logger } from '@/ui/logger';
 
+import { browserCdpOperationFailure } from '../../automation/cdpOperationFailure';
 import type { BrowserContextCaptureScope, BrowserContextSource, BrowserContextSourceSelectedElementResult, BrowserContextSourceTargetRef } from '../capture';
 import type { BrowserScreenshotCaptureGeometry } from '../../sidecar/context/capture';
 import type { SurfaceInputControl } from '../../../surfaces/inputControl';
@@ -55,6 +56,20 @@ const CAPTURE_FAILED = {
     ok: false as const,
     reason: 'capture_failed' as const,
 } satisfies Readonly<{ ok: false; reason: 'capture_failed' }>;
+
+function screenshotOperationFailure(scope: BrowserContextCaptureScope, error?: unknown) {
+    const { errorCode } = browserCdpOperationFailure(scope, error);
+    if (errorCode !== 'user_canceled' && errorCode !== 'timed_out') return;
+    return {
+        ...CAPTURE_FAILED,
+        disabledReason: errorCode === 'user_canceled' ? 'Screenshot capture was canceled.' : 'Screenshot capture timed out.',
+        failure: {
+            errorCode,
+            failureCause: projectActionFailureCauseV1({ code: errorCode }, 'browser.context.captureScreenshot', { allowUnknownErrorCode: true }),
+            retryable: false,
+        },
+    };
+}
 
 function record(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
@@ -235,8 +250,8 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                 const masking = await readMasking(handle, view);
                 const blocked = purpose === 'screenshot' ? masking.hasSensitiveScreenshotContent : masking.hasSensitiveFields;
                 return { ok: true, privacyState: blocked ? 'sensitiveFieldsPresent' : null };
-            } catch {
-                return CAPTURE_FAILED;
+            } catch (error) {
+                return (purpose === 'screenshot' ? screenshotOperationFailure(view, error) : undefined) ?? CAPTURE_FAILED;
             }
         },
         async capturePage(view) {
@@ -353,12 +368,12 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
                     })()`, view).catch(() => undefined)));
                     if (styles.success) designStyles = styles.data;
                 }
-            } catch {
-                return CAPTURE_FAILED;
+            } catch (error) {
+                return screenshotOperationFailure(view, error) ?? CAPTURE_FAILED;
             }
-            if (!pngBase64) return CAPTURE_FAILED;
-
-            if (signal?.aborted || input.resolveInputControl?.(view)?.isObservationHeld()) return CAPTURE_FAILED;
+            const failure = screenshotOperationFailure(view);
+            if (failure) return failure;
+            if (!pngBase64 || input.resolveInputControl?.(view)?.isObservationHeld()) return CAPTURE_FAILED;
             const written = await input.screenshotMediaWriter.write({
                 browserSessionId: view.browserSessionId,
                 viewId: view.viewId,

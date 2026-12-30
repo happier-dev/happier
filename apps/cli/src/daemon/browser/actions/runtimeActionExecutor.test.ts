@@ -33,6 +33,8 @@ import { createDaemonControlApp } from '../../controlServer';
 import { accountSettingsParse, ActionIdSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DaemonBrowserViewListResponseV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { createDeferred } from '@/testkit/async/deferred';
 
 type BrowserDaemonRuntimeActionExecutorModule = Readonly<{
   createBrowserDaemonRuntimeActionExecutor?: (input: Readonly<{
@@ -90,6 +92,71 @@ it('fails the Agent screenshot Action when its own Session has no page with that
     { browserSessionId: 'owning_session', viewId: 'missing_page' },
     { surface: 'agent', authority: 'account_automation', defaultSessionId: 'owning_session', bypassApprovals: true },
   )).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+});
+
+it.each([
+  { surface: 'cli', wholePage: false, errorCode: 'user_canceled' },
+  { surface: 'agent', wholePage: true, errorCode: 'user_canceled' },
+  { surface: 'ui', wholePage: true, errorCode: 'timed_out' },
+] as const)('settles $surface screenshot capture as $errorCode and keeps the original tab geometry', async ({ surface, wholePage, errorCode }) => {
+  const started = createDeferred<void>();
+  const controller = new AbortController();
+  const original = { width: 713, height: 300, x: 12, y: 120 };
+  let geometry = { ...original };
+  let focusEmulated = false;
+  let captureDeadline: number | undefined;
+  const deadlineAtMs = errorCode === 'timed_out' ? Date.now() + 60_000 : undefined;
+  const context = createBrowserContextRoutes({
+    ownerAccountId: 'owner',
+    resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+    source: createCdpBrowserContextSource({
+      resolveView: () => ({ targetId: 'target', sessionId: 'cdp_session' }),
+      screenshotMediaWriter: { write: async () => { throw new Error('Canceled screenshots must not be written'); } },
+      transport: { async dispatchPageCommand({ method, params, signal, deadlineMs }) {
+        if (method === 'DOMSnapshot.captureSnapshot') return snapshotReadBoundaryFixture({ method, params });
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          focusEmulated = params?.enabled === true;
+          return {};
+        }
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.expression);
+          if (expression.includes('innerWidth')) {
+            return { result: { value: { ...geometry, documentHeight: 900, timeOrigin: 1, hidden: true } } };
+          }
+          const position = /\}\)\((\d+), (\d+)\)/u.exec(expression);
+          if (position) {
+            geometry = { ...geometry, x: Number(position[1]), y: Number(position[2]) };
+            return { result: { value: true } };
+          }
+        }
+        if (method === 'Page.getLayoutMetrics') return { cssContentSize: { x: 0, y: 0, width: 713, height: 900 } };
+        if (method === 'Page.captureScreenshot') {
+          captureDeadline = deadlineMs;
+          if (!signal) throw new Error('The caller lifetime did not reach CDP');
+          const waiting = new Promise<never>((_, reject) => signal.addEventListener('abort', () => {
+            reject(new DOMException('CDP request aborted', 'AbortError'));
+          }, { once: true }));
+          started.resolve();
+          return waiting;
+        }
+        throw new Error(`Unexpected CDP command ${method}`);
+      } },
+    }),
+  });
+  const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+    runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({ context, featureGate: allowAllBrowserGate() }),
+  }));
+  const options = { surface, authority: 'account_automation' as const, defaultSessionId: 'owning_session',
+    bypassApprovals: true, signal: controller.signal, deadlineAtMs };
+  const pending = executor.execute('browser.context.captureScreenshot',
+    { browserSessionId: 'owning_session', viewId: 'view', wholePage }, options);
+  await Promise.race([started.promise, pending.then(result => { throw new Error(`Action settled before capture: ${JSON.stringify(result)}`); })]);
+  if (wholePage) expect(geometry).toMatchObject({ x: 0, y: 0 });
+  controller.abort(deadlineAtMs === undefined ? undefined : new RpcError('RPC request timed out', MACHINE_RPC_TIMEOUT_ERROR_CODE));
+  await expect.soft(pending).resolves.toMatchObject({ ok: false, errorCode, failureCause: { errorCode } });
+  expect(captureDeadline).toBe(deadlineAtMs);
+  expect(geometry).toEqual(original);
+  expect(focusEmulated).toBe(false);
 });
 
 type ActionContext = RpcActionExecutorContext;

@@ -138,13 +138,27 @@ describe('managed browser live Session execution', () => {
             expect(runtime.ok, JSON.stringify(runtime)).toBe(true);
             if (!runtime.ok || !runtime.contextCapture) throw new Error('Managed browser runtime unavailable');
             const capture = runtime.contextCapture;
+            const captureCancellation = new AbortController();
+            const cancellableCapture = {
+                ...capture,
+                transport: {
+                    ...capture.transport,
+                    dispatchPageCommand(command: Parameters<typeof capture.transport.dispatchPageCommand>[0]) {
+                        const response = capture.transport.dispatchPageCommand(command);
+                        if (command.method === 'Page.captureScreenshot' && command.signal === captureCancellation.signal) {
+                            captureCancellation.abort();
+                        }
+                        return response;
+                    },
+                },
+            };
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(runtime.adapter);
             const inputControl = createSurfaceInputControl();
             const resolveInputControl = (target: { viewId: string }) =>
                 target.viewId.startsWith('agent_capture_') ? inputControl : undefined;
             const contextRoutes = createBrowserContextRoutes({ ownerAccountId: 'live_machine',
-                source: createSidecarCdpBrowserContextSource({ contextCapture: capture, workingDirectory: profileRoot,
+                source: createSidecarCdpBrowserContextSource({ contextCapture: cancellableCapture, workingDirectory: profileRoot,
                     screenshotMediaStorage: 'daemon', pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
                     resolveInputControl }),
                 resolveInputControl,
@@ -262,8 +276,8 @@ describe('managed browser live Session execution', () => {
                 const agentView = { ...view, viewId: `agent_capture_${width}` };
                 const context = { defaultSessionId: view.browserSessionId };
                 const generation = () => capture.getNavigationState?.(agentView)?.navigationGeneration ?? 0;
-                const captureImage = (wholePage?: boolean) => execute({
-                    actionId: 'browser.context.captureScreenshot', context,
+                const captureImage = (wholePage?: boolean, signal?: AbortSignal) => execute({
+                    actionId: 'browser.context.captureScreenshot', context: { ...context, signal },
                     input: { ...agentView, navigationGeneration: generation(), contextId: `screenshot_${++request}`,
                         ...(wholePage ? { wholePage } : {}) },
                 });
@@ -313,6 +327,14 @@ describe('managed browser live Session execution', () => {
                     expect(await evaluate(view.browserSessionId, geometry, agentView.viewId)).toMatchObject({
                         result: { value: { width, height, x: 0, y: 120 } },
                     });
+                    if (width === 361) {
+                        await expect(captureImage(true, captureCancellation.signal)).rejects.toMatchObject({
+                            rpcErrorCode: 'user_canceled', failureCause: { errorCode: 'user_canceled' },
+                        });
+                        expect(await evaluate(view.browserSessionId, geometry, agentView.viewId)).toMatchObject({
+                            result: { value: { width, height, x: 0, y: 120 } },
+                        });
+                    }
                     await evaluate(view.browserSessionId, `new IntersectionObserver((entries, observer) => {
                         if (!entries[0].isIntersecting) return;
                         document.querySelector('input[type=password]').value = 'fixture-password';

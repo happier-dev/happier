@@ -776,6 +776,10 @@ password, or other protected field still blocks capture, including protected
 content loaded during the whole-page walk. Use matching 0.3 development
 daemon and Action readers for the expanded result.
 
+Visible and whole-page screenshot Actions restore any capture-related changes to
+the tab before returning `user_canceled` or `timed_out`. The screenshot uses the
+containing Action's deadline when supplied and otherwise relies on caller cancellation.
+
 Confidential Browser fill admits the person's private choice once at the Action continuation
 owner. Material delivery and Browser preparation consume that admission without rechecking
 `present_user`; the approval/current-field proof, Account and Home binding, observation hold,

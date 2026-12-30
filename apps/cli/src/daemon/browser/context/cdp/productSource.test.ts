@@ -136,7 +136,9 @@ describe('sidecar cdp browser context source (production wiring)', () => {
             ]);
             controller.abort();
             screenshot.resolve({ data: pngBase64 });
-            await pending;
+            await expect(pending).rejects.toMatchObject({
+                rpcErrorCode: 'user_canceled', failureCause: { errorCode: 'user_canceled' },
+            });
             expect.soft(await readdir(workingDirectory)).toEqual([]);
             expect.soft(cdpSignal).toBe(controller.signal);
             expect(await capture('active_annotation')).toMatchObject({
