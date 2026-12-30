@@ -158,7 +158,7 @@ import {
     resolveWorkflowProblemPresentation,
     type WorkflowProblemPresentation,
 } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { readWorkflowInvocationId, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
+import { readWorkflowInvocationAttempt, readWorkflowInvocationId, readWorkflowRunId } from '@/sync/domains/workflows/workflowRunRoute';
 import { useOpenProject } from '@/components/projects/useOpenProject';
 import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { readManagedMachineNameReference } from '@/utils/sessions/machineDisplayNames';
@@ -489,10 +489,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const sidePanesAvailable = useDetailsPaneAvailable();
     const detailsPaneAvailable = sidePanesAvailable && props.embedded !== true;
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
-        editFailedStep?: string | string[]; try?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
+        invocationAttempt?: string | string[]; editFailedStep?: string | string[]; try?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
     const runId = props.runId ?? readWorkflowRunId(firstParam(params.runId));
     const routeTarget = props.routeTarget ?? runId;
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
+    const requestedInvocationAttempt = readWorkflowInvocationAttempt(params.invocationAttempt);
     const editFailedStep = readWorkflowFailedStepEditIntent(params);
     const reviewOverview = readWorkflowReviewOverviewIntent(params);
     const exactServerId = firstParam(params.serverId);
@@ -1525,6 +1526,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const selectedInvocation = selectedInvocationId === null
         ? null
         : allInvocations.find((entry) => entry.id === selectedInvocationId) ?? null;
+    const invalidReviewAddress = requestedInvocationAttempt !== undefined && (
+        requestedInvocationId === null || requestedInvocationAttempt === null
+        || (selectedInvocation?.id === requestedInvocationId && selectedInvocation.attempt !== requestedInvocationAttempt)
+    );
     const selectedInvocationContentRevision = selectedInvocation?.contentRevision ?? null;
     const selectedInvocationLifecycle = selectedInvocation?.lifecycle ?? null;
     const selectedEvidence = selectedInvocationId === null ? undefined : invocationEvidenceById.get(selectedInvocationId);
@@ -1676,7 +1681,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }, [activeAccountScope, isContentIdentityCurrent]);
 
     React.useEffect(() => {
-        if (!activelyViewed || runId === null || selectedInvocationId === null) return;
+        if (!activelyViewed || runId === null || selectedInvocationId === null || invalidReviewAddress) return;
         if (loadState === 'loading' && summary !== null && isTerminalWorkflowRunState(summary.state)
             && summary.heldCount === 0 && !summary.invocationAttentionRequired) return;
         const requestIdentity = contentIdentity;
@@ -1757,7 +1762,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             controller.abort();
             retirement.dispose();
         };
-    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, historyOnly, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, selectedInvocationLifecycle, summary?.machineId, summary?.revision, summary?.state]);
+    }, [accountLifetime, accountScopeKey, activelyViewed, contentIdentity, historyOnly, invalidReviewAddress, invocationInvalidationToken, isContentIdentityCurrent, loadAttempt, loadState, settleExactInvocation, runId, selectedInvocationId, selectedInvocationContentRevision, selectedInvocationLifecycle, summary?.machineId, summary?.revision, summary?.state]);
 
     // One owner decides the haptic and its visible twin together, so a device
     // can never buzz for a completion the screen did not show.
@@ -2950,7 +2955,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         anchorRef: runAgainAnchorRef,
     });
 
-    if (runId === null) {
+    if (runId === null || invalidReviewAddress) {
         return (
             <RunStateFrame embedded={props.embedded === true}>
                 <View style={styles.centered}><SurfaceStateCard

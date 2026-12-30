@@ -199,6 +199,8 @@ function WorkflowDetailAdapter(props: DetailBodyProps) {
           runId={props.focus.id}
           serverId={props.focus.serverId}
           invocationId={props.focus.invocationId}
+          invocationAttempt={props.focus.invocationAttempt}
+          reviewOverview={props.focus.reviewOverview}
           pageRoute={props.pageRoute}
           onClose={props.onClose}
         />
@@ -423,6 +425,8 @@ const InboxRunDetail = React.memo(function InboxRunDetail(
     runId: string;
     serverId: string;
     invocationId?: string;
+    invocationAttempt?: string;
+    reviewOverview?: true;
     pageRoute: string;
     onClose: () => void;
   }>,
@@ -442,6 +446,8 @@ const InboxRunDetail = React.memo(function InboxRunDetail(
       runId={props.runId}
       serverId={props.serverId}
       invocationId={props.invocationId ?? null}
+      invocationAttempt={props.invocationAttempt}
+      reviewOverview={props.reviewOverview}
       pathname={props.pageRoute}
       visible
       navigation={navigation}

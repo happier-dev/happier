@@ -152,6 +152,7 @@ function createModel(options: Readonly<{
     automationRunRows?: readonly WorkflowRunRow[];
     automationServerId?: string;
     /** The step a run's summary says waits, with its lane. */
+    heldCount?: number;
     heldStep?: Readonly<{ invocationId: string; attempt?: string; label: string; laneLabel?: string }>;
     /** Rows other owners contribute to the canonical item model (Discussion mentions, notices). */
     extraItems?: readonly InboxItem[];
@@ -188,7 +189,7 @@ function createModel(options: Readonly<{
             attentionRequired: (options.heldStep !== undefined && id === 'library-run') || options.runStates?.[id] === 'waiting_for_review',
             invocationAttentionRequired: (options.heldStep !== undefined && id === 'library-run') || options.runStates?.[id] === 'waiting_for_review',
             updatedAt: '2026-09-30T11:54:00.000Z',
-            ...(options.heldStep && id === 'library-run' ? { heldStep: options.heldStep } : {}),
+            ...(options.heldStep && id === 'library-run' ? { heldStep: options.heldStep, heldCount: options.heldCount } : {}),
         }), null)) : [],
         automationRuns: options.automationRunRows ?? [],
         automationServerId: options.automationServerId ?? serverId,
@@ -502,24 +503,30 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(workflowRetry).not.toHaveBeenCalled();
     });
 
-    it.each([false, true])('keeps the exact Run and Home through mobile and wide navigation (held=%s)', async (held) => {
+    it.each([0, 1, 2])('opens the addressed Run from Inbox with %s holds on mobile and wide layouts', async (heldCount) => {
         const { InboxContent } = await import('./InboxContent');
-        const model = createModel(held ? { heldStep: { invocationId: 'held/step', attempt: '1', label: 'Review' } } : {});
+        const { createInboxItemRoute, readInboxItemFocus } = await import('./inboxItemFocus');
+        const model = createModel(heldCount ? { heldCount, heldStep: { invocationId: 'held/step', attempt: '1', label: 'Review' } } : {});
         const hosted = { ...model, workflowAttention: { ...model.workflowAttention, serverId: 'server-a' } };
         const routes: string[] = [];
         for (const width of [390, 1440]) {
             viewport.width = width;
             const selected: InboxItemFocus[] = [];
-            const screen = await renderScreen(<InboxContent model={hosted} view={held ? "needs_you" : "updates"}
+            const screen = await renderScreen(<InboxContent model={hosted} view={heldCount ? "needs_you" : "updates"}
                 {...(width > 390 ? { onSelectItem: (focus: InboxItemFocus) => selected.push(focus) } : {})} />);
             await screen.pressByTestIdAsync('inbox.run.library-run');
             await vi.waitFor(() => expect(width === 390 ? routerPush.mock.calls.length : selected.length).toBeGreaterThan(0));
+            if (width > 390) {
+                const { item, invocationId, invocationAttempt, review } = createInboxItemRoute(selected[0]!).params;
+                expect(readInboxItemFocus(item, invocationId, undefined, invocationAttempt, review)).toEqual(selected[0]);
+            }
             const route = width === 390 ? String(routerPush.mock.calls.at(-1)?.[0]) : resolveInboxItemPageRoute(selected[0]!);
             routes.push(route);
             const url = new URL(route, 'https://app.test');
             expect(url.searchParams.get('serverId')).toBe('server-a');
-            expect(url.searchParams.get('invocationId')).toBe(held ? 'held/step' : null);
-            expect(url.searchParams.get('invocationAttempt')).toBe(held ? '1' : null);
+            expect(url.searchParams.get('invocationId')).toBe(heldCount === 1 ? 'held/step' : null);
+            expect(url.searchParams.get('invocationAttempt')).toBe(heldCount === 1 ? '1' : null);
+            expect(url.searchParams.get('review')).toBe(heldCount === 2 ? 'overview' : null);
             expect(readWorkflowRunTarget({ runId: decodeURIComponent(url.pathname.split('/').at(-1)!), ...Object.fromEntries(url.searchParams) }))
                 .toEqual({ kind: 'managed', runId: 'library-run' });
             await screen.unmount();

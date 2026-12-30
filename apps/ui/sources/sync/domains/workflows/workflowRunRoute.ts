@@ -1,6 +1,6 @@
 import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowDecimalV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
 export { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget };
@@ -137,6 +137,12 @@ export function readWorkflowRunId(value: unknown): string | null {
     if (value !== value.trim()) return null;
     const parsed = WorkflowRunIdV1Schema.safeParse(value);
     return parsed.success ? parsed.data : null;
+}
+
+/** An invocation link can omit the attempt. An invalid supplied attempt makes the address invalid. */
+export function readWorkflowInvocationAttempt(value: unknown): string | null | undefined {
+    if (value === undefined) return undefined;
+    return WorkflowDecimalV1Schema.safeParse(routeParam(value)).data ?? null;
 }
 
 export function readWorkflowInvocationId(value: unknown): string | null {

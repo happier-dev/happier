@@ -99,7 +99,7 @@ import { WorkflowRunScreen } from './WorkflowRunScreen';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 import { createExperimentRoute } from '@/components/experiments/experimentRoute';
 import { ExperimentTryDetails } from '@/components/experiments/ExperimentTryDetails';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunRoute, createWorkflowRunUpdateRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowEditorHostScreen';
 import { WorkflowEditorBody } from './WorkflowEditorBody';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -199,7 +199,7 @@ const startResponse = vi.hoisted(() => vi.fn());
 const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), setParams: vi.fn<(params: Record<string, unknown>) => void>() }));
-const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string; try?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
+const routeState = vi.hoisted((): { runId: string; invocationId?: string; invocationAttempt?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string; try?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 // Per-Action transport replies. The real detail client still parses every reply.
@@ -1148,6 +1148,7 @@ beforeEach(async (context) => {
     routeState.runId = '11111111-1111-4111-8111-111111111111';
     occurrenceDetailRequests.length = 0;
     routeState.invocationId = undefined;
+    routeState.invocationAttempt = undefined;
     routeState.serverId = undefined;
     routeState.runAgain = undefined;
     workspaceRoute.pathname = '/';
@@ -1844,6 +1845,49 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByType(WorkflowReviewCard).props.waitIdentity).toMatchObject({
             waitingLabel: `acme/widgets #17 · contributor · ${headSha}`, allowWithdraw: false,
         });
+    });
+
+    it('opens the original scheduled question from an old notice while a second Run waits', async () => {
+        const origin = { kind: 'automation' as const, automationId: 'morning-digest-trigger' };
+        const december = createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded', workflowCustodyState: 'settled', origin });
+        const january = createWorkflowRunSummaryFixture({ id: '22222222-2222-4222-8222-222222222222', state: 'waiting_for_review', workflowCustodyState: 'settled', origin, availability: { cancel: true } });
+        const answered = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', runId: december.id, parentRecordId: '55555555-5555-4555-8555-555555555555', sequence: '1', lifecycle: 'completed' });
+        const waiting = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444', runId: january.id, parentRecordId: '55555555-5555-4555-8555-555555555555', sequence: '1', lifecycle: 'waiting_for_review' });
+        const definition = createWorkflowDefinitionFixture({ defaults: {}, blocks: [{ kind: 'wait', id: 'confirm',
+            document: { text: 'Which lead?', references: [], attachments: [] }, result: { kind: 'text' } }] });
+        const open = async (run: typeof december, index: typeof answered, attempt: string) => {
+            const route = createWorkflowRunUpdateRoute({ runId: run.id, updateKind: 'review_required',
+                review: { invocationId: index.id, attempt } }, servedHomeId);
+            const url = new URL(route, 'https://app.test');
+            routeState.runId = decodeURIComponent(url.pathname.split('/').at(-1)!);
+            routeState.serverId = url.searchParams.get('serverId') ?? undefined;
+            routeState.invocationId = url.searchParams.get('invocationId') ?? undefined;
+            routeState.invocationAttempt = url.searchParams.get('invocationAttempt') ?? undefined;
+            const detail = { index, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: index.attempt, logicalInvocationRecordId: index.id,
+                invocationPath: { blockId: 'confirm', scope: [] }, resultContract: { kind: 'text' }, wait: {},
+                ...(index.lifecycle === 'completed' ? { result: 'December answer' } : {}),
+            }) };
+            detailActions.getInvocation.mockResolvedValue({ invocation: detail });
+            const root = createWorkflowInvocationIndexFixture({ id: '55555555-5555-4555-8555-555555555555', runId: run.id });
+            keyInvocationReads([root, index]);
+            const { origin: _directOrigin, ...context } = ACCEPTED_CONTEXT;
+            const acceptedContext = WorkflowRunGetResultV1Schema.shape.acceptedContext.parse({ ...context, startedBy: 'trigger', source: origin });
+            return renderRunScreen({ run, definition, acceptedContext, invocations: [root, index], invocationDetails: [detail] });
+        };
+        const current = await open(january, waiting, waiting.attempt);
+        await vi.waitFor(() => expect(current.findAllByType(WorkflowReviewCard)).toHaveLength(1));
+        expect(current.findByType(WorkflowReviewCard).props.readOnly).toBe(false);
+        await current.unmount();
+
+        const old = await open(december, answered, answered.attempt);
+        await vi.waitFor(() => expect(old.getTextContent()).toContain('December answer'));
+        expect(old.findByTestId('workflow-review-use')).toBeNull();
+        await old.unmount();
+
+        const wrongAttempt = await open(january, waiting, '1');
+        await vi.waitFor(() => expect(wrongAttempt.findByTestId('workflow-run-unavailable')).not.toBeNull());
+        expect(wrongAttempt.findByTestId('workflow-review-use')).toBeNull();
     });
 
     it('pairs a held Wait-for-you with stopping the run, the decision its prompt offers (U8 R4 A2)', async () => {

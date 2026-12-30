@@ -95,15 +95,16 @@ function InboxWorkflowRunRow(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { item, serverId } = props;
-    const held = item.row.summary?.heldStep;
-    const permissionSessionId = held?.kind === 'child_session_permission' ? held.sessionId : null;
+    const summary = item.row.summary;
+    const focus = serverId === null ? null : resolveInboxWorkflowRunFocus(serverId, item.runId, summary?.heldStep, summary?.heldCount);
+    const permissionSessionId = focus?.kind === 'session' ? focus.id : null;
     const open = () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime || !selectActiveServerAccountScopeForServer(lifetime.scope, serverId)) return;
-        const focus = resolveInboxWorkflowRunFocus(lifetime.scope.serverId, item.runId, held);
-        props.openItem(focus, resolveInboxItemPageRoute(focus));
+        if (!focus) return;
+        const destination = { ...focus, serverId: lifetime.scope.serverId };
+        props.openItem(destination, resolveInboxItemPageRoute(destination));
     };
-    const summary = item.row.summary;
     const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null;
     // Only a Run that still waits is reviewed; a stopped or finished one is opened, and says which by its
     // own state mark (the same ended glyph the Run page draws), never the hold's hand (DESIGN-14 D8).
