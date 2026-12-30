@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,11 +19,9 @@ function readProtocolExports(): Record<string, PackageExportTarget | null> {
 }
 
 describe('Protocol package runtime contracts', () => {
-    it('keeps external Action response limits under one browser-safe owner', async () => {
-        const [api, limits] = await Promise.all([
-            import('@happier-dev/protocol/actions/externalActionApi'),
-            import('@happier-dev/protocol/actions/externalActionLimits'),
-        ]);
+    it('keeps external Action response limits under one browser-safe owner', () => {
+        const api = requireFromTest('@happier-dev/protocol/actions/externalActionApi') as typeof import('@happier-dev/protocol/actions/externalActionApi');
+        const limits = requireFromTest('@happier-dev/protocol/actions/externalActionLimits') as typeof import('@happier-dev/protocol/actions/externalActionLimits');
         expect(api.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
             .toBe(limits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
         expect(api.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
@@ -49,13 +47,10 @@ describe('Protocol package runtime contracts', () => {
         }
     });
 
-    it('emits current Follow, permission, and Board helpers through their declared public entrypoints', async () => {
-        // Vitest aliases workspace imports to source. Load the export-map targets
-        // directly to exercise what built-package consumers actually receive.
-        const [protocol, board] = await Promise.all([
-            import(pathToFileURL(requireFromTest.resolve('@happier-dev/protocol')).href),
-            import(pathToFileURL(requireFromTest.resolve('@happier-dev/protocol/sessions/board')).href),
-        ]);
+    it('emits current Follow, permission, and Board helpers through their declared public entrypoints', () => {
+        // Use the native loader so the built entrypoints bypass Vitest's source transform.
+        const protocol = requireFromTest('@happier-dev/protocol') as typeof import('@happier-dev/protocol');
+        const board = requireFromTest('@happier-dev/protocol/sessions/board') as typeof import('@happier-dev/protocol/sessions/board');
         expect(protocol.buildSessionFollowSourceKeyPrepareRequestV1).toBeTypeOf('function');
         expect(protocol.pluginPermissionSubjectsEqualV1).toBeTypeOf('function');
         expect(board.bindSessionBoardMutationRequestV1).toBeTypeOf('function');

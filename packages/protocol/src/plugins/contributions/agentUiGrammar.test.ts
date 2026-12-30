@@ -430,17 +430,12 @@ describe('public Agent UI authoring grammar', () => {
 });
 
 describe('Agent UI grammar in the full public Manifest projection', () => {
-  it('keeps shared identifiers, setting references, and dialogs concrete in both dialects', () => {
-    const projections: { schema: ReturnType<typeof createPluginManifestJsonSchemaV2>;
-      dialect: 'draft-07' | 'draft-2020-12' }[] = [
-      { schema: createPluginManifestJsonSchemaV2(), dialect: 'draft-2020-12' },
-    ];
-    for (const target of ['draft-7', 'draft-2020-12'] as const) {
-      projections.push({
-        schema: zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target }),
-        dialect: target === 'draft-7' ? 'draft-07' : 'draft-2020-12',
-      });
-    }
+  const projections = [
+    { name: 'public manifest', dialect: 'draft-2020-12', create: createPluginManifestJsonSchemaV2 },
+    { name: 'draft-07', dialect: 'draft-07', create: () => zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target: 'draft-7' }) },
+    { name: 'draft-2020-12', dialect: 'draft-2020-12', create: () => zodSchemaToJsonSchemaObject(PluginManifestV2Schema, { target: 'draft-2020-12' }) },
+  ] as const;
+  it.each(projections)('keeps shared identifiers, setting references, and dialogs concrete in $name', ({ name, dialect, create }) => {
     const manifestForDeclaration = (ui: unknown) => ({
       schemaVersion: 2, id: 'acme.grammar', version: '0.1.0', displayName: 'Grammar fixture',
       engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
@@ -450,40 +445,38 @@ describe('Agent UI grammar in the full public Manifest projection', () => {
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } }, ui,
       }] },
     });
-    for (const { schema, dialect } of projections) {
-      // Validate the real public graph rather than assuming where Zod places its aliases.
-      const validateManifest = compileProtocolJsonSchema(schema, dialect);
-      const validManifest = manifestForDeclaration(SUPPORTED_DECLARATION);
-      expect(PluginManifestV2Schema.safeParse(validManifest).success).toBe(true);
-      expect(validateManifest(validManifest)).toBe(true);
-      for (const scope of ['host', 'account', 'daemon']) {
-        const scopedManifest = manifestForDeclaration({
-          ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
-            payload: { sessionExtras: { ...SUPPORTED_DECLARATION.behavior.payload.sessionExtras,
-              settingKey: { scope, localId: 'experiments' } } } },
-        });
-        expect(PluginManifestV2Schema.safeParse(scopedManifest).success).toBe(true);
-        expect(validateManifest(scopedManifest)).toBe(true);
-      }
-      for (const candidate of [
-        { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior, descriptorId: '' } },
-        { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
-          payload: { sessionExtras: { outputKey: 'acmeMode', values: false } } } },
-        { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
-          payload: { sessionExtras: { outputKey: 'acmeMode', settingKey: { localId: 'experiments' } } } } },
-        { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
+    // Validate the real public graph rather than assuming where Zod places its aliases.
+    const validateManifest = compileProtocolJsonSchema(create(), dialect);
+    const validManifest = manifestForDeclaration(SUPPORTED_DECLARATION);
+    if (name === 'public manifest') expect(PluginManifestV2Schema.safeParse(validManifest).success).toBe(true);
+    expect(validateManifest(validManifest)).toBe(true);
+    for (const scope of ['host', 'account', 'daemon']) {
+      const scopedManifest = manifestForDeclaration({
+        ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
           payload: { sessionExtras: { ...SUPPORTED_DECLARATION.behavior.payload.sessionExtras,
-            settingKey: { scope: 'global', localId: 'experiments' } } } } },
-        { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
-          askUserQuestion: { dialogs: [{ dialogId: '' }] } } },
-        { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
-          askUserQuestion: { dialogs: [{}] } } },
-      ]) {
-        const invalidManifest = manifestForDeclaration(candidate);
-        expect(parse(candidate).success).toBe(false);
-        expect(PluginManifestV2Schema.safeParse(invalidManifest).success).toBe(false);
-        expect(validateManifest(invalidManifest)).toBe(false);
-      }
+            settingKey: { scope, localId: 'experiments' } } } },
+      });
+      if (name === 'public manifest') expect(PluginManifestV2Schema.safeParse(scopedManifest).success).toBe(true);
+      expect(validateManifest(scopedManifest)).toBe(true);
+    }
+    for (const candidate of [
+      { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior, descriptorId: '' } },
+      { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
+        payload: { sessionExtras: { outputKey: 'acmeMode', values: false } } } },
+      { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
+        payload: { sessionExtras: { outputKey: 'acmeMode', settingKey: { localId: 'experiments' } } } } },
+      { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
+        payload: { sessionExtras: { ...SUPPORTED_DECLARATION.behavior.payload.sessionExtras,
+          settingKey: { scope: 'global', localId: 'experiments' } } } } },
+      { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
+        askUserQuestion: { dialogs: [{ dialogId: '' }] } } },
+      { ...SUPPORTED_DECLARATION, behavior: { ...SUPPORTED_DECLARATION.behavior,
+        askUserQuestion: { dialogs: [{}] } } },
+    ]) {
+      const invalidManifest = manifestForDeclaration(candidate);
+      if (name === 'public manifest') expect(parse(candidate).success).toBe(false);
+      if (name === 'public manifest') expect(PluginManifestV2Schema.safeParse(invalidManifest).success).toBe(false);
+      expect(validateManifest(invalidManifest)).toBe(false);
     }
   });
 });
