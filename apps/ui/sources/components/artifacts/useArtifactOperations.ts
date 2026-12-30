@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -23,7 +24,7 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
 import { artifactRemovalWithdrawsPublicLink, describePublicLinkRemoval } from './confirmSelectedRemoval';
-import { artifactViewRoute, classifyArtifactViewKind, isArtifactProseDocument, type ArtifactBrowserArtifact } from './artifactBrowserModel';
+import { artifactViewRoute, classifyArtifactViewKind, isArtifactProseDocument, isArtifactTextDocument, opensInArtifactView, type ArtifactBrowserArtifact } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { presentArtifactActionFailure } from './artifactActionFailure';
@@ -65,8 +66,14 @@ export function canShareArtifact(artifact: ShareableArtifact | null): boolean {
         && (sharing.peopleSharingAllowed || sharing.publicLinkAllowed);
 }
 
-/** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
-export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableArtifact, anchor?: ShareSheetAnchor): void {
+/** A document, a page or a file can go out as a copy of one version; other kinds are shared whole. */
+function sharesOneVersion(artifact: DecryptedArtifact): boolean {
+    return opensInArtifactView(artifact) && (isArtifactTextDocument(artifact) || typeof artifact.body === 'object'
+        || isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header));
+}
+
+/** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. `shown`: the version on screen. */
+export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact): void {
     if (!canShareArtifact(target)) return;
     const header = target.rawHeader ?? target.header ?? {};
     const projectKey = readArtifactAccessCapabilities(target).isOwner ? header.projectKey : undefined;
@@ -74,6 +81,8 @@ export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableAr
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
         name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
         ...(target.revision ? { revision: target.revision } : {}),
+        ...(shown?.bodyVersion !== undefined && shown.body && sharesOneVersion(shown) ? { version: { artifact: shown, body: shown.body,
+            bodyVersion: shown.bodyVersion, latest: shown.bodyVersion === target.revision?.bodyVersion } } : {}),
         ...(isArtifactProseDocument(target) ? { readersComment: true } : {}),
         ...(typeof projectKey === 'string' ? { projectKey } : {}),
         ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });
@@ -103,12 +112,12 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const deletions = usePendingRows();
     const deleting = deletions.pending.size > 0;
     const { canRead, canEdit, canManage, canShare } = readArtifactOperationCapabilities(artifact);
-    const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor) => {
+    const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact) => {
         if (scope) shareArtifactFrom(scope, { ...target, ...(target.bodyVersion !== undefined
-            ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}) }, anchor);
+            ? { revision: { headerVersion: target.headerVersion, bodyVersion: target.bodyVersion } } : {}) }, anchor, shown);
     };
-    const share = (anchor?: ShareSheetAnchor) => {
-        if (artifact) shareArtifact(artifact, anchor);
+    const share = (anchor?: ShareSheetAnchor, shown?: DecryptedArtifact) => {
+        if (artifact) shareArtifact(artifact, anchor, shown);
     };
     const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>, compareFromBodyVersion?: number) => {
         const targetCanRead = target.isDecrypted !== false;

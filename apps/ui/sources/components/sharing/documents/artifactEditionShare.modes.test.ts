@@ -1,0 +1,222 @@
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactBlobStoredContentV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
+
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createArtifactReadBatchHttpResponse, createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { hashArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
+import { sealArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
+import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { storage } from '@/sync/domains/state/storage';
+import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { deriveContentPublicKey } from '@/sync/encryption/encryption';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createArtifactEditionShare } from './artifactEditionShare';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+beforeAll(loadSyncSingletonForTests);
+const initialState = storage.getState();
+afterEach(() => {
+    retireActiveServerAccountScopeLifetime();
+    resetRuntimeFetch();
+    invalidateAccountEncryptionModeCache();
+    storage.setState(initialState, true);
+    vi.restoreAllMocks();
+});
+
+const owner = 'edition-owner';
+const reader = 'edition-reader';
+const sourceId = 'versioned-source';
+const copyId = '4c0b9f1e-6d2a-4c57-9f3e-1f1d5a6b7c80';
+
+it.each([
+    { mode: 'plain', binary: false },
+    { mode: 'plain', binary: true },
+    { mode: 'e2ee', binary: false },
+    { mode: 'e2ee', binary: true },
+] as const)('opens the selected edition for another Account ($mode, binary=$binary)', async ({ mode, binary }) => {
+    const home = await upsertAndActivateServer({ serverUrl: `https://edition-${mode}-${binary}.test`, scope: 'tab' });
+    const homeId = `srv_edition_${mode}_${binary}`;
+    await setServerProfileIdentityForUrl(home.serverUrl, homeId);
+    const ownerSecret = new Uint8Array(32).fill(24);
+    const readerSecret = new Uint8Array(32).fill(17);
+    const currentness = async (accountId: string, secret: Uint8Array) => mode === 'plain' ? createPlainAccountEncryptionCurrentnessFixture()
+        : await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId, secret });
+    const [ownerMode, readerMode, recipient] = await Promise.all([currentness(owner, ownerSecret), currentness(reader, readerSecret),
+        mode === 'e2ee' ? makeSignedAccountResourceRecipient({ accountId: reader, homeId, recoverySecret: readerSecret }) : null]);
+    const classicalRecipient = makeClassicalAccountResourceRecipient(await deriveContentPublicKey(readerSecret));
+    const credentials = (sub: string, secret: Uint8Array) => ({
+        token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub })), 'base64url')}.signature`,
+        ...(mode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}),
+    });
+    const ownerCredentials = credentials(owner, ownerSecret);
+    const readerCredentials = credentials(reader, readerSecret);
+    let activeCredentials = ownerCredentials;
+    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async () => activeCredentials);
+    storage.setState({ settingsScope: { serverId: home.id, accountId: owner }, artifacts: {} });
+
+    let requestAccount = owner;
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => requestAccount, encryptionMode: mode });
+    const dataKey = new Uint8Array(32).fill(7);
+    const codec = mode === 'e2ee' ? new ArtifactEncryption(dataKey) : null;
+    const dataEncryptionKey = codec ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
+        dataKey, recipientPublicKey: await deriveContentPublicKey(ownerSecret), randomBytes: length => new Uint8Array(length).fill(31) }))
+        : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+    const blobs = new Map<string, ArtifactBlobStoredContentV1>();
+    const editions = await Promise.all([2, 3].map(async version => {
+        const bytes = Uint8Array.of(version, 28, 255);
+        const blobId = `f3d86e48-5552-4b66-af88-709c083bd13${version}`;
+        const body = binary ? { blobId, mime: 'application/pdf', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } : `Edition ${version}`;
+        if (binary) blobs.set(`${sourceId}/${blobId}`, await sealArtifactBinaryContent(bytes, mode, codec));
+        return { body, bytes, blobId, stored: codec ? await codec.encryptBody({ body }) : encodePlainArtifactStoredContent({ body }) };
+    }));
+    const [selected, head] = editions;
+    const header = { title: 'Release notes', mime: binary ? 'application/pdf' : 'text/markdown', sourcePath: '/private/report' };
+    boundary.replaceStoredRow({ id: sourceId, ownerAccountId: owner, encryptionMode: mode, access: 'owner',
+        dataEncryptionKey, header: codec ? await sealArtifactHeader(codec, sourceId, header, { ownerAccountId: owner }) : encodePlainArtifactStoredContent(header),
+        provenanceDataEncryptionKey: null, body: head!.stored,
+        headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3 });
+
+    const envelopes = new Map<string, ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number]>();
+    const shareRecord = createAccountKvHttpFixture();
+    const requests: string[] = [];
+    const uploadIds: string[] = [];
+    const openedSourceBlobs: string[] = [];
+    function recipientCensus(artifact: Artifact): ArtifactAccessRecipientCensusResponseV1 | null {
+        if (!recipient) return null;
+        const envelope = envelopes.get(artifact.id);
+        return { artifactId: artifact.id, ownerAccountId: owner, access: 'owner', encryptionMode: mode,
+            dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
+            provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
+            callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
+            recipients: boundary.readGrants(artifact.id).length ? [{ recipientAccountId: reader, ...recipient.projection,
+                contentKey: { status: 'available', accountSigningPublicKey: classicalRecipient.publicKey,
+                    contentPublicKey: encodeBase64(classicalRecipient.contentPublicKey),
+                    contentPublicKeySignature: encodeBase64(classicalRecipient.contentPublicKeySig) },
+                contentPublicKeyFingerprint: recipient.verified.bindingFingerprint, encryptedDataKey: envelope?.encryptedDataKey ?? null,
+                encryptedProvenanceDataKey: envelope?.encryptedProvenanceDataKey ?? null,
+                recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null,
+            }] : [],
+        };
+    }
+    function projectRecipientRead(artifact: Artifact, envelope: ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number]) {
+        return { ...artifact, access: 'view' as const, dataEncryptionKey: envelope.encryptedDataKey,
+            provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null,
+            provenance: envelope.encryptedProvenanceDataKey ? artifact.provenance : null };
+    }
+    setRuntimeFetch(async (url, init) => {
+        const target = new URL(String(url));
+        const path = target.pathname;
+        const method = init?.method ?? 'GET';
+        if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+        if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+        const bearer = new Headers(init?.headers).get('Authorization');
+        expect([`Bearer ${ownerCredentials.token}`, `Bearer ${readerCredentials.token}`]).toContain(bearer);
+        requestAccount = bearer === `Bearer ${ownerCredentials.token}` ? owner : reader;
+        requests.push(`${requestAccount}: ${method} ${path}`);
+        const kv = await shareRecord.handleFetch(target, init);
+        if (kv) return kv;
+        if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
+        if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 || path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)
+            return Response.json(requestAccount === owner ? ownerMode : readerMode);
+        if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
+        if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+
+        if (path === ARTIFACT_UPLOAD_PATH_V1 && method === 'POST') {
+            const frame = new Uint8Array(await new Response(init?.body).arrayBuffer());
+            const split = frame.indexOf(10);
+            const metadata = decodeArtifactUploadMetadataV1(frame.subarray(0, split));
+            if (metadata.kind !== 'create') throw new Error('Expected the new Artifact upload');
+            const content = encodeBase64(frame.subarray(split + 1));
+            expect(frame.length - split - 1).toBe(metadata.sizeBytes);
+            uploadIds.push(metadata.blobId);
+            blobs.set(`${metadata.artifactId}/${metadata.blobId}`, metadata.t === 'plain' ? { t: 'plain', v: content } : { t: 'encrypted', c: content });
+            return await boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                id: metadata.artifactId, kind: metadata.artifactKind, header: metadata.header, body: metadata.body,
+                dataEncryptionKey: metadata.dataEncryptionKey, provenance: metadata.provenance, provenanceDataEncryptionKey: metadata.provenanceDataEncryptionKey,
+            }) }) ?? Response.json({}, { status: 404 });
+        }
+        const matched = /^\/v1\/artifacts\/([^/]+)(\/.*)?$/.exec(path);
+        const id = matched?.[1];
+        const suffix = matched?.[2];
+        const row = id ? boundary.read(id) : null;
+        const readable = (id: string) => requestAccount === owner || boundary.readGrants(id).some(grant =>
+            grant.principal.kind === 'account' && grant.principal.accountId === requestAccount);
+        if (id && row && readable(id)) {
+            const envelope = envelopes.get(id);
+            if (id === sourceId && suffix === '/revisions/2') return Response.json({ bodyVersion: 2, body: selected!.stored,
+                createdAt: 2, sizeBytes: decodeBase64(selected!.stored).length });
+            if (suffix?.startsWith('/blobs/')) {
+                const blobId = suffix.slice('/blobs/'.length);
+                if (id === sourceId) openedSourceBlobs.push(blobId);
+                const content = blobs.get(`${id}/${blobId}`);
+                return content ? Response.json({ blobId, content }) : Response.json({ error: 'not_found' }, { status: 404 });
+            }
+            if (recipient && suffix === '/access/recipients' && requestAccount === owner) return Response.json(recipientCensus(row));
+            if (recipient && suffix === '/access/key-envelopes' && requestAccount === owner) {
+                const input = JSON.parse(String(init?.body)) as ArtifactRecipientKeyEnvelopeCommitInputV1;
+                const entry = input.recipientKeyEnvelopes.find(item => item.recipientAccountId === reader);
+                if (!entry || !boundary.readGrants(id).length) throw new Error('Expected a key envelope for the admitted recipient');
+                envelopes.set(id, entry);
+                return Response.json({ appliedRecipientAccountIds: [reader], skippedRecipientAccountIds: [] });
+            }
+            if (mode === 'e2ee' && !suffix && requestAccount === reader && envelope)
+                return Response.json(projectArtifactBoundaryReadRow(projectRecipientRead(row, envelope)));
+        }
+        if (mode === 'e2ee' && path === '/v1/artifacts/read')
+            return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => {
+                const artifact = boundary.read(artifactId);
+                if (!artifact || !readable(artifactId)) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+                if (requestAccount === owner) return { artifactId, ok: true, artifact, recipientCensus: recipientCensus(artifact) };
+                const envelope = envelopes.get(artifactId);
+                if (!envelope) return { artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
+                return { artifactId, ok: true, artifact: projectRecipientRead(artifact, envelope), recipientCensus: null };
+            });
+        return await boundary.handle(path, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
+    });
+
+    const actionContext = (accountId: string) => ({ surface: 'ui', authority: 'present_user', serverId: home.id, expectedAccountId: accountId } as const);
+    const share = createArtifactEditionShare({ artifactId: sourceId, bodyVersion: 2, shown: { title: header.title, header }, copyId, scope: { serverId: home.id, accountId: owner } });
+    const result = await share.share({ recipients: [{ kind: 'account', accountId: reader }], signedInLink: false });
+    expect(result, JSON.stringify({ result, requests })).toMatchObject({ kind: 'shared' });
+    expect(boundary.read(copyId)).toMatchObject({ ownerAccountId: owner, encryptionMode: mode, bodyVersion: 1 });
+    if (mode === 'e2ee') expect(envelopes.has(copyId), JSON.stringify(requests)).toBe(true);
+    if (binary) {
+        expect(openedSourceBlobs).toEqual([selected!.blobId]);
+        expect(uploadIds).toHaveLength(1);
+        expect(editions.map(edition => edition.blobId)).not.toContain(uploadIds[0]);
+    }
+
+    retireActiveServerAccountScopeLifetime();
+    activeCredentials = readerCredentials;
+    storage.setState({ settingsScope: { serverId: home.id, accountId: reader }, artifacts: {} });
+    const execute = createFrontDoorActionExecute();
+    let openedBytes: Uint8Array | undefined;
+    const opened = await execute('artifact.get', { artifactId: copyId, revision: { bodyVersion: 1 } }, {
+        ...actionContext(reader), artifactBinaryTransfer: { opened: (_id, bytes) => { openedBytes = bytes; } },
+    });
+    expect(opened, JSON.stringify({ opened, requests })).toMatchObject({ ok: true, result: { artifact: { access: 'view', ownerAccountId: owner } } });
+    const copied = ArtifactActionOutputSchemasV1['artifact.get'].parse(opened.ok && opened.result).artifact;
+    expect(copied?.header).not.toHaveProperty('sourcePath');
+    expect(copied?.body).toEqual(binary ? { ...selected!.body as object, blobId: uploadIds[0] } : selected!.body);
+    if (binary) expect(openedBytes).toEqual(selected!.bytes);
+    expect(await execute('artifact.get', { artifactId: sourceId, revision: { bodyVersion: 2 } }, actionContext(reader)))
+        .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+});

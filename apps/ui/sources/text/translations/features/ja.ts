@@ -20232,6 +20232,8 @@ const shareSheetTranslations = { ja: {
             shareTitle: ({ name }) => `「${name}」 を共有`,
             publishDescription: '誰でも見つけて使い、リミックスできる公開コピー',
             signedInLink: { title: 'リンクを持つログイン済みの全員', off: 'オフ。上のユーザーだけが開けます。', on: 'オン。リンクでこのHomeにログインした人は誰でも開けます。', replace: '新しいリンクを作成' },
+            version: { choice: '共有する内容', whole: 'ドキュメント全体', only: ({ n }: { n: number }) => `バージョン${n}のみ`, note: ({ n }: { n: number }) => `相手にはバージョン${n}のコピーが渡されます。元のドキュメント、履歴、以後の変更は含まれません。`,
+                level: '共有後にコピー側で変更できます。', saved: 'コピーは保存済みです。もう一度共有すると、不足しているアクセスだけが付与されます。', shared: '共有しました。コピーはArtifactsの新しいドキュメントです。', open: 'コピーを開く' },
             summary: { live: 'ライブのコピーです。変更はアクセス権を持つ全員に同期されます。', sealed: '各ユーザーの鍵で封印されています。Homeが内容を見ることはありません。' },
             guestPreview: { emptyTitle: '公開リンクはまだありません', emptyBody: 'リンクを持つ人は誰でも、アカウントなしでこの作品の固定プレビューを開けます。', publish: '固定プレビューを公開' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? 'チーム' : 'チーム'}`; if (teams === 0 && people <= 1) return 'あなただけが開けます。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}と${tl}が開けます。` : `${only}が開けます。`; },

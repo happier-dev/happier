@@ -15,6 +15,8 @@ import { t } from '@/text';
 import { createDocumentShareAdapter, documentShareAccessLabel } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
+import { CopyValueField } from '@/components/ui/copy/CopyValueField';
+import { Switch } from '@/components/ui/forms/Switch';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
@@ -23,6 +25,8 @@ import type { DocumentShareSheetProps } from './DocumentShareSheet';
 export type DocumentShareSelection = Readonly<{ recipients: readonly PrincipalRefV1[]; signedInLink: boolean }>;
 export type ReviewedDocumentShareSelection = Readonly<{
     onSubmit(selection: DocumentShareSelection): Promise<void | Readonly<{ shareUrl?: string }>>;
+    /** Shares one version of a document as its own: what goes out stands above the people it goes to. */
+    version?: Readonly<{ shown: React.ReactNode }>;
 }>;
 
 const EMPTY_TEAMS: readonly [] = [];
@@ -58,6 +62,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const linkState = link.error ? 'common.error' : canReadLink && !link.loaded ? 'common.loading' : linkOn ? 'common.on' : 'common.off';
     const present = owned ? audience.model.grants : EMPTY_GRANTS;
     const editable = !pending && !shared && (owned || unreleased);
+    const version = props.reviewedSelection.version;
     const firstDirectory = useSessionAccessDirectory({ scope: props.scope, availability: 'available', contextTeams: EMPTY_TEAMS,
         operations: EMPTY_OPERATIONS, revision: 0, enabled: editable && unreleased });
     const directory = owned ? { sections: audience.model.directory.sections, retry: audience.actions.retryDirectory,
@@ -86,16 +91,34 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
         explain: setNotice,
     };
     const profile = useShareViewerProfile(props.scope);
-    const adapter: ShareSheetAdapter = {
-        ...createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind, description: props.description,
+    const baseAdapter = createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind, description: props.description,
             grants: owned ? audience.grants : EMPTY_GRANTS, loading: audience.loading, ...(audience.issue && !unreleased ? { issue: audience.issue } : {}),
             ...(notice ? { notice } : {}),
-            readOnly: !audience.loading && !audience.issue && !owned, retryContent: audience.retryContent }),
-        levels: { view: { label: t('botTemplates.canCopy') },
+            readOnly: !audience.loading && !audience.issue && !owned, retryContent: audience.retryContent });
+    const adapter: ShareSheetAdapter = {
+        ...baseAdapter,
+        levels: { view: { label: documentShareAccessLabel(props.artifactId, props.kind, 'view') },
             edit: { label: documentShareAccessLabel(props.artifactId, props.kind, 'edit') },
             admin: { label: documentShareAccessLabel(props.artifactId, props.kind, 'admin') } },
         showsLevelLock: () => true,
-        publicLink: {
+        // The row the whole document's sheet has, staged until Share like the people above it.
+        ...(version ? { sections: context => {
+            const base = baseAdapter.sections?.(context) ?? {};
+            if (context.directoryKind) return base;
+            return { ...base, afterAccess: [...base.afterAccess ?? [], { kind: 'static', id: 'signed-in-link', options: [{
+                id: 'signed-in-link', testID: `${context.idPrefix}document-share-signed-in-link-row`, subtitleLines: 2,
+                label: t('shareSheet.documents.signedInLink.title'),
+                subtitle: t(linkOn ? 'shareSheet.documents.signedInLink.on' : 'shareSheet.documents.signedInLink.off'),
+                rightAccessoryOutsidePressable: true,
+                rightAccessory: () => <Switch testID={`${context.idPrefix}document-share-signed-in-link`} value={linkOn}
+                    accessibilityLabel={t('shareSheet.documents.signedInLink.title')} disabled={!editable || existingLink} onValueChange={setSignedInLink} />,
+                ...(shareUrl ? { expandedContentVisibility: 'always' as const, expandedContentInset: 'text' as const,
+                    expandedContent: () => <CopyValueField value={shareUrl} accessibilityLabel={t('shareSheet.documents.signedInLink.title')}
+                        scope={props.scope} testID={`${context.idPrefix}document-share-signed-in-link-url`}
+                        copyTestID={`${context.idPrefix}document-share-signed-in-link-copy`} /> } : {}),
+            }] }] };
+        } } satisfies Pick<ShareSheetAdapter, 'sections'> : {}),
+        publicLink: version ? undefined : {
             label: t('botTemplates.signedInLink'), stateLabel: t(linkState),
             renderContent: context => link.error
                 ? <Item title={link.issue?.message ?? t('common.error')} subtitle={t('common.retry')} onPress={() => void link.reload()} />
@@ -106,7 +129,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
         },
     };
     // This sheet shares a version; levels are changed on the template's page.
-    const levelHeld: ShareUiReason = { code: 'level_held_while_sharing', message: t('botTemplates.levelHeldWhileSharing') };
+    const levelHeld: ShareUiReason = { code: 'level_held_while_sharing', message: t(version ? 'shareSheet.documents.version.level' : 'botTemplates.levelHeldWhileSharing') };
     // A new version reaches everyone who has it already; a first release needs somebody to reach.
     const canSubmit = editable && (owned || selected.length > 0 || signedInLink);
     const submit = async () => {
@@ -117,12 +140,14 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
             setShareUrl(result?.shareUrl ?? null);
             setShared(true);
         } catch (error) {
-            setFailureMessage(resolveActionExecutionErrorMessage(error, t('botTemplates.unavailable'), { closedCodesOnly: true }));
+            setFailureMessage(resolveActionExecutionErrorMessage(error, t(version ? 'shareSheet.documents.errors.unavailable' : 'botTemplates.unavailable'), { closedCodesOnly: true }));
         } finally { setPending(false); }
     };
     return <View style={styles.root}>
+        {version?.shown}
         {failureMessage ? <AttentionBanner testID="document-share-error" tone="danger" title={failureMessage} /> : null}
-        <ShareSheet host={SHARE_SHEET_HOST} presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose}
+        {/* Once shared, the sheet stands on who has it, also when Share was pressed from the list of people. */}
+        <ShareSheet key={shared ? 'shared' : 'choosing'} host={SHARE_SHEET_HOST} presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose}
             testID={props.testID ?? 'document-share-editor'} adapter={adapter} actions={actions}
             // Share is the sheet's one commit. Once shared, the sheet's own quiet Done ends it, like every share sheet
             // after its write, instead of a disabled "Shared" button the person has to close around.

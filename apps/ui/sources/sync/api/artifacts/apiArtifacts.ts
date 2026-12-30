@@ -1007,7 +1007,11 @@ export async function createArtifact(
         if (!acknowledgement.success) {
             throw new HappyError('Artifact creation acknowledgement is unavailable', false, { code: 'artifact_content_unavailable' });
         }
-        return { ...readArtifactResponse(value, credentials), ...acknowledgement.data };
+        const artifact = readArtifactResponse(value, credentials);
+        if (artifact.id !== request.id) {
+            throw new HappyError('Artifact creation acknowledgement is unavailable', false, { code: 'artifact_content_unavailable' });
+        }
+        return { ...artifact, ...acknowledgement.data };
     };
 
     if (opts.retry === 'none') {

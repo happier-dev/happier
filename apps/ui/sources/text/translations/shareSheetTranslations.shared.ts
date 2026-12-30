@@ -110,6 +110,9 @@ export type ShareSheetTranslations = Readonly<{
         publishDescription: string;
         /** The People tab's same-Home link row: its name, and the state line under it. */
         signedInLink: Readonly<{ title: string; off: string; on: string; replace: string }>;
+        /** Sharing one version as its own document. */
+        version: Readonly<{ choice: string; whole: string; only: (params: { n: number }) => string; note: (params: { n: number }) => string;
+            level: string; saved: string; shared: string; open: string }>;
         /** The People summary's facts: the live item, and its sealing for an end-to-end encrypted item. */
         summary: Readonly<{ live: string; sealed: string }>;
         /** A Design Work's Link tab before any frozen preview exists. */
@@ -276,6 +279,8 @@ export const shareSheetTranslationsEnglish = { en: {
             shareTitle: ({ name }) => `Share “${name}”`,
             publishDescription: 'A public copy anyone can find, use and remix',
             signedInLink: { title: 'Anyone signed in with the link', off: 'Off. Only the people above can open it.', on: 'On. Anyone signed in to this Home with the link can open it.', replace: 'Make a new link' },
+            version: { choice: 'What to share', whole: 'Whole document', only: ({ n }: { n: number }) => `Only version ${n}`, note: ({ n }: { n: number }) => `They get their own copy of version ${n}, not the original, its history or later changes.`,
+                level: 'Change this on the copy after sharing.', saved: 'The copy is saved. Share again only gives the access that is missing.', shared: 'Shared. The copy is a new document in your Artifacts.', open: 'Open copy' },
             summary: { live: 'The live copy. Changes sync for everyone with access.', sealed: 'Sealed to each person’s key. Your Home never sees the content.' },
             guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },

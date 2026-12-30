@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { createArtifactPublicLinkRequest } from './artifactPublicLinkRequest';
 
 /** The Home's HTTP answer is the network boundary; everything above it is the real transport. */
-function refuse(path: string, status: number, body: unknown) {
+function refuse(path: string, status: number, body: unknown, method: 'GET' | 'POST' = 'GET') {
   const request = createArtifactPublicLinkRequest({
     credentials: { token: 'test-token' },
     request: async () => Response.json(body, { status }),
     assertCurrent: () => undefined,
   });
-  return request({ method: 'GET', path }).then(
+  return request({ method, path }).then(
     () => {
       throw new Error('expected a refusal');
     },
@@ -21,6 +21,17 @@ const PUBLIC = '/v1/public-shares?subjectKind=artifact&subjectId=a';
 const SIGNED_IN = '/v1/artifact-signed-in-links?artifactId=a';
 
 describe('public-link HTTP refusals', () => {
+  it('only carries the review-keys retry instruction from a definitive create refusal', async () => {
+    const body = { error: 'public_share_review_key_required' };
+    await expect(refuse('/v1/public-shares', 409, body, 'POST')).resolves.toMatchObject({
+      code: 'public_share_review_key_required',
+    });
+    await expect(refuse('/v1/public-shares', 502, body, 'POST')).resolves.toMatchObject({
+      code: 'outcome_unknown', effectAttempted: true,
+      failureCause: { errorCode: 'public_share_review_key_required', httpStatus: 502 },
+    });
+  });
+
   it.each([
     {
       path: PUBLIC,

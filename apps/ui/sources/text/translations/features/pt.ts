@@ -20281,6 +20281,8 @@ const shareSheetTranslations = { pt: {
             shareTitle: ({ name }) => `Compartilhar “${name}”`,
             publishDescription: 'Uma cópia pública que qualquer pessoa pode encontrar, usar e remisturar',
             signedInLink: { title: 'Qualquer pessoa com sessão iniciada e a ligação', off: 'Desativado. Só as pessoas acima podem abrir.', on: 'Ativado. Qualquer pessoa que inicie sessão neste Home com a ligação pode abrir.', replace: 'Criar uma nova ligação' },
+            version: { choice: 'O que partilhar', whole: 'Documento inteiro', only: ({ n }: { n: number }) => `Apenas a versão ${n}`, note: ({ n }: { n: number }) => `Recebem a sua própria cópia da versão ${n}, não o original, o histórico nem alterações posteriores.`,
+                level: 'Altere isto na cópia depois de partilhar.', saved: 'A cópia está guardada. Partilhar de novo dá apenas o acesso em falta.', shared: 'Partilhado. A cópia é um novo documento nos seus Artifacts.', open: 'Abrir cópia' },
             summary: { live: 'A cópia em direto. As alterações sincronizam para todos com acesso.', sealed: 'Selado com a chave de cada pessoa. O seu Home nunca vê o conteúdo.' },
             guestPreview: { emptyTitle: 'Ainda não há ligação pública', emptyBody: 'Qualquer pessoa com a ligação pode abrir uma pré-visualização congelada deste trabalho, sem conta.', publish: 'Publicar uma pré-visualização congelada' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'pessoa' : 'pessoas'}`; const tl = `${teams} ${teams === 1 ? 'equipa' : 'equipas'}`; if (teams === 0 && people <= 1) return 'Só você pode abrir.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} e ${tl} podem abrir.` : `${only} podem abrir.`; },

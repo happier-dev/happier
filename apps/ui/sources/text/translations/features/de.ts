@@ -20095,6 +20095,8 @@ const shareSheetTranslations = { de: {
             shareTitle: ({ name }) => `„${name}“ teilen`,
             publishDescription: 'Eine öffentliche Kopie, die alle finden, nutzen und weiterverwenden können',
             signedInLink: { title: 'Alle Angemeldeten mit dem Link', off: 'Aus. Nur die Personen oben können es öffnen.', on: 'An. Alle, die sich mit dem Link an diesem Home anmelden, können es öffnen.', replace: 'Neuen Link erstellen' },
+            version: { choice: 'Was teilen', whole: 'Ganzes Dokument', only: ({ n }: { n: number }) => `Nur Version ${n}`, note: ({ n }: { n: number }) => `Sie erhalten eine eigene Kopie von Version ${n}, nicht das Original, dessen Verlauf oder spätere Änderungen.`,
+                level: 'Ändere das nach dem Teilen an der Kopie.', saved: 'Die Kopie ist gespeichert. Erneutes Teilen gibt nur noch den fehlenden Zugriff.', shared: 'Geteilt. Die Kopie ist ein neues Dokument in deinen Artifacts.', open: 'Kopie öffnen' },
             summary: { live: 'Das Original. Änderungen werden für alle mit Zugriff synchronisiert.', sealed: 'Für jede Person mit ihrem Schlüssel versiegelt. Dein Home sieht den Inhalt nie.' },
             guestPreview: { emptyTitle: 'Noch kein öffentlicher Link', emptyBody: 'Alle mit dem Link können eine eingefrorene Vorschau dieser Arbeit ohne Konto öffnen.', publish: 'Eingefrorene Vorschau veröffentlichen' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'Person' : 'Personen'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Nur du kannst es öffnen.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} und ${tl} können es öffnen.` : `${only} können es öffnen.`; },

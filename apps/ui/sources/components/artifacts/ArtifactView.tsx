@@ -468,7 +468,7 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
 
 /** Edit and History quiet, Share bordered, rare operations (Delete) behind ⋯ — in the pane and on the page. */
 function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
-    /** An earlier version is read, compared and downloaded; changing the document starts from the newest one. */
+    /** An earlier version is read, compared, downloaded and shared; changing the document starts from the newest one. */
     earlier: boolean; presentation: 'pane' | 'page'; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
     threadMenuOpen: boolean; onThreadMenuOpenChange: (open: boolean) => void;
     /** A file body's View full screen and Download, quiet beside History. */
@@ -480,7 +480,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     const { deleting, remove, history, share } = props.operations;
     const canEdit = props.operations.canEdit && !props.earlier;
     const canManage = props.operations.canManage && !props.earlier;
-    const canShare = props.operations.canShare && !props.earlier;
+    const { canShare } = props.operations;
     // A file body publishes its own Download. Text and pages are saved from here: beside History on an earlier version,
     // which people open to keep, and behind ⋯ on the newest, where Edit and Share lead.
     const saves = props.bodyActions === null && typeof artifact.body === 'string'
@@ -563,7 +563,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
                     display="secondary"
                     title={t('artifacts.browser.actions.share')}
                     leading={<Icon name="share" size={14} color={theme.colors.text.primary} />}
-                    onPress={(event) => share(resolvePressTriggerAnchor(event))}
+                    onPress={(event) => share(resolvePressTriggerAnchor(event), artifact)}
                 />
             ) : null}
             {menu.length > 0 ? <PageHeaderMenu testID="artifact:more" actions={menu} /> : null}
