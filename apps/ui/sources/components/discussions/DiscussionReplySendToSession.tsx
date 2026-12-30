@@ -25,13 +25,30 @@ type PreparedReply = Readonly<{
 type Attempt = Readonly<{
   localId: string;
   receipt: DiscussionSessionSendReceipt | null;
+  sending: boolean;
 }>;
 
-/**
- * One Send per reply and Session for this app run. A recycled row finds its attempt again, so pressing
- * Send after scrolling reuses the same localId and the Session dedupes it instead of reading it twice.
- */
+/** Reopened rows observe the same in-flight Send and any retry keeps its localId. */
 const attempts = new Map<string, Attempt>();
+const attemptListeners = new Map<string, Set<() => void>>();
+
+function subscribeToAttempt(key: string, listener: () => void): () => void {
+  let listeners = attemptListeners.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    attemptListeners.set(key, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) attemptListeners.delete(key);
+  };
+}
+
+function publishAttempt(key: string, attempt: Attempt): void {
+  attempts.set(key, attempt);
+  for (const listener of attemptListeners.get(key) ?? []) listener();
+}
 
 /**
  * Lab T3-D's action row under a finished reply in a Session-anchored Discussion: Send it to that Session as
@@ -59,19 +76,20 @@ export function DiscussionReplySendToSession(
   const { theme } = useUnistyles();
   const template = useSetting('transcriptMessageSendToSessionTemplate');
   const key = `${props.scope.serverId}\u0000${props.scope.accountId}\u0000${props.discussionId}\u0000${props.messageId}\u0000${props.sessionId}`;
-  const [attempt, setAttempt] = React.useState<Attempt | null>(
-    () => attempts.get(key) ?? null,
-  );
-  const [sending, setSending] = React.useState(false);
+  const subscribe = React.useCallback((listener: () => void) => subscribeToAttempt(key, listener), [key]);
+  const readAttempt = React.useCallback(() => attempts.get(key) ?? null, [key]);
+  const attempt = React.useSyncExternalStore(subscribe, readAttempt, readAttempt);
+  const sending = attempt?.sending === true;
   const send = React.useCallback(async () => {
-    if (sending) return;
+    const currentAttempt = attempts.get(key);
+    if (currentAttempt?.sending) return;
     const prepared = props.prepare();
     if (!prepared) return;
-    const localId = attempts.get(key)?.localId ?? randomUUID();
-    attempts.set(key, { localId, receipt: attempts.get(key)?.receipt ?? null });
-    setSending(true);
+    const localId = currentAttempt?.localId ?? randomUUID();
+    publishAttempt(key, { localId, receipt: currentAttempt?.receipt ?? null, sending: true });
+    let receipt: DiscussionSessionSendReceipt;
     try {
-      const receipt = await sendDiscussionSelectionToSessionNow({
+      receipt = await sendDiscussionSelectionToSessionNow({
         scope: props.scope,
         sessionId: props.sessionId,
         selectedText: prepared.text,
@@ -81,26 +99,16 @@ export function DiscussionReplySendToSession(
         localId,
         execute: createFrontDoorActionExecute(),
       });
-      const settled = { localId, receipt };
-      attempts.set(key, settled);
-      setAttempt(settled);
     } catch {
-      const settled = {
-        localId,
-        receipt: { status: 'unknown', requestBound: false } as const,
-      };
-      attempts.set(key, settled);
-      setAttempt(settled);
-    } finally {
-      setSending(false);
+      receipt = { status: 'unknown', requestBound: false };
     }
+    publishAttempt(key, { localId, receipt, sending: false });
   }, [
     key,
     props.prepare,
     props.scope,
     props.sessionId,
     props.sessionName,
-    sending,
     template,
   ]);
 
