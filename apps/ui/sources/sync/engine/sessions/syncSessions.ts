@@ -400,7 +400,7 @@ export async function buildNewSessionFromSocketUpdate(params: {
         id: sessionId,
         projectKey: typeof updateBody.projectKey === 'string' ? updateBody.projectKey : undefined,
         botPausedAt: typeof updateBody.botPausedAt === 'number' ? updateBody.botPausedAt : undefined,
-        viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, undefined, updateBody.remainingNativeRequestCountsV1, updateBody),
+        viewer: resolveSessionViewerProjectionUpdate(updateBody.viewer, undefined, updateBody.remainingNativeRequestCountsV1),
         ...(typeof params.sourceServerId === 'string' && params.sourceServerId.trim().length > 0
             ? { serverId: params.sourceServerId.trim() }
             : {}),

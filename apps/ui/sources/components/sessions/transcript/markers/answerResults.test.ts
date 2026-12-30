@@ -11,7 +11,7 @@ import { SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessi
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 import { buildTranscriptTurns } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import { buildTranscriptTurnUnits } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
-import { createRepeatResultForm, type RepeatResultSession } from '@/components/workflows/repeat/repeatResult';
+import { createRepeatResultForm, readRepeatMadeRunIds, readRepeatResultRunOutcome, type RepeatResultSession } from '@/components/workflows/repeat/repeatResult';
 import { approvalResultLocalId } from '../references/approvalResultInput';
 import { placeAnswerResults } from './answerResults';
 
@@ -97,15 +97,17 @@ describe('placeAnswerResults', () => {
         expect(shape(rowsOf([...original, receipt]))).toEqual(['m1', 'steps', [`${artifactId}@1`], 'm3', 'm4']);
     });
 
-    it('starts Repeat with the prompt that asked for the deferred save', () => {
+    it('credits a deferred save to the original Repeat turn and Run after its receipt arrives', () => {
         const { artifactId, serverId, sessionId, step, receipt } = deferredCreate();
         const session: RepeatResultSession = {
             serverId, sessionId,
             messages: [user(1), step, agent(3), receipt, agent(5)],
             turns: [
                 { turnId: 'original', initiator: 'user', status: 'completed', startedAt: 1, updatedAt: 3, terminalAt: 3,
+                    workflowInvocation: { runId: 'original-run', invocationRecordId: 'original-invocation' },
                     transcriptAnchors: { startUserMessageSeq: 1, startSeqInclusive: 1, endSeqInclusive: 3 } },
                 { turnId: 'receipt', initiator: 'user', status: 'completed', startedAt: 4, updatedAt: 5, terminalAt: 5,
+                    workflowInvocation: { runId: 'later-run', invocationRecordId: 'later-invocation' },
                     transcriptAnchors: { startUserMessageSeq: 4, startSeqInclusive: 4, endSeqInclusive: 5 } },
             ],
         };
@@ -114,6 +116,13 @@ describe('placeAnswerResults', () => {
             artifact: { id: artifactId, title: 'Letter', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 3, updatedAt: 3 },
         } });
         expect(form.then.prompt).toBe('Make it');
+        expect(readRepeatResultRunOutcome('original-run', [], session)).toMatchObject({
+            turnIds: ['original'], saved: [{ artifactId, bodyVersion: 1 }],
+        });
+        expect(readRepeatMadeRunIds(session)).toEqual(['original-run']);
+        const pending = { ...session, messages: session.messages.filter(message => message.id !== receipt.id) };
+        expect(readRepeatResultRunOutcome('original-run', [], pending).saved).toEqual([]);
+        expect(readRepeatMadeRunIds(pending)).toEqual([]);
     });
 
     it('shows the newest version of an entry once, and keeps an entry from an earlier answer out', () => {

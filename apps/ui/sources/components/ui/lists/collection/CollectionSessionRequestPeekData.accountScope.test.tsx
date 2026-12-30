@@ -25,6 +25,13 @@ const question = { tool: 'AskUserQuestion', kind: 'user_action' as const, argume
 
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 
+function WaitingAnswer() {
+    const source = useSessionTranscriptSource();
+    if (!source.useWaitingAnswer) throw new Error('Expected the app transcript source to expose waiting answers');
+    const answer = source.useWaitingAnswer({ id: request.requestId, turnId: request.turnId, createdAt: 1 });
+    return <Text testID="waiting-answer">{answer === null ? 'none' : 'held'}</Text>;
+}
+
 describe('CollectionSessionRequestPeekData', () => {
     beforeEach(async () => {
         home = await serveSessionActionHome({
@@ -52,11 +59,6 @@ describe('CollectionSessionRequestPeekData', () => {
     });
 
     it('does not show a held answer scoped to a different Account', async () => {
-        function WaitingAnswer() {
-            const source = useSessionTranscriptSource();
-            const answer = source.useWaitingAnswer({ id: request.requestId, turnId: request.turnId, createdAt: 1 });
-            return <Text testID="waiting-answer">{answer === null ? 'none' : 'held'}</Text>;
-        }
         const serverId = home.homes.a!.id;
         const screen = await renderScreen(<AppPaneProvider><CollectionSessionRequestPeekData open
             request={{ ...request, serverId }}>
@@ -71,11 +73,6 @@ describe('CollectionSessionRequestPeekData', () => {
     });
 
     it('shows a held answer scoped to the current Account', async () => {
-        function WaitingAnswer() {
-            const source = useSessionTranscriptSource();
-            const answer = source.useWaitingAnswer({ id: request.requestId, turnId: request.turnId, createdAt: 1 });
-            return <Text testID="waiting-answer">{answer === null ? 'none' : 'held'}</Text>;
-        }
         const serverId = home.homes.a!.id;
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().upsertPendingMessage(SESSION_ID, {

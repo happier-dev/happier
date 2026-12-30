@@ -3379,7 +3379,7 @@ describe('createDefaultActionExecutor approvals', () => {
             const state = getStorage().getState();
             const id = occurrence === 'current' ? 'req-1' : 'req-2';
             state.applySessions([{ ...state.sessions.s1!, agentStateVersion: 9, agentState: {
-                requests: { [id]: { tool: 'Bash', kind: 'permission', turnId: 'turn-1', createdAt: 12 } },
+                requests: { [id]: { tool: 'Bash', kind: 'permission', arguments: { command: 'pwd' }, turnId: 'turn-1', createdAt: 12 } },
             } }]);
             const method = 's1:' + RPC_METHODS.SESSION_PERMISSION_RESPOND;
             rpcAcknowledgement = { then: (resolve: (reply: unknown) => void) => resolve({ ok: true, pendingAnswerLocalId: outgoing.at(-1)?.pendingAnswerLocalId }) };

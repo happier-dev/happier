@@ -87,7 +87,7 @@ export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTe
                             </Reply>
                         </View>;
                     })}
-                    {tried ? <View testID="bot-template-try-exchange" style={styles.exchange}>
+                    {tryIt && tried ? <View testID="bot-template-try-exchange" style={styles.exchange}>
                         <BotTemplateExampleRequest caption={t('botTemplates.youAsked')} request={tried.question} requestLabel={t('botTemplates.youAsked')} />
                         <Reply face={face(tried.kind === 'asking')}>
                             {tried.kind === 'asking' ? <ReplyCard><ThinkingDots /></ReplyCard>
@@ -95,7 +95,7 @@ export function BotTemplateExample({ content, tryIt }: Readonly<{ content: BotTe
                                     // Happier says why it couldn't be asked; the Bot said nothing.
                                     : <View style={styles.failed}>
                                         <Text variant="body" style={styles.quiet}>{presentExecutionRunFailureSummary({ code: tried.reason }, tryIt.agentName).summary}</Text>
-                                        <TextLinkButton testID="bot-template-try-again" size="body" label={t('common.retry')} onPress={() => tryIt?.ask(tried.question)} />
+                                        <TextLinkButton testID="bot-template-try-again" size="body" label={t('common.retry')} onPress={() => tryIt.ask(tried.question)} />
                                     </View>}
                         </Reply>
                     </View> : null}

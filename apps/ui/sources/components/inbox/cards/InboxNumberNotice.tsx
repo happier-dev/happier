@@ -44,7 +44,7 @@ function useNoticeCheck(artifactId: string, title: string, serverId: string) {
   const { sets } = useWorkflowTriggerSets(lifetime ? ACCOUNT_CHECKS : null, lifetime, { demanded: presented });
   const metric = React.useMemo(() => {
     const checks = readViewChecks(sets, artifactId);
-    const named = checks.filter((check) => (check.kind === 'window' ? check.value.title : check.set.name) === title);
+    const named = checks.filter((check) => (check.kind === 'window' && check.looker === 'computer' ? check.value.title : check.set.name) === title);
     const check = named.length === 1 ? named[0] : checks.length === 1 ? checks[0] : undefined;
     return check && projectMonitoringMetricChecks([check.set]).find(({ triggerId }) => triggerId === check.triggerId);
   }, [artifactId, sets, title]);

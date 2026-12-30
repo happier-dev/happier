@@ -37,6 +37,7 @@ import type {
 } from './sessionAuthoringFieldControls';
 
 type SessionAuthoringCatalogFacts = SessionAuthoringControlFacts & Readonly<{
+    agentTargets: readonly SessionAuthoringAgentTargetOption[];
     connectedServices: SessionAuthoringConnectedServicesContext;
     agentCatalog: Readonly<{
         phase: DaemonMergedProjectionInputsState['phase'];

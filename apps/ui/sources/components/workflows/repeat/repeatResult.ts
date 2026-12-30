@@ -217,16 +217,24 @@ export function readRepeatResultRunOutcome(runId: string, results: readonly Retu
     saved: readonly AnswerResult[];
 }> {
     const turns = session?.turns.filter(turn => turn.workflowInvocation?.runId === runId) ?? [];
+    const approvals = session && turns.length > 0 ? readAnswerApprovalSaves(session.messages) : null;
     return {
         results: results.filter(row => row.returned.by.kind === 'workflow_run' && row.returned.by.id === runId),
         turnIds: turns.map(turn => turn.turnId),
-        saved: session ? turns.flatMap(turn => readSavedInTurn(turn, session)) : [],
+        saved: session && approvals ? turns.flatMap(turn => readSavedInTurn(turn, session, approvals)) : [],
     };
 }
 
 /** The Runs of this conversation that saved something; each one's own dates say which month is already here. */
 export function readRepeatMadeRunIds(session: RepeatResultSession): string[] {
-    return [...new Set(session.turns.flatMap(turn => turn.workflowInvocation && readSavedInTurn(turn, session).length > 0 ? [turn.workflowInvocation.runId] : []))];
+    const runIds = new Set<string>();
+    let approvals: ReturnType<typeof readAnswerApprovalSaves> | undefined;
+    for (const turn of session.turns) {
+        if (!turn.workflowInvocation) continue;
+        approvals ??= readAnswerApprovalSaves(session.messages);
+        if (readSavedInTurn(turn, session, approvals).length > 0) runIds.add(turn.workflowInvocation.runId);
+    }
+    return [...runIds];
 }
 
 export function readRepeatResultInputPeriod(inputs: WorkflowRunNowRequest['inputs']): RepeatResultPeriod | null {
