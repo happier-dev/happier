@@ -465,7 +465,7 @@ describe('mounted GitLab Review publication controls', () => {
     await vi.waitFor(() => detail.getByText('Use the shared persisted finding'));
     await detail.press(await detail.getByRole('button', { name: 'Use the shared persisted finding' }));
     await expect(detail.getByText('Persisted current body after a decision.')).resolves.toBeDefined();
-    await expect(detail.getByText('Ignored')).resolves.toBeDefined();
+    await expect(detail.getByText('Leave it')).resolves.toBeDefined();
   });
   it('reaches all four controls through the real GitLab MR/issue surface compositions', async () => {
     const mergeRequest = await mountRenderedDetail(INPUT);
