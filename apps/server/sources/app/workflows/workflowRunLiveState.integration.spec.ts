@@ -293,7 +293,7 @@ describe("workflow Run live state", () => {
         const cases = [
             { state: "cancelled", lifecycle: "cancel_requested", attention: false },
             { state: "cancelled", lifecycle: "waiting_for_review", attention: false },
-            { state: "interrupted", lifecycle: "failed", attention: false },
+            { state: "interrupted", lifecycle: "failed", attention: true },
             { state: "interrupted", lifecycle: "cancel_requested", attention: false },
             { state: "interrupted", lifecycle: "needs_attention", attention: true },
             { state: "interrupted", lifecycle: "outcome_uncertain", attention: true },
@@ -315,7 +315,7 @@ describe("workflow Run live state", () => {
                 lifecycle: scenario.lifecycle, contentEnvelope: "unopened-private-progress",
             } });
             if (scenario.attention) expectedAttentionIds.add(input.runId);
-            if (scenario.attention && scenario.state !== "failed") expectedHoldIds.push(input.runId);
+            if (scenario.attention && scenario.lifecycle !== "failed") expectedHoldIds.push(input.runId);
             if (scenario.state === "failed") failedRunId = input.runId;
             const direct = await service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId });
             expect(direct.run.attentionRequired, JSON.stringify(scenario)).toBe(scenario.attention);
