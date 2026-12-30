@@ -213,9 +213,14 @@ export function resolveAgentInputPhonePanelPaddingX(theme: Theme): number {
     return Math.max(0, COMPOSER_PHONE_CARD_CONTENT_INSET - resolveAgentInputPanelEdgeStyle(theme).borderWidth - AGENT_INPUT_CARD_CONTENT_LEADING_INSET);
 }
 
+/**
+ * The composer's card for a field that is not the composer itself (a capture's note, a page comment): on light the
+ * soft cast shadow is the card's only edge, so it comes along or the field has no outline on white.
+ */
 export function resolveAgentInputPanelStyle(theme: Theme) {
     return {
         ...resolveAgentInputPanelLayoutStyle(theme),
+        ...resolveAgentInputPanelShadowStyle(theme, true),
         backgroundColor: glassSurfaceBackgroundColor(theme.colors.input.background, 'card'),
     };
 }

@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { GLASS_BLUR_RADIUS_PX } from '@/components/ui/glass/glassMaterial';
+import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -38,10 +39,13 @@ export const CaptureSelectionHint = React.memo(function CaptureSelectionHint(pro
             <SegmentedTabBar<CaptureSelectionMode>
                 compact
                 segmentSizing="content"
+                iconPlacement="leading"
                 accessibilityLabel={t('screenCapture.selection.modeLabel')}
                 tabs={[
-                    { id: 'still', label: t('screenCapture.selection.screenshot'), shortcut: props.shortcutLabel },
-                    { id: 'recording', label: t('screenCapture.selection.recording') },
+                    { id: 'still', label: t('screenCapture.selection.screenshot'), shortcut: props.shortcutLabel,
+                        icon: <Icon name="image" size={ICON_SIZE.sm} color={theme.colors.text.primary} /> },
+                    { id: 'recording', label: t('screenCapture.selection.recording'),
+                        icon: <Icon name="circle" weight="fill" size={ICON_SIZE.xxs} color={theme.colors.text.primary} /> },
                 ]}
                 activeTabId={props.mode}
                 onSelectTab={props.onModeChange}
