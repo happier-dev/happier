@@ -36,6 +36,7 @@ import type { ProbedAgentConfigOptionsResult } from '@/capabilities/probes/agent
 import type { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readForeignOwnSessionReviewEngineDiscoveryTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import type { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@/agent/acp/catalog/configured/resolveBackend';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -702,9 +703,10 @@ export function createCliActionInventoryDeps(params: Readonly<{
       // A person's own device asks the computer that runs the Session: only that one knows its engines.
       const sessionMachineId = sessionId && !context.externalActionExecutionAuthorization
         ? normalizeStringValue((await readSessionMetadataForId(sessionId, context.signal))?.machineId) : '';
-      if (sessionMachineId && sessionMachineId !== params.machineActionDirectTargetTransport?.machineId) {
+      if (sessionId && sessionMachineId && sessionMachineId !== params.machineActionDirectTargetTransport?.machineId) {
         const answer = await params.dispatchOriginalAccountMachineAction?.({ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1,
           machineId: sessionMachineId, context: { ...context, actionRequestId: randomUUID() },
+          reviewEngineDiscoverySessionId: sessionId,
           input: { ...query, sessionId: null, machineId: sessionMachineId },
           ...(context.signal ? { signal: context.signal } : {}) });
         if (answer) {
@@ -713,8 +715,8 @@ export function createCliActionInventoryDeps(params: Readonly<{
         }
       }
       const binding = context.externalActionExecutionAuthorization?.binding;
-      const scoped = binding && isScopedReviewStartBindingV1(binding);
-      // The signed start carries requester choices. The installed catalog supplies the available engines.
+      const scoped = binding && (isScopedReviewStartBindingV1(binding) || readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding));
+      // Scoped discovery can use the installed engine declarations without opening the custodian's Account.
       const ownReviewCredentials = isProvenLimitedTokenReview(context.externalActionExecutionAuthorization, REVIEW_START_ACTION_ID_V1)
         ? params.installedCredentials : undefined;
       const captured = scoped ? undefined : await readAcpCatalogSnapshot(context.signal,

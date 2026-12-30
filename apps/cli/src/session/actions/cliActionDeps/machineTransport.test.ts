@@ -346,6 +346,85 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
 
 
 it.each([
+  { accessClass: 'full', custodianAccountId: 'requester', role: 'manage' },
+  { accessClass: 'full', custodianAccountId: 'owner', role: 'use' },
+  { accessClass: 'restricted', custodianAccountId: 'owner', role: 'use' },
+] as const)('reads an attached Review inventory with $accessClass access on $custodianAccountId’s computer', async ({ accessClass, custodianAccountId, role }) => {
+  const { REVIEW_ENGINES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+  const { ExternalActionRequestEnvelopeSchema, prepareExternalActionResponseEnvelopeV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
+  const { projectExternalActionMachineRuntimeDemandV1 } = await import('@happier-dev/protocol/actions/actionSpecs');
+  const { openManagedControllerActionCodecV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+  const machineId = 'review-computer';
+  const installationId = 'review-installation';
+  const serverIdentityId = 'srv_review_home';
+  const sessionId = 'requester-session';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const installation = nacl.sign.keyPair();
+  const restricted = accessClass === 'restricted';
+  const target = restricted ? { kind: 'session' as const, sessionId } : { kind: 'machine' as const, machineId };
+  const expectedInput = restricted ? { sessionId } : { sessionId: null, machineId };
+  const execution = { ok: true as const, result: { items: [] } };
+  const dispatches: unknown[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    expect(path).toBe(`/v1/machines/${machineId}`);
+    return { status: 200, data: { machine: {
+      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
+      metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
+      accessClass, access: { custodian: { accountId: custodianAccountId, displayName: 'Custodian' }, role,
+        resourceMode: 'plain', accessState: 'ready', ...(restricted ? { sessionStart: 'scoped' } : {}) },
+    } } };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+    const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, config);
+    if (otherComputerSignIn) return otherComputerSignIn;
+    const path = new URL(String(url)).pathname;
+    const wrapped = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+    const envelope = wrapped.success ? wrapped.data.envelope : ExternalActionRequestEnvelopeSchema.parse(body);
+    expect(envelope).toMatchObject({ v: restricted ? 2 : 1, target });
+    if (!envelope.requestId) throw new Error('Review request needs its request id');
+    const binding = { accountId: 'requester', custodianAccountId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
+      accountEncryptionMode: 'plain' as const, serverIdentityId, actionId, requestId: envelope.requestId, machineId, installationId,
+      target, admittedMachineRole: role, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      ...(restricted ? { restrictedTarget: true as const } : {}) };
+    if (path.endsWith('/execution-authorization')) {
+      expect(wrapped.success && wrapped.data.machineId).toBe(machineId);
+      return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-signed', binding,
+        installationRecipient: installationRecipientAnswerFixture(installation, installationId) }) };
+    }
+    const authorization = wrapped.success ? wrapped.data.executionAuthorization : undefined;
+    if (envelope.v === 1) {
+      if (custodianAccountId !== 'requester') expect(authorization?.requesterAccountContext).toBeDefined();
+      dispatches.push(envelope.input);
+      return { status: 200, data: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId: binding.requestId,
+        execution }).response };
+    }
+    const material = openManagedControllerActionCodecV1({ authorization, machineId, installationId, serverIdentityId,
+      installationXWing: installationXWingFixture(installation.secretKey) });
+    if (!material) throw new Error('The receiving installation could not open the admitted Review inventory request');
+    const encryptionBinding = projectExternalActionEncryptionBindingV2(binding);
+    dispatches.push(openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope, binding: encryptionBinding, material })?.input);
+    return { status: 200, data: prepareExternalActionResponseV2({ binding: encryptionBinding, request: envelope, material,
+      executedMachineId: machineId, execution, randomBytes: nacl.randomBytes }).response };
+  });
+  const transport = createCliMachineActionTransport({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+    serverId: 'home', serverIdentityId, serverHttpBaseUrl: 'https://review.example.test' });
+  const deps = createCliActionInventoryDeps({ token, mode: 'plain', ctx: null, sessionId,
+    readCurrentSessionMetadata: async () => ({ machineId }),
+    dispatchOriginalAccountMachineAction: transport.dispatchOriginalAccountMachineAction });
+  const inventory = await deps.reviewEnginesList!({ sessionId }, { surface: 'cli', authority: 'present_user' });
+  expect(inventory).toEqual({ items: [] });
+  expect(dispatches).toEqual([expect.objectContaining(expectedInput)]);
+});
+
+
+it.each([
   { runActionId: 'review.new_round', rootActionId: 'review.new_round',
     rootInput: { runId: 'retained-review', target: { kind: 'detached' }, fresh: true } },
   { runActionId: 'review.follow_up', rootActionId: 'execution.run.action',

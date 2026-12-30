@@ -30,7 +30,7 @@ import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } f
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
-import { isRetainedSessionTranscriptActionIdV1, readForeignRetainedSessionTranscriptTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isRetainedSessionTranscriptActionIdV1, isSessionReviewEngineDiscoveryTargetV1, projectRestrictedReviewEngineDiscoveryV1, readForeignRetainedSessionTranscriptTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -1769,7 +1769,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         && isSessionShellTargetV1(binding.actionId, binding.target);
     const prepareReviewCountCodec = foreignGuest && binding.target.kind === 'session'
         && isReviewCountInvocation(binding.actionId, params.input);
-    const prepareManagedControllerCodec = prepareSessionShellCodec || prepareReviewCountCodec || encryptedRestrictedSpawn || encryptedReviewStart || encryptedScopedRunCandidate
+    const prepareReviewDiscoveryCodec = foreignGuest && custody.accessClass === 'restricted'
+        && isSessionReviewEngineDiscoveryTargetV1(binding.actionId, binding.target);
+    const prepareManagedControllerCodec = prepareSessionShellCodec || prepareReviewCountCodec || prepareReviewDiscoveryCodec || encryptedRestrictedSpawn || encryptedReviewStart || encryptedScopedRunCandidate
         || restrictedWorkflowCandidate && custody.accountMode === 'e2ee' || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) })
         && !(scopedDetachedRunCandidate && custody.accountMode === 'plain');
@@ -3680,6 +3682,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     sessionTarget?: Extract<ExternalActionEncryptionBindingV2['target'], { kind: 'session' }>;
     restrictedShellSessionId?: string;
     reviewCountSessionId?: string;
+    reviewEngineDiscoverySessionId?: string;
     input: unknown;
     authority?: ActionRequiredAuthority;
     handoffAdmission?: ExternalActionRequestEnvelopeV2['handoffAdmission'];
@@ -3955,6 +3958,12 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const reviewCountSession = foreignCustody && params.reviewCountSessionId && isReviewCountInvocation(params.actionId, params.input)
         ? { kind: 'session' as const, sessionId: params.reviewCountSessionId } : undefined;
     if (reviewCountSession) target = reviewCountSession;
+    const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId: params.actionId, input: params.input,
+        sessionId: params.reviewEngineDiscoverySessionId, foreign: foreignCustody, accessClass: custody?.accessClass });
+    if (reviewDiscovery) {
+        target = reviewDiscovery.target;
+        params = { ...params, input: reviewDiscovery.input };
+    }
     const acquiredWorkflowComputer = pressedWorkflow && params.acquiredWorkflowComputer;
     if (acquiredWorkflowComputer && foreignCustody) workflowMode ??= await account.resolveAccountMode(params.signal);
     if (needsAccessClass && foreignCustody && custody.accessClass === undefined

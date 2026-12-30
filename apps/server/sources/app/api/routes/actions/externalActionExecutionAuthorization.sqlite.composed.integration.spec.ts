@@ -13244,6 +13244,51 @@ describe("external Action execution authorization", () => {
         }
     });
 
+    it('admits Review engine discovery only for the requester’s own Session on the shared Machine', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machineId = fixture.machine.id;
+        const installationId = fixture.machine.installationId!;
+        await db.machine.update({ where: { id: machineId }, data: {
+            active: true, accessClass: 'restricted',
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: guest.id,
+            accessLevel: 'view', accessClass: 'restricted', createdByAccountId: fixture.account.id } });
+        const homeId = await getOrCreateServerIdentityId();
+        const placeSession = async (accountId: string) => {
+            const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId, machineId, sessionId: session.id, data: 'control' } });
+            await db.session.update({ where: { id: session.id }, data: {
+                runtimeMachineTarget: { homeId, accountId, sessionId: session.id, machineId, installationId },
+            } });
+            return session.id;
+        };
+        const ownSession = await placeSession(guest.id);
+        const otherSession = await placeSession(fixture.account.id);
+        const { app } = await createApp(fixture.team.id, false);
+        const bearer = await auth.createToken(guest.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const actionId = 'review.engines.list';
+        const request = (sessionId: string) => app.inject({ method: 'POST',
+            url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+            headers: { authorization: `Bearer ${bearer}` },
+            payload: { v: 1, machineId, envelope: { ...fixture.envelope, input: { sessionId },
+                target: { kind: 'session', sessionId } } },
+        });
+        try {
+            const admitted = await request(ownSession);
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            const { binding } = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
+            expect(binding).toMatchObject({ accountId: guest.id, custodianAccountId: fixture.account.id,
+                machineId, installationId, restrictedTarget: true, target: { kind: 'session', sessionId: ownSession } });
+            const refused = await request(otherSession);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
+        } finally { await app.close(); }
+    });
+
     it('reads the signed Review inventory requester purpose row on a shared Machine', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });

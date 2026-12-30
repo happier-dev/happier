@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture, createSessionFixture, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createReadyMachineAgentInventoryFixture, createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -19,8 +20,14 @@ let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 describe('daemon-owned Review engine inventory', () => {
-    it.each([{ detached: false, cold: false }, { detached: true, cold: false }, { detached: false, cold: true }])(
-        'reads exact launch models from the captured Machine (detached=$detached, cold=$cold)', async ({ detached, cold }) => {
+    it.each([
+        { detached: false, cold: false, guestAccess: undefined },
+        { detached: true, cold: false, guestAccess: undefined },
+        { detached: false, cold: true, guestAccess: undefined },
+        { detached: false, cold: false, guestAccess: 'full' as const },
+        { detached: false, cold: false, guestAccess: 'restricted' as const },
+    ])('reads the right inventory on the captured Machine (detached=$detached, cold=$cold, guest=$guestAccess)',
+        async ({ detached, cold, guestAccess }) => {
         const requests: unknown[] = [];
         let sessionStatus = 200;
         let sessionReads = 0;
@@ -28,6 +35,13 @@ describe('daemon-owned Review engine inventory', () => {
             capabilities: { structuredNarration: true }, launchModelId: 'account-review-model' },
         { engineId: 'codex', value: 'codex', label: 'Codex', backendId: 'codex', enabled: true,
             capabilities: { structuredNarration: true } }];
+        const configuredItems = [
+            { ...items[0], engineId: 'requester-configured', value: 'requester-configured', label: 'Requester configured',
+                available: false, readiness: 'needsSignIn', unavailableCode: 'needsSignIn' },
+            { ...items[1], engineId: 'requester-disabled', value: 'requester-disabled', label: 'Requester switched off',
+                enabled: false, unavailableCode: 'account_disabled' },
+        ];
+        const expectedItems = guestAccess === 'full' ? [...items, ...configuredItems] : items;
         const profileSelections = [{ engineId: 'claude', profileId: 'review:focused' }];
         const selectionItems = [{ ...items[0], profileId: 'review:focused', enabled: false, available: false,
             readiness: 'needsSignIn', unavailableCode: 'needsSignIn' }];
@@ -44,19 +58,35 @@ describe('daemon-owned Review engine inventory', () => {
         });
         const inventoryBoundary = await createExternalActionAccountHttpBoundary({
             serverUrl: 'https://session-file-views.test', serverIdentityId: 'srv_review_inventory', accountId: 'alice',
-            machineId: 'm1', tokenEpoch: 0, actionId: 'review.engines.list', requesterInvocation: 'none',
-            execute: async (input: unknown, { target }) => {
-                requests.push({ input, target });
-                if (input && typeof input === 'object' && 'includeDisabled' in input) {
-                    const envelope = await machineExecutor.execute('review.engines.list', input, {
-                        surface: 'ui', authority: 'present_user', externalActionTarget: target,
-                    });
-                    if (!envelope.ok) throw new Error(envelope.errorCode);
-                    return envelope.result;
-                }
-                return { sessionId: detached ? null : 's1', items,
-                    ...(input && typeof input === 'object' && 'profileSelections' in input ? { selectionItems } : {}) };
-            },
+            machineId: 'm1', tokenEpoch: 0, actionId: 'review.engines.list',
+            ...(detached ? {} : { sessionId: 's1' }),
+            ...(guestAccess ? { custodian: { accountId: 'owner', displayName: 'Owner' }, accessClass: guestAccess,
+                ...(guestAccess === 'restricted' ? { sessionStart: 'scoped' as const } : {}) } : {}),
+            ...(guestAccess === 'full' ? {
+                requesterInvocation: 'credentials' as const,
+                execute: (input: unknown, { envelope }: { envelope: ExternalActionRequestEnvelope }) => {
+                    requests.push({ input, target: envelope.target });
+                    return { items: expectedItems,
+                        ...(input && typeof input === 'object' && 'profileSelections' in input ? { selectionItems } : {}) };
+                },
+            } : {
+                requesterInvocation: 'optional' as const,
+                execute: async (input: unknown, { target, envelope }: {
+                    target: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
+                    envelope: ExternalActionRequestEnvelope;
+                }) => {
+                    requests.push({ input, target: envelope.target });
+                    if (detached && input && typeof input === 'object' && 'includeDisabled' in input) {
+                        const reply = await machineExecutor.execute('review.engines.list', input, {
+                            surface: 'ui', authority: 'present_user', externalActionTarget: target,
+                        });
+                        if (!reply.ok) throw new Error(reply.errorCode);
+                        return reply.result;
+                    }
+                    return { items,
+                        ...(input && typeof input === 'object' && 'profileSelections' in input ? { selectionItems } : {}) };
+                },
+            }),
         });
         const machineInventory = createReadyMachineAgentInventoryFixture(items.map(item => ({ agentId: item.engineId, title: item.label })));
         const sessionReadBoundary = createSessionReadBatchFetchBoundary(async (url, init) => {
@@ -74,7 +104,8 @@ describe('daemon-owned Review engine inventory', () => {
         fixture = await createSessionFilesViewFixture({ rootPath: '/repo',
             credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, serverIdentityId: 'srv_review_inventory',
             machine: createMachineFixture({ id: 'm1', kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-                installationId: 'test-installation', storageMode: 'plain', access: createPlainMachineRowFixture({ id: 'm1', accountId: 'alice' }).access }),
+                installationId: 'test-installation', storageMode: 'plain', access: inventoryBoundary.machine.access,
+                ...(guestAccess ? { accessClass: guestAccess } : {}) }),
             rpc: async ({ method }) => method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
                 ? { protocolVersion: 1, projection: machineInventory.projection }
                 : method === RPC_METHODS.CAPABILITIES_DETECT ? machineInventory.capabilities
@@ -89,19 +120,24 @@ describe('daemon-owned Review engine inventory', () => {
             metadata: { ...fixture.session.metadata!, machineId: 'm1' } })]);
         if (cold) fixture.storage.setState({ sessions: {}, sessionListRowsByServerId: {} });
         const inventoryInput = { sessionId: detached ? null : 's1',
-            ...(detached ? { machineId: 'm1' } : {}), serverId: fixture.home.id, scope: 'paths' as const };
+            ...(detached ? { machineId: 'm1' } : {}), ...(guestAccess === 'full' ? { includeDisabled: true } : {}),
+            serverId: fixture.home.id, scope: 'paths' as const };
         const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => fixture.home.id });
-        expect(await executor.execute('review.engines.list', inventoryInput, { serverId: fixture.home.id }))
-            .toMatchObject({ ok: true, result: { sessionId: detached ? null : 's1', items } });
-        expect(requests).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId: 'm1' },
-            input: { sessionId: null, machineId: 'm1', scope: 'paths' } })]);
+        const inventory = await executor.execute('review.engines.list', inventoryInput, { serverId: fixture.home.id });
+        expect(inventory, JSON.stringify(inventory))
+            .toMatchObject({ ok: true, result: { sessionId: detached ? null : 's1', items: expectedItems } });
+        const restricted = guestAccess === 'restricted';
+        const target = restricted ? { kind: 'session', sessionId: 's1' } : { kind: 'machine', machineId: 'm1' };
+        const forwardedInput = { sessionId: restricted ? 's1' : null, ...(restricted ? {} : { machineId: 'm1' }),
+            ...(guestAccess === 'full' ? { includeDisabled: true } : {}), scope: 'paths' };
+        expect(requests).toEqual([expect.objectContaining({ target, input: forwardedInput })]);
         const selected = await executor.execute('review.engines.list', { ...inventoryInput, profileSelections }, {
             serverId: fixture.home.id,
             ...(detached ? { executionRunTargetMachineId: 'm1', externalActionTarget: { kind: 'machine', machineId: 'm1' } }
                 : { defaultSessionId: 's1' }),
         });
-        expect(requests.at(-1)).toMatchObject({ input: { sessionId: null, machineId: 'm1', scope: 'paths', profileSelections } });
-        expect(selected).toMatchObject({ ok: true, result: { items, selectionItems } });
+        expect(requests.at(-1)).toMatchObject({ target, input: { ...forwardedInput, profileSelections } });
+        expect(selected).toMatchObject({ ok: true, result: { items: expectedItems, selectionItems } });
         expect(await listReviewEnginesForVoiceTool({ sessionId: null, machineId: '', serverId: fixture.home.id }))
             .toMatchObject({ ok: false, errorCode: 'machine_not_selected' });
         expect(await listReviewEnginesForVoiceTool({ sessionId: null, machineId: 'm1' }))
@@ -110,12 +146,10 @@ describe('daemon-owned Review engine inventory', () => {
             expect(await listReviewEnginesForVoiceTool({ sessionId: 's1', machineId: 'm1', serverId: 'another-home' }))
                 .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
         }
-        const listed = await listReviewEngines({ sessionId: detached ? null : 's1', machineId: 'm1', serverId: fixture.home.id });
+        const listed = await listReviewEngines({ sessionId: detached ? null : 's1', machineId: 'm1', serverId: fixture.home.id,
+            ...(guestAccess === 'full' ? { includeDisabled: true } : {}) });
         if (!listed.ok) throw new Error(`Review Action inventory refused: ${JSON.stringify(listed)}`);
-        expect(listed.inventory.items).toEqual([
-            expect.objectContaining({ engineId: 'claude', launchModelId: 'account-review-model' }),
-            expect.objectContaining({ engineId: 'codex' }),
-        ]);
+        expect(listed.inventory.items).toEqual(expectedItems.map(item => expect.objectContaining(item)));
         expect(sessionReads).toBe(cold ? 3 : 0);
         if (detached) {
             const machine = { machineId: 'm1', serverId: fixture.home.id };

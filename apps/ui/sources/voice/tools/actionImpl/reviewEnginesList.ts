@@ -1,4 +1,5 @@
 import { ReviewEngineInventorySchema, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
+import { REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveSessionListPreferredServerIdFromState } from '@/sync/domains/session/listing/sessionListLookupState';
@@ -35,7 +36,8 @@ export async function listReviewEnginesForVoiceTool(params: Readonly<{
   const account = capturedAccount ?? await captureLazyActionAccountContext(serverId);
   try {
     account.assertCurrent();
-    const response = await executeOriginalAccountMachineAction({ account, machineId, actionId: 'review.engines.list',
+    const response = await executeOriginalAccountMachineAction({ account, machineId, actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1,
+      ...(sessionId ? { reviewEngineDiscoverySessionId: sessionId } : {}),
       requestId: randomUUID(), input: { sessionId: null, machineId,
         ...(params.includeDisabled !== undefined ? { includeDisabled: params.includeDisabled } : {}),
         ...(params.engineIds ? { engineIds: params.engineIds } : {}),

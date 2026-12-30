@@ -113,6 +113,7 @@ export type CliOriginalAccountMachineActionDispatch = (input: Readonly<{
     withMachineDelivery?: Parameters<typeof dispatchOriginalAccountAction>[0]['withMachineDelivery'];
     /** Signed Session routes already resolved the linked Machine for transport placement. */
     sessionTarget?: Readonly<{ kind: 'session'; sessionId: string }>;
+    reviewEngineDiscoverySessionId?: string;
   }>) => Promise<ActionExecuteResult | null>;
 export type CliMachineActionServerScopeCurrent = (input: Readonly<{
     serverId?: string | null;
@@ -328,6 +329,7 @@ export function createCliMachineActionTransport(
     return await dispatchOriginalAccountAction({ actionId: input.actionId, input: input.input,
       requestId: context.actionRequestId, target,
       ...(input.sessionTarget ? { sessionMachineId: input.machineId } : {}),
+      ...(input.reviewEngineDiscoverySessionId ? { reviewEngineDiscoverySessionId: input.reviewEngineDiscoverySessionId } : {}),
       credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
       ...(input.foreignTargetOnly ? { foreignTargetOnly: input.foreignTargetOnly } : {}),

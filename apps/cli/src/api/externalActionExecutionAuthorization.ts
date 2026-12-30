@@ -1,7 +1,7 @@
 import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
-import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalSessionInputAccountActionCustody, projectRestrictedReviewEngineDiscoveryV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
@@ -1178,6 +1178,7 @@ type OriginalAccountActionInput = Readonly<{
   target: ExternalActionTargetV1;
   /** The installed receiver selected from the exact linked Session's owner metadata. */
   sessionMachineId?: string;
+  reviewEngineDiscoverySessionId?: string;
   /** Private result retained by the fresh preset origin, never read from Action input. */
   managedPresetOrigin?: Extract<ManagedPresetAcquireOriginV1, { kind: 'bound' }>;
   requireOwnAcquiredWorkflowComputer?: true;
@@ -2531,7 +2532,13 @@ async function prepareOriginalAccountAction(
     ? { ...runActionOrigin, reviewedChild: { actionId, role: actionId,
       inputDigest: computeActionInputApprovalDigestV1(actionId, input.input) } } : runActionOrigin;
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
-  const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedReview || encryptedScopedRun || foreign
+  // Reuse the installed publication this foreign delivery would read before mint.
+  const discoveryInstallation = input.reviewEngineDiscoverySessionId && input.serverIdentityId && foreign && machine?.access
+    ? await readInstalledMachine(machine) : undefined;
+  const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId, input: input.input,
+    sessionId: input.reviewEngineDiscoverySessionId, foreign, accessClass: discoveryInstallation?.accessClass });
+  if (reviewDiscovery) input = { ...input, ...reviewDiscovery };
+  const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedReview || encryptedScopedRun || reviewDiscovery || foreign
     && !(scopedDetachedRun && mode.mode === 'plain') && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
     || workflowActionOrigin && isReviewedMachineSetupCodecV1({ actionId: input.actionId, workflowActionOrigin }))
     ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
@@ -2689,7 +2696,7 @@ async function prepareOriginalAccountAction(
       ...recipient, randomBytes });
   } : undefined;
   const requestId = input.requestId;
-  const binding = (mode.mode === 'e2ee' || telemetryRead || plainDeploymentRead) && material ? { serverIdentityId: input.serverIdentityId!, accountId,
+  const binding = (mode.mode === 'e2ee' || telemetryRead || plainDeploymentRead || reviewDiscovery) && material ? { serverIdentityId: input.serverIdentityId!, accountId,
     ...(usageToken ? { credentialId: usageToken.credentialId }
       : workflowBinding && !('authentication' in workflowBinding) ? { credentialId: workflowBinding.credentialId }
         : { authentication: { kind: authentication.data.kind, tokenEpoch: authentication.data.tokenEpoch } }),
@@ -2939,7 +2946,8 @@ async function prepareOriginalAccountAction(
   } else if (telemetryRead && input.target.kind === 'machine' || linkCarrierDispatch && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
     const serverIdentityId = input.serverIdentityId;
     if (!serverIdentityId) return homeIdentityUnavailable('dispatch.machine_home_identity');
-    const installedPublication = spawnInstallation ?? (scopedController || !machine ? null : await readInstalledMachine(machine));
+    const installedPublication = discoveryInstallation === undefined
+      ? spawnInstallation ?? (scopedController || !machine ? null : await readInstalledMachine(machine)) : discoveryInstallation;
     const installed = scopedController ?? installedPublication;
     if (!installed && !telemetryRead && !linkCarrierDispatch) return fail('admission_unavailable', 'dispatch.machine_installation');
     // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.

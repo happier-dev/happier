@@ -1,10 +1,11 @@
 import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
 import { isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
+import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { readApiTokenKeylessSessionStatusTargetV1 } from '../auth/apiTokenGrant.js';
 
 export function isRetainedSessionTranscriptActionIdV1(actionId: string): actionId is
@@ -77,8 +78,39 @@ export function readForeignOwnSessionReviewCountTargetV1(binding: ExternalAction
   return action && isOwnSessionReviewCountActionV1(action) ? binding.target : undefined;
 }
 
+/** The observed access class selects framing. Home authorizes the exact Session. */
+export function projectRestrictedReviewEngineDiscoveryV1(params: Readonly<{
+  actionId: string;
+  input: unknown;
+  sessionId?: string;
+  foreign: boolean;
+  accessClass?: MachineAccessClassV1;
+}>) {
+  if (params.actionId !== REVIEW_ENGINES_LIST_ACTION_ID_V1 || !params.sessionId || !params.foreign
+    || params.accessClass !== 'restricted' || !params.input || typeof params.input !== 'object'
+    || Array.isArray(params.input)) return undefined;
+  const { machineId: _machineId, ...query } = params.input as Readonly<Record<string, unknown>>;
+  return { target: { kind: 'session' as const, sessionId: params.sessionId }, input: { ...query, sessionId: params.sessionId } };
+}
+
+export function isSessionReviewEngineDiscoveryTargetV1(
+  actionId: string,
+  target: ExternalActionExecutionAuthorizationBindingV1['target'],
+): target is Extract<ExternalActionExecutionAuthorizationBindingV1['target'], { kind: 'session' }> {
+  return actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1 && target.kind === 'session';
+}
+
+export function readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (binding.restrictedTarget === true && isSessionReviewEngineDiscoveryTargetV1(binding.actionId, binding.target)
+    && binding.accountId !== binding.custodianAccountId && binding.admittedMachineRole
+    && 'authentication' in binding && isOriginalExternalActionCustody(binding)
+    && !binding.nativeCredentialSpawnChild && !binding.handoffAdmission) return binding.target;
+  return undefined;
+}
+
 export function readSessionTargetForInstalledControllerCodecV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
-  return readRestrictedSessionShellTargetV1(binding) ?? readForeignOwnSessionReviewCountTargetV1(binding);
+  return readRestrictedSessionShellTargetV1(binding) ?? readForeignOwnSessionReviewCountTargetV1(binding)
+    ?? readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding);
 }
 
 /** An original input may reuse only the custody admitted for its exact Session. */

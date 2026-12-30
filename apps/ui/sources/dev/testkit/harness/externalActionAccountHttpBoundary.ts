@@ -44,6 +44,7 @@ import { isDeploymentDatabaseStatementWriteAdmissionV1 } from '@happier-dev/prot
 import { isDeploymentReadOnlyCarrierAdmissionV1, usesManagedControllerExternalActionCodecV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1, type RequestedSecretAnswerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { isSessionReviewEngineDiscoveryTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -169,6 +170,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
         requesterInvocation: 'credentials';
         execute(input: unknown, context: Readonly<{
             target: MachineTarget;
+            envelope: ExternalActionRequestEnvelope;
             requesterAccountContext: NonNullable<ReturnType<typeof openExternalActionRequesterAccountContextV1>>;
             secretAnswer?: RequestedSecretAnswerV1;
             requestId?: string;
@@ -304,9 +306,11 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             const plainDeploymentTransport = envelope.v === 2 && !params.encryption
                 && (isDeploymentReadOnlyCarrierAdmissionV1(deploymentAdmission)
                     || isDeploymentDatabaseStatementWriteAdmissionV1(deploymentAdmission));
+            const plainSessionReviewTransport = envelope.v === 2 && !params.encryption && params.custodian !== undefined
+                && envelope.target !== undefined && isSessionReviewEngineDiscoveryTargetV1(params.actionId, envelope.target);
             // These requests can seal to the installation on either Account mode.
             if ((envelope.v === 2) !== Boolean(params.encryption || requesterOperationRead || managedOperation || plainDeploymentTransport
-                || params.managedAcquireDelegation)) throw new Error('Unexpected external Action fixture Account mode');
+                || plainSessionReviewTransport || params.managedAcquireDelegation)) throw new Error('Unexpected external Action fixture Account mode');
             const target = envelope.target;
             if (!target || (request && request.machineId !== machine.id) || (target.kind === 'session'
                 ? !request || target.sessionId !== params.sessionId
@@ -388,6 +392,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
                         ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                         ...(deploymentCandidatePublication ? { deploymentCandidatePublication } : {}),
+                        ...(params.custodian && plainSessionReviewTransport ? { admittedMachineRole: machine.access.role } : {}),
                         ...(restrictedForeignCustody ? { restrictedTarget: true as const } : {}),
                         ...(encryptedForeignWorkflow || encryptedForeignRun ? { fullRequesterStart: true as const } : {}),
                         ...(encryptedForeignWorkflow ? { workflowRequesterConfirmation: request.workflowRequesterConfirmation } : {}),
@@ -405,7 +410,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 authentication: { kind: 'account' as const, tokenEpoch: params.tokenEpoch },
                 actionId: params.actionId, target };
             // Another person's computer opens these requests with its own key only, e.g. a change to a Sync link.
-            const usesControllerCodec = requesterOperationRead || ((params.encryption !== undefined || managedOperation || plainDeploymentTransport || params.managedAcquireDelegation)
+            const usesControllerCodec = requesterOperationRead || ((params.encryption !== undefined || managedOperation || plainDeploymentTransport || plainSessionReviewTransport || params.managedAcquireDelegation)
                 && request?.executionAuthorization !== undefined
                 && !request.executionAuthorization.invocationTransportKey && usesManagedControllerExternalActionCodecV1(request.executionAuthorization.binding));
             const controllerCodec = usesControllerCodec
@@ -454,7 +459,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                         authorization: request.executionAuthorization, envelope, resourceContinuation,
                         requestId: envelope.requestId, signal: init?.signal, requestHeaders });
                 } else if (params.requesterInvocation === 'credentials') result = await params.execute(input, {
-                    target: machineTarget, requesterAccountContext: opened.credentials, requestId: envelope.requestId, signal: init?.signal, requestHeaders,
+                    target: machineTarget, envelope, requesterAccountContext: opened.credentials, requestId: envelope.requestId, signal: init?.signal, requestHeaders,
                     ...(opened.secretAnswer ? { secretAnswer: opened.secretAnswer } : {}),
                 });
                 else {
