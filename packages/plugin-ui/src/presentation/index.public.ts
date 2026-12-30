@@ -1466,6 +1466,8 @@ export {
   type HappierRaisedEdgeSide,
   type HappierRaisedEdgeState,
 } from './layout/raisedEdge.js';
+// The corner and shadow of a floating notice, drawn by core's notice host and an announced floating Surface.
+export { HAPPIER_NOTICE_SHAPE } from './layout/noticeShape.js';
 export {
   HAPPIER_FIELD_BOX_METRICS,
   HAPPIER_FIELD_BOX_SHAPE,

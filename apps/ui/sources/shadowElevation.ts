@@ -53,7 +53,7 @@ function token(
  * |-------|-------------------|-----------------------------------------------------------------|
  * | 1     | xs: 0 1px 2px     | controls (field boxes, outline buttons, chips); dark in-flow cards |
  * | 2     | sm: 0 1px 3px     | tooltips, compact menus, small floating marks                   |
- * | 3     | md: 0 4px 6px     | headers and notices that float over content, larger menus        |
+ * | 3     | md: 0 4px 6px     | headers that float over content, larger menus                    |
  * | 4     | lg: 0 10px 15px   | popovers, dialogs, sheets                                        |
  * | 5     | lg, double alpha  | the rare floating moment that must stand out                     |
  * | 6     | wide, faint       | a full-height overlay pane (not a card)                          |

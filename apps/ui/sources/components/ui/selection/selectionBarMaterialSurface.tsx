@@ -21,14 +21,15 @@ function SelectionBarMaterialSurface(input: Parameters<HappierMaterialSurfaceRen
     const radius = readSurfaceStyleProperty(input.style, 'borderRadius');
     const corner = typeof radius === 'number' ? radius : 0;
     return (
-        <View style={[materialStyles.lift, { borderRadius: corner }]}>
+        <View style={[materialStyles.frame, input.lifted ? null : materialStyles.lift, { borderRadius: corner }]}>
             {renderModalRimMaterialSurface({ ...input, style: [input.style, materialStyles.edge] })}
         </View>
     );
 }
 
 const materialStyles = StyleSheet.create((theme) => ({
-    lift: { maxWidth: '100%', ...shadowLevelStyle(theme.colors.shadowLevels[2]) },
+    frame: { maxWidth: '100%' },
+    lift: shadowLevelStyle(theme.colors.shadowLevels[2]),
     edge: resolveThemeSurfaceBorderStyle({
         borderColor: theme.colors.border.modal,
         edge: resolveThemeRaisedEdge(theme, 'modal'),

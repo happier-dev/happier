@@ -2,7 +2,8 @@ import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui';
 import type { ReactElement, ReactNode } from 'react';
 import { View } from 'react-native';
 
-import { HappierSurface, type HappierFloatingRole } from '../presentation/layout/Surface.js';
+import { HappierSurface, type HappierFloatingRole, type HappierMaterialSurfaceRender } from '../presentation/layout/Surface.js';
+import { HAPPIER_NOTICE_SHAPE } from '../presentation/layout/noticeShape.js';
 import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import type { HappierMaterialRole } from '../presentation/layout/material.js';
 import { useOptionalHappierUiPalette } from '../environment/context.js';
@@ -37,6 +38,7 @@ export type SurfaceProps = Readonly<{
 export type CardProps = Omit<SurfaceProps, 'announce' | 'onNoticeInteraction'>;
 
 const ANNOUNCED_STYLE = { width: '100%', minWidth: 0 } as const;
+const NOTICE_STYLE = { ...ANNOUNCED_STYLE, ...HAPPIER_NOTICE_SHAPE } as const;
 const boundedHeightStyle: HappierPortableStyle = { flexShrink: 1 };
 
 export function SurfaceChrome({
@@ -51,18 +53,21 @@ export function SurfaceChrome({
   materialRole = 'content',
   floatingRole,
   boundedHeight = false,
-}: SurfaceProps & Readonly<{ boundedHeight?: boolean }>): ReactElement {
+  notice = false,
+}: SurfaceProps & Readonly<{ boundedHeight?: boolean; notice?: boolean }>): ReactElement {
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme);
   const host = useOptionalPluginUiPresentationHost();
   // What floats has no border of its own where the host draws one: the host's floating edge lies over its glass, as on
   // its own notices and bars. A border under the glass vanished at the four corners, which the frost paints square.
-  const floatingEdge = materialRole === 'floating' ? host?.renderSelectionBarMaterialSurface : undefined;
+  const hostEdge = materialRole === 'floating' ? host?.renderSelectionBarMaterialSurface : undefined;
+  const floatingEdge: HappierMaterialSurfaceRender | undefined = notice && hostEdge ? input => hostEdge({ ...input, lifted: true }) : hostEdge;
+  const borderRadius = notice ? HAPPIER_NOTICE_SHAPE.borderRadius : theme.radii.panel;
   const inset = SURFACE_PADDING_BY_SIZE[padding];
   const contentStyle: HappierPortableStyle = {
     width: '100%',
     minWidth: 0,
-    borderRadius: theme.radii.panel,
+    borderRadius,
     backgroundColor: tone === 'inset' ? palette?.segmentTrack ?? theme.colors.elevatedSurface
       : tone === 'muted' ? theme.colors.elevatedSurface : theme.colors.surface,
     borderWidth: tone === 'inset' || floatingEdge ? 0 : 1,
@@ -84,7 +89,7 @@ export function SurfaceChrome({
       // The material and its frame both have to pass the parent's height limit on to a scrolling body.
       frameStyle={boundedHeight ? boundedHeightStyle : undefined}
       style={boundedHeight ? [contentStyle, boundedHeightStyle] : contentStyle}
-      pressableStyle={{ width: '100%', borderRadius: theme.radii.panel }}
+      pressableStyle={{ width: '100%', borderRadius }}
       pressedStyle={{ opacity: 0.985 }}
     >
       {children}
@@ -94,12 +99,9 @@ export function SurfaceChrome({
 
 /** A semantic content surface with no implicit interior spacing. */
 export function Surface({ announce, onNoticeInteraction, ...props }: SurfaceProps): ReactElement {
-  const theme = usePluginTheme();
-  const palette = useOptionalHappierUiPalette(theme);
-  // An announced floating surface is a notice over the page: it casts the shadow the host's own notices cast.
-  const lift = announce !== undefined && props.materialRole === 'floating' && palette?.noticeLift
-    ? { borderRadius: theme.radii.panel, ...palette.noticeLift } : undefined;
-  const surface = <SurfaceChrome {...props} />;
+  // An announced floating surface is a notice over the page: it has the corner and shadow of the host's own notices.
+  const notice = announce !== undefined && props.materialRole === 'floating';
+  const surface = <SurfaceChrome {...props} notice={notice} />;
   const interaction = onNoticeInteraction === undefined ? undefined : {
     onMouseEnter: () => onNoticeInteraction.setHovered(true),
     onMouseLeave: () => onNoticeInteraction.setHovered(false),
@@ -107,7 +109,7 @@ export function Surface({ announce, onNoticeInteraction, ...props }: SurfaceProp
     onBlur: () => onNoticeInteraction.setFocused(false),
   };
   return announce === undefined ? surface
-    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={lift ? [ANNOUNCED_STYLE, lift] : ANNOUNCED_STYLE} {...interaction}>{surface}</View>;
+    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={notice ? NOTICE_STYLE : ANNOUNCED_STYLE} {...interaction}>{surface}</View>;
 }
 
 /** An in-flow card surface with the standard inset. */

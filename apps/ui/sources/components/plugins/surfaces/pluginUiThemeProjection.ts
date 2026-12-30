@@ -354,8 +354,6 @@ export function projectPluginUiHostPalette(theme: Pick<Theme, 'colors' | 'dark'>
         segmentThumbLift: shadowLevelStyle(colors.shadowLevels[1]),
         // Menus and a field's choices stand on the menu step core's FloatingOverlay draws.
         menuLift: shadowLevelStyle(colors.shadowLevels[2]),
-        // A plugin's notice over its page casts what the App's own notices cast (`PresentationNoticeHost`).
-        noticeLift: shadowLevelStyle(colors.shadowLevels[3]),
         // A navigation column's rows on the shell plane: the same chip and hover core rows draw
         // (`HAPPIER_COLLECTION_LIST_ROW_STYLE` over `Item`).
         navigationSelected: resolveNavigationSelectedFill(colors, theme.dark),

@@ -7,7 +7,7 @@ import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictu
 
 import { Text } from '@/components/ui/text/Text';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_NOTICE_SHAPE, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -15,7 +15,6 @@ import {
     useOverlayMotionAnimation,
     useOverlayPresence,
 } from '@/components/ui/overlays/motion/overlayMotion';
-import { shadowLevelStyle } from '@/shadowElevation';
 import { resolveThemeSurfaceBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
@@ -25,7 +24,6 @@ import { useAppShellContentPane } from '@/components/navigation/shell/appShellCo
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { useOpenMenuRects, type OpenMenuRect } from '@/components/ui/overlays/openMenuRects';
@@ -56,9 +54,8 @@ import {
 // Docked at the bottom, it travels in from the content side, above the edge it stands on.
 const NOTICE_MOTION = resolveOverlayMotionPreset({ kind: 'popover', direction: 'bottom' });
 
-/** A notice is a floating surface (toast): the floating hairline and its rim, at the toast's radius. */
-// A floating surface: the `lg` step of the one radius base (the floating-overlay radius).
-const NOTICE_RADIUS_PX = FLOATING_OVERLAY_METRICS.radiusPx;
+/** A notice is a floating surface (toast): the floating hairline and its rim, at the corner a plugin's notice has too. */
+const NOTICE_RADIUS_PX = HAPPIER_NOTICE_SHAPE.borderRadius;
 
 const stylesheet = StyleSheet.create((theme) => ({
     stack: {
@@ -69,7 +66,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     notice: {
         maxWidth: 560,
-        borderRadius: NOTICE_RADIUS_PX,
+        ...HAPPIER_NOTICE_SHAPE,
         ...resolveThemeSurfaceBorderStyle({
             borderColor: theme.colors.border.modal,
             edge: resolveThemeRaisedEdge(theme, 'modal'),
@@ -80,7 +77,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s12,
-        ...shadowLevelStyle(theme.colors.shadowLevels[3]),
     },
     noticeText: {
         // The row title's size and rhythm, in the body's regular weight: the message is read, not scanned.

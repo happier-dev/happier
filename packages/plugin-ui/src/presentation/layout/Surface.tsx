@@ -89,6 +89,8 @@ export type HappierMaterialSurfaceRender = (input: Readonly<{
   noCoat?: boolean;
   finishRole?: HappierSurfaceFinishRole;
   floatingRole?: HappierFloatingRole;
+  /** The frame around it already casts its shadow, so the host adds none. */
+  lifted?: boolean;
   nested?: boolean;
   children?: ReactNode;
   style?: HappierStyleProp;
