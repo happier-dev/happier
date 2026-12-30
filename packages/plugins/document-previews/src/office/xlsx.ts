@@ -10,7 +10,7 @@ type Cell = { value: XlsxValue; formula?: string; isText?: true };
 type CellLabels = Map<number, { column: number; name: string }[]>;
 type Sheet = Map<string, Cell>;
 type Workbook = Map<string, Sheet>;
-type Inspected = Extract<OfficeInspectResult, { kind: 'inspected' }>;
+type Inspected = Extract<OfficeInspectResult, { sheets: unknown }>;
 
 const decoder = new TextDecoder();
 const workbookPath = 'xl/workbook.xml';
