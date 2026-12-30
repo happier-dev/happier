@@ -1055,6 +1055,43 @@ describe('createActionExecutor (review.start)', () => {
     expect(round?.reviewerOutcomes).toMatchObject([{ outcome: 'failed',
       reason: { errorCode: refusal.errorCode, details: { reason: 'source-unavailable' } } }]);
   });
+  it('starts a report from the token’s admitted Session while refusing direct Session status', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const target = { kind: 'session', sessionId: 's1' } as const;
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: {
+      ids: ['review.start', 'review.get', 'scm.diffSummary.capture', 'scm.status.snapshot'], families: [],
+    } } satisfies typeof API_TOKEN_FULL_GRANT_V1;
+    const credential = { accountId: 'owner', principalId: 'owner',
+      credentialId: '00000000-0000-4000-8000-000000000001', grant };
+    const binding = { ...credential, custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine-1',
+      installationId: 'installation', actionId: 'review.start', requestId: 'request',
+      requestEnvelopeDigest: 'a'.repeat(43), target, accountEncryptionMode: 'plain' } as const;
+    const context = { surface: 'api', authority: 'account_automation', runtimeAccountId: 'owner',
+      serverId: 'home', defaultSessionId: target.sessionId, defaultSessionMachineId: binding.machineId,
+      externalActionTarget: target, externalActionCredential: credential } as const;
+    const executor = createActionExecutor({
+      reviewRecords: () => records, actionAutomations: createEmptyActionAutomationPortV1(),
+      sessionStatusGet: async ({ sessionId }) => ({
+        session: { id: sessionId, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+          encryption: null, path: '/repo', machineId: binding.machineId },
+        projectContextSource: { kind: 'source', sourceId: 'session-project' },
+      }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'run', callId: 'call', sidechainId: 'call' }),
+    });
+    const direct = await executor.execute('session.status.get', { sessionId: target.sessionId }, context);
+    expect(direct).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      details: { actionId: 'session.status.get', reason: 'action_not_granted' } });
+    const started = await executor.execute('review.start', { sessionId: target.sessionId,
+      source: { kind: 'workingTree', area: 'pending' }, instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
+    }, { ...context, externalActionExecutionAuthorization:
+      ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding }) });
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(records.readMetadata(deriveAdmittedDetachedReviewIdV1(binding))).toMatchObject({
+      projectSourceId: 'session-project',
+    });
+  });
   it.each(['one reviewer', 'several reviewers'] as const)('names an API token’s Session Review after its own signed request (%s)', async roster => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');

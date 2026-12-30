@@ -647,8 +647,11 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         let initialComparison: ScmComparison | undefined;
         let comparisonCwd = reviewInput.cwd ?? (sessionId && sessionId !== ctx.defaultSessionId ? undefined : ctx.agentStartContext?.baseline.directory);
         comparisonCwd ??= ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.project?.directory : undefined;
+        const statusReadParent = limitedTokenStart && signedStart.actionId === REVIEW_START_ACTION_ID_V1
+          && signedStart.target.kind === 'session' && signedStart.target.sessionId === sourceSessionId
+          ? { actionId: REVIEW_START_ACTION_ID_V1, input: parsed.data as JsonObject } : undefined;
         const sourceStatusRead = !documentSubject && !reviewInput.reviewRound && sourceSessionId && deps.sessionStatusGet
-          ? readReviewSessionStatusV1(ctx, sourceSessionId, executeHostChild, true) : undefined;
+          ? readReviewSessionStatusV1(ctx, sourceSessionId, executeHostChild, true, statusReadParent) : undefined;
         // A Workflow's Review of a named Session happens where that Session works. The Run keeps its own folder when it
         // lies in the Session's, for example a worktree.
         let placeSessionId = sessionId;

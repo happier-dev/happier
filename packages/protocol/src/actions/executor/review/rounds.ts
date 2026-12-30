@@ -3,7 +3,7 @@ import { prepareReviewRoundV1, prepareReviewHumanRoundV1, projectPreparedReviewC
 import { ScmComparisonCaptureActionOutputSchema, type ScmComparisonCaptureActionInput, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { ScmLogListResponseSchema, type ScmLogListRequest, type ScmLogListResponse } from '../../../scm/index.js';
-import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput } from '../sessionScope.js';
 import { readReviewRunActionPayload } from '../executionRuns.js';
@@ -20,6 +20,7 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automatio
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
+import type { HostReviewedParentV1 } from '../../approvedOperationV1.js';
 import { reviewReviewerIdentitiesForStartV1 } from '../../../reviews/reviewStart.js';
 import { readCapturedReviewSelectedPathsV1 } from '../../../reviews/scope.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
@@ -33,9 +34,16 @@ import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResoluti
 
 /** Initial Review consumers share the Session's Machine and accepted Project snapshot. */
 export async function readReviewSessionStatusV1(ctx: ActionExecutorContext, sessionId: string,
-  executeHostChild: RoundActionInvocation['executeHostChild'], includeAcceptedWorkspace = false): Promise<SessionStatusResult> {
-  const response = await executeHostChild('session.status.get', { sessionId, live: false,
-    ...(includeAcceptedWorkspace ? { includeAcceptedWorkspace: true } : {}) }, ctx);
+  executeHostChild: RoundActionInvocation['executeHostChild'], includeAcceptedWorkspace = false,
+  admittedParent?: HostReviewedParentV1): Promise<SessionStatusResult> {
+  const input = { sessionId, live: false, ...(includeAcceptedWorkspace ? { includeAcceptedWorkspace: true } : {}) };
+  const response = admittedParent
+    ? await invokeHostReviewedChildV1({
+      parent: admittedParent, context: ctx,
+      child: { action: SESSION_STATUS_GET_ACTION_ID_V1, role: SESSION_STATUS_GET_ACTION_ID_V1, input },
+      execute: (childInput, context, childId) => executeHostChild(childId, childInput, context),
+    })
+    : await executeHostChild(SESSION_STATUS_GET_ACTION_ID_V1, input, ctx);
   if (!response.ok) throw createActionExecuteFailureError(response);
   const status = SessionStatusResultSchema.safeParse(response.result);
   if (!status.success || status.data.session.id !== sessionId) throw new RpcError('invalid_action_output', 'invalid_action_output');
