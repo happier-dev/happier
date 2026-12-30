@@ -1,4 +1,6 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { buildSessionStopHoldV1, resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -53,11 +55,12 @@ describe('a message from a person who may steer a stopped Session', () => {
             sessionId: session.id, machineId: machine.id, installationId: machine.installationId! } } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
             accountId: guest.id, accessLevel: input.level ?? 'edit', canApprovePermissions: false } });
-        const request = async (personId: string, method: 'POST' | 'PATCH' | 'GET', path: string, payload?: object, bearer?: string) => {
+        const request = async (personId: string, method: 'POST' | 'PATCH' | 'GET', path: string, payload?: object, bearer?: string, headers?: Record<string, string>) => {
             let answer = { status: 0, body: '' };
             await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
                 const response = await app.inject({ method, url: `/v2/sessions/${session.id}/pending${path}`,
-                    headers: bearer ? { authorization: `Bearer ${bearer}` } : { 'x-test-user-id': personId }, ...(payload ? { payload } : {}) });
+                    headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : { 'x-test-user-id': personId }), ...headers },
+                    ...(payload ? { payload } : {}) });
                 answer = { status: response.statusCode, body: response.body };
             }, bearer ? { authentication: 'real' } : undefined);
             return answer;
@@ -231,6 +234,53 @@ describe('a message from a person who may steer a stopped Session', () => {
         const tokenRearm = await exact();
         expect(tokenRearm).toMatchObject({ localId: sent.localId, startAskedByOwner: true });
         expect(tokenRearm).not.toHaveProperty('personMessageAt');
+    });
+
+    it('holds the owner’s queued message after Stop until the owner presses Send now', async () => {
+        const chat = await shared({ running: true });
+        const sent = await chat.send(chat.owner.id, { resumeWhenAvailable: false });
+        expect(sent.status, sent.body).toBe(200);
+        expect(await chat.start()).toBeNull();
+        const queued = await db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: chat.session.id, localId: sent.localId } },
+            select: { createdAt: true },
+        });
+        const queuedAt = queued.createdAt.getTime();
+
+        const stop = buildSessionStopHoldV1({ rawSession: chat.session, executionAuthority: 'present_user',
+            stopIntent: 'explicit_stop', requestId: randomUUID(), requestedAtMs: Math.max(Date.now(), queuedAt + 1) });
+        if (stop.kind !== 'hold') throw new Error('The owner’s Stop did not author a hold');
+        const metadata = { [SESSION_EXPLICIT_STOP_METADATA_KEY]: stop.stop };
+        // At this boundary the runner has already retired and committed the person's Stop.
+        await db.session.update({ where: { id: chat.session.id }, data: { active: false, metadata: JSON.stringify(metadata) } });
+
+        const token = await auth.createToken(chat.owner.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const press = (kind: 'enqueue' | 'send_now', headers?: Record<string, string>) =>
+            chat.request(chat.owner.id, 'PATCH', `/${sent.localId}/action`,
+                { requestedAction: { v: 1, kind }, resumeWhenAvailable: true }, token, headers);
+        const exactPending = async () => {
+            const response = await chat.request(chat.owner.id, 'GET', `?activationRequestId=${sent.localId}`, undefined, token);
+            expect(response.status, response.body).toBe(200);
+            const { pending }: { pending: Array<{ localId: string; personMessageAt?: number; status: string }> } = JSON.parse(response.body);
+            expect(pending).toMatchObject([{ localId: sent.localId, status: 'queued' }]);
+            return pending[0]!;
+        };
+        const automatic = await press('enqueue', { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+        expect(automatic.status, automatic.body).toBe(200);
+        const waiting = await exactPending();
+        expect(waiting.personMessageAt).toBe(queuedAt);
+        const stopped = await db.session.findUniqueOrThrow({ where: { id: chat.session.id } });
+        expect(stopped.active).toBe(false);
+        const wake = { metadata: JSON.parse(stopped.metadata!), machineAvailable: true, authorityAvailable: true };
+        expect(resolveSessionAutoResumeAdmissionV1({ ...wake, personMessageAt: waiting.personMessageAt })).toBe('held_by_person');
+
+        const pressed = await press('send_now');
+        expect(pressed.status, pressed.body).toBe(200);
+        expect(await chat.start()).toEqual({ status: 'waiting', message: sent.localId });
+        const ready = await exactPending();
+        expect(ready.personMessageAt).toBeGreaterThan(stop.stop.requestedAtMs);
+        expect(resolveSessionAutoResumeAdmissionV1({ ...wake, personMessageAt: ready.personMessageAt })).toBe('eligible');
     });
 
     it.each(['enqueue', 'send_now'] as const)('uses the owner’s fresh %s request to lift an older Stop', async kind => {
