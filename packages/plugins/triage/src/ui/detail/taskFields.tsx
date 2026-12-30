@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
@@ -515,7 +514,7 @@ export function TriageCreateTaskFields(props: Readonly<{
     if (!pickerPending || active === null || active.opened || pickerDirectory?.status === 'loading') return;
     active.opened = true;
     const people = (peopleDirectory?.choices ?? []).map(({ id, label }) => ({ id, label }));
-    void host.selectActionInput({ hostAction: { action: SESSION_SPAWN_NEW_ACTION_ID_V1, projection: 'taskParticipant' }, people,
+    void host.selectActionInput({ hostAction: { action: 'session.spawn_new', projection: 'taskParticipant' }, people,
       ...(includeAccountPeople ? { includeAccountPeople: true } : {}) }, { signal: active.abort.signal }).then(result => {
       if (active.abort.signal.aborted || result.kind === 'cancelled') return;
       if (result.kind !== 'taskParticipant') {
