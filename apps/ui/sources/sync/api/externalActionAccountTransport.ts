@@ -2920,14 +2920,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             && hasRestrictedProjectCopySourceV1(root)) {
             const sourceRoute = root.workspaceSyncAdmission!.source;
             try {
-                const [sourceRow, receivingRow] = await Promise.all([
-                    readPublishedMachineAtHome(account, sourceRoute.machineId, params.signal),
-                    admitted?.machine ?? readPublishedMachineAtHome(account, root.machineId, params.signal),
-                ]);
-                const receiver = receivingRow && await loadMachineRowRecipientV1(receivingRow);
+                const receiver = await readRecipient();
+                if (!receiver) return failure('admission_unavailable');
+                const sourceRow = await readPublishedMachineAtHome(account, sourceRoute.machineId, params.signal);
                 const source = sourceRow && await loadMachineRowRecipientV1(sourceRow);
-                if (!receiver || receiver.installationId !== root.installationId
-                    || !source || source.installationId !== sourceRoute.installationId) return failure('admission_unavailable');
+                if (!source || source.installationId !== sourceRoute.installationId) return failure('admission_unavailable');
                 const encrypted = root.accountEncryptionMode === 'e2ee';
                 const sourcePin = encrypted && sourceRow
                     ? await readOwnSignInExecutorKeyPin(account, sourceRoute.machineId, params.signal, sourceRow) : undefined;
@@ -2941,9 +2938,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...(transportMaterial ? { transportMaterial } : {}),
                     ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     restrictedProjectCopy: { request: params.input, rows,
-                        receivingInstallation: { machineId: root.machineId, installationId: receiver.installationId,
+                        receivingInstallation: { machineId: root.machineId, installationId: root.installationId,
                             installationPublicKey: encodeBase64(receiver.installationPublicKey, 'base64url'),
-                            installationXWingPublicKey: receiver.installationXWingPublicKey,
+                            installationXWingPublicKey: encodeBase64(receiver.installationXWing.publicKey, 'base64url'),
                             ...(receiver.installationXWingKeySignature ? { installationXWingKeySignature: receiver.installationXWingKeySignature } : {}) },
                         source: { ...source, ...sourceRoute, executorKeyPin: sourcePin } },
                 });

@@ -7656,7 +7656,12 @@ describe("a Sync link of an encrypted person on another person's computer", () =
     });
 });
 
-it.each(['plain', 'e2ee'] as const)('sends a Restricted Project Copy as the %s guest without making a sign-in', async mode => {
+it.each([
+    ['plain', 'matching'],
+    ['plain', 'different installation'],
+    ['e2ee', 'matching'],
+    ['e2ee', 'different installation'],
+] as const)('checks the Home recipient for a Restricted Project Copy as a %s guest with %s keys', async (mode, recipient) => {
     const secret = new Uint8Array(32).fill(54);
     const captured = mode === 'e2ee' ? await captureEncryptedActionHome(secret) : account!;
     const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
@@ -7680,7 +7685,7 @@ it.each(['plain', 'e2ee'] as const)('sends a Restricted Project Copy as the %s g
             installationId: 'installation-guest-source',
             ...machineRowKeysFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(56)), 'installation-guest-source') };
     const target = { ...createPlainMachineRowFixture({ id: targetMachineId, accountId: custodian.accountId }),
-        installationId: targetInstallationId, ...machineRowKeysFixture(targetKeys, targetInstallationId), accessClass: 'restricted',
+        installationId: targetInstallationId, installationPublicKey: encodeBase64(targetKeys.publicKey, 'base64'), accessClass: 'restricted',
         access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready', sessionStart: 'scoped' } };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, id => id === source.id
@@ -7715,7 +7720,7 @@ it.each(['plain', 'e2ee'] as const)('sends a Restricted Project Copy as the %s g
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         const workspaceSync = envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, envelope.input) : envelope.workspaceSyncAdmission;
         expect(workspaceSync).toMatchObject({ sourceMachineId, sourceWorkspaceRefId: refs[0]!.id });
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({
+        const authorized = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1, token: 'home-restricted-project-copy',
             binding: { ...binding, actionId, requestId, target: envelope.target,
                 machineId: targetMachineId, installationId: targetInstallationId, custodianAccountId: custodian.accountId,
@@ -7726,7 +7731,11 @@ it.each(['plain', 'e2ee'] as const)('sends a Restricted Project Copy as the %s g
                     source: { actorAccountId: captured.accountId, custodianAccountId: captured.accountId,
                         machineId: sourceMachineId, installationId: source.installationId, role: 'manage', encryptionMode: mode } } },
             installationRecipient: { ...installationRecipientAnswerFixture(targetKeys, targetInstallationId), accessClass: 'restricted' },
-        }) };
+        });
+        return { body: recipient === 'matching' ? authorized : {
+            ...authorized,
+            installationRecipient: { ...installationRecipientAnswerFixture(targetKeys, 'different-installation'), accessClass: 'restricted' },
+        } };
     } });
     const copied = { kind: 'opened' as const, setup: 'notRequired' as const, directory: refs[1]!.rootPath,
         workspace: { serverId: homeId, machineId: targetMachineId, workspaceId: refs[1]!.id, rootPath: refs[1]!.rootPath } };
@@ -7751,6 +7760,12 @@ it.each(['plain', 'e2ee'] as const)('sends a Restricted Project Copy as the %s g
 
     const answer = await executeOriginalAccountMachineAction({ account: captured, actionId, requestId,
         machineId: targetMachineId, authority: 'present_user', input });
-    expect(answer).toMatchObject({ ok: true, result: copied });
+    if (recipient === 'matching') {
+        expect(answer).toMatchObject({ ok: true, result: copied });
+        expect(homes.requestsFor(actionPath)).toHaveLength(1);
+    } else {
+        expect(answer).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+        expect(homes.requestsFor(actionPath)).toHaveLength(0);
+    }
     expect(homes.requestsFor(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)).toHaveLength(0);
 });
