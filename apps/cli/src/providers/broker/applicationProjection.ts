@@ -113,18 +113,21 @@ export function resolveTeamCredentialAccountProvider(input: Readonly<{
     return provider ? { provider, purpose: input.purpose } : null;
   }
   if (input.target.kind !== 'account') return null;
-  const key = buildQualifiedPluginContributionKey(input.target.account.service);
-  const provider = getProviderContribution(input.registry, key);
-  if (!provider) return null;
-  const family = projectOwnApiKeyAccountBrokerPurpose(provider);
-  if (!family) return null;
+  const serviceKey = buildQualifiedPluginContributionKey(input.target.account.service);
   const application = input.application;
-  if (application && (
-    buildQualifiedPluginContributionKey(application.implementationIdentity) !== key
-    || !family.endpointTemplateIds?.includes(application.endpointTemplateId)
-    || !projectApplicationEndpoint({ ...application, endpointTemplates: provider.definition.endpointTemplates })
-  )) return null;
-  return { provider, purpose: { consumer: provider.identity, purpose: family.purpose } };
+  const exactProvider = application
+    ? getProviderContribution(input.registry, buildQualifiedPluginContributionKey(application.implementationIdentity))
+    : undefined;
+  const providers = application ? (exactProvider ? [exactProvider] : []) : input.registry.providersByContributionKey.values();
+  const matches = [];
+  for (const provider of providers) {
+    const family = projectOwnApiKeyAccountBrokerPurpose(provider);
+    if (!family || buildQualifiedPluginContributionKey(family.service) !== serviceKey) continue;
+    if (application && (!family.endpointTemplateIds?.includes(application.endpointTemplateId)
+      || !projectApplicationEndpoint({ ...application, endpointTemplates: provider.definition.endpointTemplates }))) continue;
+    matches.push({ provider, purpose: { consumer: provider.identity, purpose: family.purpose } });
+  }
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 /**

@@ -10,7 +10,7 @@ import tweetnacl from 'tweetnacl';
 import { ProviderBrokerRequestAdmissionResponseV1Schema, type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DaemonExecutionRunBrokerAuthorityRequestV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import { AccountSettingsSchema, QualifiedConnectedAccountCredentialPayloadV1Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
-import { ANTHROPIC_API_KEY_ENV, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ANTHROPIC_API_KEY_ENV, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -46,6 +46,10 @@ import { createConnectedAccountTeamCredentialSourceSnapshot } from './teamCreden
 import { createTeamCredentialExternalModelCatalog } from './teamCredentialModelCatalog';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { anthropicConnectedAccountRuntime } from '../../../../../packages/plugins/claude/src/connectedAccounts/anthropicRuntime';
+import { openAiConnectedAccountRuntime } from '../../../../../packages/plugins/openai/src/auth/connectedAccountRuntime';
+import { PLUGIN_MANIFEST as OPENAI_PROVIDER_MANIFEST } from '../../../../../packages/plugins/openai-models/src/manifest';
+import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
+import { parseCodexProviderBindingEngineConfigV1 } from '../../../../../packages/plugins/codex/src/agent/providerBinding/runtimeConfig';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
 import { CLAUDE_MODEL_SOURCE_ACCOUNTS } from '../../../../../packages/plugins/claude/src/agent/runtime/connectedAccountKeys';
 import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/claude/src/agent/providerBinding/adapter';
@@ -69,15 +73,25 @@ const { applySessionTurnMutation }: typeof import('../../../../server/sources/ap
 
 const { createExecutionRunBrokerCurrentnessResolver }: typeof import('../../../../server/sources/app/teams/credentials/executionRunBrokerAuthorityResolver') = await import(server + 'app/teams/credentials/executionRunBrokerAuthorityResolver');
 
-const token = 'sk-' + 'ant-fixture-connected-account';
-const modelId = 'claude-haiku-4-5';
-const agentTargetKey = 'agent:happier.agent.claude/claude';
-const service = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE;
-const account = { service, accountId: 'key' };
-const contributionContractVersion = 'fixture-anthropic-api-key';
+const contributionContractVersion = 'fixture-api-key';
 const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential operation'); };
 
-it('lists models and answers recipient Claude Session and background Run requests using an ordinary Anthropic API key share', async () => {
+it.each([
+  { name: 'Anthropic', agentId: 'claude', agentPluginId: PLUGIN_MANIFEST.id,
+    service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, protocol: 'anthropic', manifest: PLUGIN_MANIFEST,
+    origin: 'https://api.anthropic.com', catalogPath: '/v1/models?limit=1000', modelId: 'claude-haiku-4-5',
+    adapter: CLAUDE_PROVIDER_BINDING_ADAPTER_V1, accountRuntime: anthropicConnectedAccountRuntime },
+  { name: 'OpenAI', agentId: 'codex', agentPluginId: 'happier.agent.codex',
+    service: OPENAI_CONNECTED_ACCOUNT_SERVICE, protocol: 'openai-responses', manifest: OPENAI_PROVIDER_MANIFEST,
+    origin: 'https://api.openai.com', catalogPath: '/v1/models', modelId: 'gpt-5.4',
+    adapter: CODEX_PROVIDER_BINDING_ADAPTER_V1, accountRuntime: openAiConnectedAccountRuntime },
+] as const)('uses an ordinary $name account share for brokered models in Sessions and Runs', async ({
+  name, agentId, agentPluginId, service, protocol, manifest, origin, catalogPath, modelId, adapter, accountRuntime,
+}) => {
+  const agentTargetKey = `agent:${agentPluginId}/${agentId}`;
+  const token = 'sk-' + 'fixture-connected-account';
+  const account = { service, accountId: 'key' };
+  const isAnthropic = protocol === 'anthropic';
   const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-anthropic-share-', initAuth: true, initEncrypt: true, env: {
     HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
     HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -110,45 +124,51 @@ it('lists models and answers recipient Claude Session and background Run request
     if (read.status !== 'resolved' || read.credential.content.t !== 'plain') throw new Error('Missing fixture key');
     return { ...read.credential, payload: QualifiedConnectedAccountCredentialPayloadV1Schema.parse(read.credential.content.v) };
   };
-  const manifest = PLUGIN_MANIFEST;
   const registry = createResolvedContributionRegistry({
-    ...resolveBuiltInContributions({ pluginIds: [manifest.id] }),
+    ...resolveBuiltInContributions({ pluginIds: [...new Set([manifest.id, agentPluginId, service.pluginId])] }),
     providers: manifest.contributes.providers.map(definition => ({
       definition, identity: { pluginId: manifest.id, localId: definition.id },
       pluginId: manifest.id, provenance: 'first_party', source: { kind: 'bundled' },
     })),
   });
-  const provider = registry.providersByContributionKey.get(`${service.pluginId}/${service.localId}`);
-  if (!provider) throw new Error('Missing Anthropic Provider');
+  const provider = registry.providersByContributionKey.get(`${manifest.id}/${manifest.contributes.providers[0]?.id}`);
+  if (!provider) throw new Error('Missing Provider');
   const [application] = projectAgentProviderBrokerApplications({
-    providers: [provider], agentTargetKey, acceptedProtocols: ['anthropic'],
+    providers: [provider], agentTargetKey, acceptedProtocols: [protocol],
   });
-  if (!application) throw new Error('Missing Claude application');
+  if (!application) throw new Error('Missing Provider application');
   const upstreamRequests: { path: string | undefined; key: string | string[] | undefined }[] = [];
-  const reply = 'Hello from the shared Anthropic account';
+  const requestPath = isAnthropic ? '/v1/messages' : '/v1/responses';
+  const upstreamKey = isAnthropic ? token : `Bearer ${token}`;
+  const reply = `Hello from the shared ${name} account`;
   const upstream = createServer(async (request, response) => {
-    upstreamRequests.push({ path: request.url, key: request.headers['x-api-key'] });
-    if (request.headers['x-api-key'] !== token) {
+    const key = request.headers[isAnthropic ? 'x-api-key' : 'authorization'];
+    upstreamRequests.push({ path: request.url, key });
+    if (key !== upstreamKey) {
       response.writeHead(401).end();
       return;
     }
-    if (request.method === 'POST' && request.url === '/v1/messages') {
+    if (request.method === 'POST' && request.url === requestPath) {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      if (body.model !== modelId || body.messages?.[0]?.content !== 'Hello') {
+      if (body.model !== modelId || (isAnthropic ? body.messages?.[0]?.content : body.input) !== 'Hello') {
         response.writeHead(400).end();
         return;
       }
-      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(isAnthropic ? {
         id: 'msg_1', type: 'message', role: 'assistant', model: modelId, stop_reason: 'end_turn', stop_sequence: null,
         content: [{ type: 'text', text: reply }], usage: { input_tokens: 2, output_tokens: 5 },
+      } : {
+        id: 'resp_1', object: 'response', status: 'completed', model: modelId,
+        output: [{ id: 'msg_1', type: 'message', role: 'assistant', status: 'completed',
+          content: [{ type: 'output_text', text: reply, annotations: [] }] }],
       }));
       return;
     }
-    if (request.url === '/v1/models?limit=1000') {
+    if (request.url === catalogPath) {
       response.writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ data: [{ id: modelId, display_name: 'Haiku' }], has_more: false }));
+        .end(JSON.stringify({ data: [{ id: modelId, display_name: modelId }], has_more: false }));
       return;
     }
     response.writeHead(404).end();
@@ -163,7 +183,7 @@ it('lists models and answers recipient Claude Session and background Run request
     resolveAddresses: async () => ['93.184.216.34'],
     transport: async ({ url, method, headers, signal }) => {
       const target = new URL(url);
-      expect(target.origin).toBe('https://api.anthropic.com');
+      expect(target.origin).toBe(origin);
       const response = await fetch(localOrigin + target.pathname + target.search, { method, headers, signal, redirect: 'error' });
       return { status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) };
     },
@@ -180,8 +200,8 @@ it('lists models and answers recipient Claude Session and background Run request
       const stored = await readCredential();
       if (!stored.credentialRevision) throw new Error('Missing credential revision');
       credentialRevisionBasis?.captureCredentialRevision(stored.credentialRevision);
-      type Context = Parameters<typeof anthropicConnectedAccountRuntime.materialize>[1];
-      return anthropicConnectedAccountRuntime.materialize(request, {
+      type Context = Parameters<typeof accountRuntime.materialize>[1];
+      return accountRuntime.materialize(request, {
         credentials: { get: async (key: string) => {
           const value = stored.payload.values[key];
           return typeof value === 'string' ? value : null;
@@ -203,8 +223,8 @@ it('lists models and answers recipient Claude Session and background Run request
       generation: 1,
       contributes: registry,
       activateContributionsOnDemand: async () => [],
-      agentRuntimesByAgentId: new Map([['claude', { pluginId: manifest.id,
-        providerBinding: CLAUDE_PROVIDER_BINDING_ADAPTER_V1, isCurrent: () => true,
+      agentRuntimesByAgentId: new Map([[agentId, { pluginId: agentPluginId,
+        providerBinding: adapter, isCurrent: () => true,
         retirementSignal: new AbortController().signal,
       }]]),
       acquireProviderCatalogParsers: async () => ({ parsersByFormat: catalogParsers,
@@ -239,20 +259,22 @@ it('lists models and answers recipient Claude Session and background Run request
     observeConnectedAccountTargetAvailability: async target => target.kind === 'account'
       && target.account.accountId === account.accountId && (await readCredential()).credentialRevision !== null,
   });
-  const personalPicker = (bindingsByServiceId: Record<string, unknown>) => models.projectModels(
-    DaemonProviderModelProjectionRequestV1Schema.parse({
-      machineId: broker.id, agentTargetKey, connectedServices: { v: 2, bindingsByServiceId },
-    }),
-  );
-  const unselected = await personalPicker({});
-  expect(inventory).not.toHaveBeenCalled();
-  expect(unselected).toMatchObject({ status: 'success', groups: [] });
-  const ownKey = await personalPicker({
-    [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: account.accountId },
-  });
-  expect(ownKey).toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
-  expect(upstreamRequests).toEqual([]);
-  expect(observeAccount).not.toHaveBeenCalled();
+  if (isAnthropic) {
+    const personalPicker = (bindingsByServiceId: Record<string, unknown>) => models.projectModels(
+      DaemonProviderModelProjectionRequestV1Schema.parse({
+        machineId: broker.id, agentTargetKey, connectedServices: { v: 2, bindingsByServiceId },
+      }),
+    );
+    const unselected = await personalPicker({});
+    expect(inventory).not.toHaveBeenCalled();
+    expect(unselected).toMatchObject({ status: 'success', groups: [] });
+    const ownKey = await personalPicker({
+      [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: account.accountId },
+    });
+    expect(ownKey).toMatchObject({ status: 'error', error: { code: 'provider_catalog_unavailable' } });
+    expect(upstreamRequests).toEqual([]);
+    expect(observeAccount).not.toHaveBeenCalled();
+  }
   const sessionId = crypto.randomUUID();
   const executionRunId = crypto.randomUUID();
   const occurrenceId = crypto.randomUUID();
@@ -299,7 +321,7 @@ it('lists models and answers recipient Claude Session and background Run request
   if (source.kind !== 'connected_account') throw new Error('Expected the ordinary account choice');
   const resourceId = crypto.randomUUID();
   const created = await post('/v1/teams/credential-resources/create', lender.id, {
-    resourceId, teamId: team.id, displayName: plainPrivateLabel('Anthropic API key'), source,
+    resourceId, teamId: team.id, displayName: plainPrivateLabel(`${name} API key`), source,
     deliveryPolicy: { preferredAllowedModes: ['brokered'] },
     brokerPlacement: { kind: 'machine', machineId: broker.id }, sessionUsePolicy: 'personal_allowed',
     requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [],
@@ -311,11 +333,11 @@ it('lists models and answers recipient Claude Session and background Run request
   });
   expect(catalog.statusCode, catalog.body).toBe(200);
   const discovered = TeamCredentialResourceDiscoveryPageV1Schema.parse(catalog.json());
-  expect(discovered.applicationPages).toMatchObject([{ resources: [{ id: resourceId,
+  expect(discovered.applicationPages, JSON.stringify(discovered.applicationPages)).toMatchObject([{ resources: [{ id: resourceId,
     providerModels: [{ selection: { modelId, deliveryMode: 'brokered' }, application }],
   }] }]);
   expect(catalog.body).not.toContain(token);
-  expect(upstreamRequests).toEqual([{ path: '/v1/models?limit=1000', key: token }]);
+  expect(upstreamRequests).toEqual([{ path: catalogPath, key: upstreamKey }]);
   const row = discovered.applicationPages?.[0]?.resources[0]?.providerModels?.[0];
   if (!row || !('implementationIdentity' in row.application)) throw new Error('Missing broker model');
   const session = await db.session.create({ data: { id: sessionId, tag: crypto.randomUUID(),
@@ -378,7 +400,7 @@ it('lists models and answers recipient Claude Session and background Run request
       resolveAddresses: async () => ['93.184.216.34'],
       transport: createProviderConnectionHttpTransport({ openHttp: request => {
         const target = new URL(request.url);
-        expect(target.origin).toBe('https://api.anthropic.com');
+        expect(target.origin).toBe(origin);
         return openPinnedHttpStream({ ...request, url: localOrigin + target.pathname + target.search,
           validatedAddresses: ['127.0.0.1'] });
       } }),
@@ -408,7 +430,7 @@ it('lists models and answers recipient Claude Session and background Run request
   onTestFinished(runtime.close);
   for (const consumer of [{ kind: 'session', sessionId }, { kind: 'execution_run', executionRunId }] as const) {
     const binding = await openExactSessionTeamCredentialProviderBinding({
-      consumer, machineId: worker.id, agentId: 'claude', lease, materializationBaseDir: happyHomeDir,
+      consumer, machineId: worker.id, agentId, lease, materializationBaseDir: happyHomeDir,
       signal: new AbortController().signal,
       selection: { ...row.selection, ...row, application: row.application, brokerMachineId: broker.id },
       openBroker,
@@ -447,20 +469,35 @@ it('lists models and answers recipient Claude Session and background Run request
     try {
       expect(JSON.stringify(binding)).not.toContain(token);
       const env = new Map(binding.environmentOverlay.map(entry => [entry.name, entry.value]));
-      const base = env.get('ANTHROPIC_BASE_URL');
-      if (!base) throw new Error('Missing Claude endpoint');
       const headers = new Headers({ 'content-type': 'application/json' });
-      for (const line of env.get('ANTHROPIC_CUSTOM_HEADERS')?.split('\n') ?? []) {
-        const separator = line.indexOf(':');
-        headers.set(line.slice(0, separator), line.slice(separator + 1).trim());
+      const boundModel = binding.providerBinding.model.id;
+      let url: string;
+      let body: object;
+      if (isAnthropic) {
+        const base = env.get('ANTHROPIC_BASE_URL');
+        if (!base) throw new Error('Missing Claude endpoint');
+        for (const line of env.get('ANTHROPIC_CUSTOM_HEADERS')?.split('\n') ?? []) {
+          const separator = line.indexOf(':');
+          headers.set(line.slice(0, separator), line.slice(separator + 1).trim());
+        }
+        const apiKey = env.get('ANTHROPIC_API_KEY');
+        if (apiKey) headers.set('x-api-key', apiKey);
+        const authToken = env.get('ANTHROPIC_AUTH_TOKEN');
+        if (authToken) headers.set('authorization', `Bearer ${authToken}`);
+        url = `${base.replace(/\/$/u, '')}${requestPath}`;
+        body = { model: boundModel, max_tokens: 32, messages: [{ role: 'user', content: 'Hello' }] };
+      } else {
+        const config = parseCodexProviderBindingEngineConfigV1(binding.providerBinding);
+        const provider = config?.config[`model_providers.${config.modelProvider}`];
+        if (!provider || typeof provider !== 'object') throw new Error('Missing Codex endpoint');
+        for (const [header, envKey] of Object.entries(provider.env_http_headers ?? {})) {
+          headers.set(header, env.get(envKey) ?? '');
+        }
+        if (provider.env_key) headers.set('authorization', `Bearer ${env.get(provider.env_key) ?? ''}`);
+        url = `${provider.base_url.replace(/\/$/u, '')}/responses`;
+        body = { model: boundModel, input: 'Hello' };
       }
-      const apiKey = env.get('ANTHROPIC_API_KEY');
-      if (apiKey) headers.set('x-api-key', apiKey);
-      const authToken = env.get('ANTHROPIC_AUTH_TOKEN');
-      if (authToken) headers.set('authorization', `Bearer ${authToken}`);
-      const answer = await fetch(new URL(`${base.replace(/\/$/u, '')}/v1/messages`), { method: 'POST', headers,
-        body: JSON.stringify({ model: binding.providerBinding.model.id, max_tokens: 32,
-          messages: [{ role: 'user', content: 'Hello' }] }) });
+      const answer = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
       const response = await answer.text();
       expect(answer.status, response).toBe(200);
       expect(response).toContain(reply);
@@ -469,10 +506,11 @@ it('lists models and answers recipient Claude Session and background Run request
       await binding.cleanup();
     }
   }
-  expect(upstreamRequests.filter(request => request.path === '/v1/messages')).toEqual([
-    { path: '/v1/messages', key: token }, { path: '/v1/messages', key: token },
+  expect(upstreamRequests.filter(request => request.path === requestPath)).toEqual([
+    { path: requestPath, key: upstreamKey }, { path: requestPath, key: upstreamKey },
   ]);
 
+  if (!isAnthropic) return;
   const directId = crypto.randomUUID();
   const directCreated = await post('/v1/teams/credential-resources/create', lender.id, {
     resourceId: directId, teamId: team.id, displayName: plainPrivateLabel('Direct Anthropic API key'), source,
