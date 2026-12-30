@@ -212,7 +212,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 if (rentalAdmission && lease.status !== 'hibernated') input.onSlotFreed();
             }
             const deleteAt = rental.deleteAt;
-            if (lease.teamId && machine && rentalAdmission && parked && !absent && deleteAt != null && now < deleteAt) {
+            if (machine && rentalAdmission && parked && !absent && deleteAt != null && now < deleteAt) {
                 const warnAt = readStoppedComputerFilesDeletionWarningAt(deleteAt);
                 if (now < warnAt) consider(warnAt);
                 else stoppedFilesNotices.push({

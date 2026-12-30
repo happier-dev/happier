@@ -13,6 +13,7 @@ import tweetnacl from 'tweetnacl';
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici/index.js';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, projectAccountNoticeInboxItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { BrokerRentalStartV1Schema, deriveHomeBrokerRentalManagedIdV1, digestBrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
@@ -63,6 +64,8 @@ import { createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, updat
 import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealHeldRunSignIns } from '@/app/automations/heldRunSignIns';
+import { readStoppedComputerFilesDeletionWarningAt } from '@/app/activity/managedComputerNoticeEpisodes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
@@ -342,6 +345,7 @@ describe('a Broker-made computer\'s first start', () => {
                     env: await readHomeConfigEnv(), continuityStore, visibility: 'authenticated',
                 }) });
                 accountRoutes(app);
+                if (mode === 'manual-ordinary') artifactsRoutes(app);
                 if (mode === 'manual-input-wake') {
                     changesRoutes(app);
                     sessionRoutes(app);
@@ -600,7 +604,8 @@ describe('a Broker-made computer\'s first start', () => {
                         const header = { v: 1, brokerId, homeId, accountId: operator.id, entryId: randomUUID(), entryVersion: 1,
                             ref: { service: { pluginId: offered.provider.pluginId, localId: realSsh ? 'hetzner-account' : 'boat-account' }, accountId: offered.id },
                             authenticationModeId: 'token', destination: null, ownerSigningPublicKey: operatorSigningPublicKey,
-                            settings: { rental: { authority: mode === 'manual-refused' ? 'team' : 'operator', provider: offered, maxRunMs: maxLeaseSeconds * 1_000, maxStorageMs: maxLeaseSeconds * 1_000,
+                            settings: { rental: { authority: mode === 'manual-refused' ? 'team' : 'operator', provider: offered, maxRunMs: maxLeaseSeconds * 1_000,
+                                maxStorageMs: mode === 'manual-ordinary' ? 3 * 24 * 60 * 60_000 : maxLeaseSeconds * 1_000,
                                 ...(realSsh ? { presetLaunches: [{ size: 'small', digest: digestBrokerRentalPresetLaunchV1(launch) }] } : {}) } } } satisfies BrokerEntryHeaderV1;
                         const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId),
                             { credentialValues: { token: realSsh ? nativeToken : `key-of-${offered.id}` }, configurationValues: {} });
@@ -1428,6 +1433,34 @@ describe('a Broker-made computer\'s first start', () => {
                             expect(stopped?.paused_at).not.toBeNull();
                             const deleteAt = Number(stopped?.paused_at) + stopped!.retention.storageMs;
                             expect((await read()).machine).toMatchObject({ hostedLifecycle: { state: 'stopped', deleteAt } });
+                            expect(await db.accountPushToken.count({ where: { accountId } })).toBe(0);
+                            const { readAccountNoticeListHeader } = await import('../../../../../ui/sources/sync/domains/artifacts/usageNoticeArtifacts');
+                            const readDeletionUpdates = async () => {
+                                const page = await secondAccount.readOpenedArtifactListPage({ kinds: [ACCOUNT_NOTICE_ARTIFACT_KIND_V1] });
+                                return page.items.flatMap(artifact => {
+                                    const header = readAccountNoticeListHeader(artifact, accountId);
+                                    if (header?.source.kind !== 'host' || header.source.topic !== 'managed_computer'
+                                        || header.source.cause !== 'stopped_files_delete') return [];
+                                    const item = projectAccountNoticeInboxItemV1({ artifactId: artifact.id,
+                                        serverId: second.serverId, createdAt: artifact.createdAt, header, pageRoute: '/inbox' });
+                                    return [{ id: artifact.id, source: header.source, view: item?.view }];
+                                });
+                            };
+                            const warnAt = readStoppedComputerFilesDeletionWarningAt(deleteAt);
+                            advance(warnAt - 1);
+                            expect(await sweep()).toEqual([]);
+                            expect(await readDeletionUpdates()).toEqual([]);
+                            advance(warnAt);
+                            expect(await sweep()).toEqual([]);
+                            const updates = await readDeletionUpdates();
+                            expect(updates).toEqual([{
+                                id: expect.any(String), view: 'updates', source: {
+                                    kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                                    target: { kind: 'managed_machine', id: pressedManagedId }, deleteAt,
+                                },
+                            }]);
+                            expect(await sweep()).toEqual([]);
+                            expect(await readDeletionUpdates()).toEqual(updates);
                             expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'resume')).toMatchObject({ ok: true });
                             expect(await sweep()).toEqual([]);
                             expect(await sweep()).toEqual([]);
