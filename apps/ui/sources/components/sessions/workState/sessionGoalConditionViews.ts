@@ -218,11 +218,14 @@ export function buildSessionGoalConditionViews(
         };
     });
     const current = new Set((goal.conditions ?? []).map(condition => condition.id));
-    // The last thing kept about a condition that is gone is what the Goal no longer says.
+    // The last thing kept about a condition that is gone is what the Goal no longer says. What went with an earlier
+    // sentence belonged to another Goal: a new sentence dates the Goal anew.
+    const began = goal.createdAt;
     const lastKept = new Map(earlier.map((entry, index) => [entry.answer?.conditionId ?? entry.conditionId, index]));
     const past = earlier.map((entry, index): SessionGoalPastAnswerView => {
         const conditionId = entry.answer?.conditionId ?? entry.conditionId;
-        const leftOut = conditionId !== undefined && !current.has(conditionId) && lastKept.get(conditionId) === index ? { leftOut: true as const } : {};
+        const leftOut = conditionId !== undefined && !current.has(conditionId) && lastKept.get(conditionId) === index
+            && (began === undefined || entry.changedAt > began) ? { leftOut: true as const } : {};
         const when = formatRelativeTime(entry.changedAt, people.now);
         const reason = entry.reason === undefined ? {} : { reason: entry.reason };
         const changed = t(leftOut.leftOut ? 'goalControl.conditions.removed' : 'goalControl.conditions.changed', { when });

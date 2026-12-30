@@ -715,6 +715,20 @@ describe('Happier Goal conditions on native Goals', () => {
     expect(renamed.sessionWorkStateV1.items[0]?.conditionAnswers).toBeUndefined();
   });
 
+  it('ends the conditions of a native Goal no later than the next sentence begins, when the Agent dates it', () => {
+    const removedAt = (createdAt: number | undefined, title: string) => {
+      const existing = mergeSessionWorkStateV1({ existing: undefined,
+        nextOwned: { ...snapshot, items: [{ ...goal, createdAt: 1, conditions: [condition] }] } });
+      // Claude and Codex report the Goal they took some time after it began.
+      return mergeSessionWorkStateV1({ existing, nativeGoalPublication: true, nextOwned: { ...snapshot, updatedAt: 30, items: [{ ...goal, title,
+        ...(createdAt === undefined ? {} : { createdAt }), updatedAt: 30, conditions: [] }] } }).items[0]?.conditionHistory;
+    };
+    expect(removedAt(20, 'Restore both services')).toMatchObject([{ conditionId: condition.id, changedAt: 20 }]);
+    expect(removedAt(1, 'Restore both services')).toMatchObject([{ changedAt: 30 }]);
+    expect(removedAt(undefined, 'Restore both services')).toMatchObject([{ changedAt: 30 }]);
+    expect(removedAt(1, goal.title)).toMatchObject([{ changedAt: 30 }]);
+  });
+
   it('does not republish a replayed invocation whose answer is still in the older current array', () => {
     const initial = mergeSessionWorkStateMetadataV1({
       metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition] }] },

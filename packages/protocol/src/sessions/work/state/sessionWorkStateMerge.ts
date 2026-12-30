@@ -88,7 +88,10 @@ function mergeGoalItem(
   const kept = previous?.conditionAnswers?.filter(answer => untouched.has(answer.conditionId));
   const answers = revised ? kept?.length ? kept : undefined : conditionAnswers ?? previous?.conditionAnswers;
   const history = previous?.conditionHistory ?? [];
-  const archived = revised ? archiveGoalScope(previous, proposed, untouched, item.updatedAt, conditionChangeReason) : [];
+  // A Goal with a new sentence ends the previous one when it begins. An Agent reports its own Goal a moment later.
+  const began = previous?.title !== item.title && previous?.createdAt !== item.createdAt ? item.createdAt : undefined;
+  const endedAt = Math.min(item.updatedAt, began ?? item.updatedAt);
+  const archived = revised ? archiveGoalScope(previous, proposed, untouched, endedAt, conditionChangeReason) : [];
 
   return mergeGoalStanding({
     ...fields,

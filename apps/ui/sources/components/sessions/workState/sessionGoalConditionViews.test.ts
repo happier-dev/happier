@@ -129,6 +129,15 @@ describe('the conditions of a Goal', () => {
         expect(views.past.map(entry => entry.target)).toEqual(['20%', '10%']);
     });
 
+    it('strikes out only what this Goal lost, not what an earlier sentence was about', () => {
+        const removed = (id: string, changedAt: number) => ({ changedAt, conditionId: id, condition: { kind: 'qualitative' as const, name: id, words: id } });
+        const leftOut = (createdAt?: number) => buildSessionGoalConditionViews({ ...goal, ...(createdAt === undefined ? {} : { createdAt }),
+            conditionHistory: [removed('before', 10), removed('since', 11)] }, () => {}).past.filter(entry => entry.leftOut).map(entry => entry.name);
+        expect(leftOut(10)).toEqual(['since']);
+        // An agent that gives its Goal no date: nothing says which Goal they belonged to.
+        expect(leftOut()).toEqual(['since', 'before']);
+    });
+
     it('keeps a condition that was taken out as left out and not known, with the reason somebody gave', () => {
         const removed = { changedAt: 3, reason: 'The sale is over', conditionId: 'orders',
             condition: { kind: 'measure' as const, name: orders.name, unit: 'orders', comparator: 'gte' as const, target: '120' } };
