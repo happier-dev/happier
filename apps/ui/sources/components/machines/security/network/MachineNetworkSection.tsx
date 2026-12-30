@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -1204,6 +1205,9 @@ function NetworkReviewBody(props: NetworkReviewProps & Readonly<{ setChrome?: Cu
     );
   }
   if (review.kind === 'failed') {
+    // The change was sent and its answer never came: it may be in place.
+    const outcomeUnknown = review.plan !== null && review.failure.effectAttempted !== false
+      && isActionOutcomeUnknownErrorCodeV1(review.failure.errorCode);
     const planChanged = review.failure.errorCode === 'plan_changed';
     const prerequisite = describeActionExecutionPrerequisite(review.failure.errorCode);
     // Nothing changed: the missing access is set on Security, and a refresh can't supply it.
@@ -1220,16 +1224,16 @@ function NetworkReviewBody(props: NetworkReviewProps & Readonly<{ setChrome?: Cu
       <ItemGroup surface="none">
         <SurfaceStateCard
           testID="machine-network-review-failed"
-          kind="error"
+          kind={outcomeUnknown ? 'warning' : 'error'}
           layout="inline"
           accessibilitySemantics="alert"
           title={t(
-            review.plan
-              ? 'machineDetailPage.network.applyFailed'
-              : 'machineDetailPage.network.prepareFailed',
+            outcomeUnknown ? SETTLED_KEYS.outcome_unknown
+              : review.plan ? 'machineDetailPage.network.applyFailed' : 'machineDetailPage.network.prepareFailed',
             { machine },
           )}
-          reason={rolledBack
+          diagnosticCode={outcomeUnknown ? review.failure.errorCode : undefined}
+          reason={outcomeUnknown ? undefined : rolledBack
             ? t('machineDetailPage.network.rolledBack', { machine })
             : providerRefused
               ? t('machineDetailPage.network.providerRefused', { machine })
