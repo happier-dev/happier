@@ -153,7 +153,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const settled = frozen ?? (active?.state === 'settled' ? active : undefined);
     const selected = historical ? historicalVersion(version, frozen) : version;
     const readOnly = historical || settled?.choice.kind === 'record';
-    return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+    return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
         onTakeOut={() => removeFlags([changeKey])}
         reading={settled ?? latest.reading} readOnly={readOnly}
         onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval })}
