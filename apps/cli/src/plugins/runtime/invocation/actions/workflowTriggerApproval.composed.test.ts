@@ -2,7 +2,9 @@ import { expect, it, onTestFinished } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
-import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -13,6 +15,11 @@ import {
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+
+import { enrollMissingSiteTriggers } from '../../../../../../../packages/plugins/seo/src/siteTriggerEnrollment';
+import { sites, type SiteTriggers } from '../../../../../../../packages/plugins/seo/src/sites';
+import { schedule } from '../../../../../../../packages/plugins/social/src/scheduled';
+import { account as socialAccount, harness as createSocialFixture, project as socialProject } from '../../../../../../../packages/plugins/social/src/scheduled.test-support';
 
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
@@ -58,8 +65,9 @@ it.each([
     { name: 'mounted Edit schedule', effect: update, caller: 'ui', writes: true, input: edit },
     { name: 'mounted Withdraw', effect: update, caller: 'ui', writes: true },
     { name: 'mounted Delete whole set', effect: remove, caller: 'ui', input: { automationId } },
-    { name: 'mounted Schedule with its plugin timer policy set to Ask', effect: add, caller: 'ui', ask: 'plugin' },
-    { name: 'mounted Schedule with its UI timer policy set to Ask', effect: add, caller: 'ui', ask: 'ui' },
+    { name: 'mounted Social Schedule with its plugin timer policy set to Ask', effect: add, caller: 'ui', ask: 'plugin', social: true },
+    { name: 'mounted Social Schedule with its UI timer policy set to Ask', effect: add, caller: 'ui', ask: 'ui', social: true },
+    { name: 'mounted SEO daily sync with its plugin timer policy set to Ask', effect: add, caller: 'ui', ask: 'plugin', seo: true },
     { name: 'typed CLI Schedule', effect: add, caller: 'cli', writes: true },
     { name: 'Agent after a person approves Schedule', effect: add, caller: 'agent', writes: true },
     { name: 'mounted Schedule with its timer Off', effect: add, caller: 'ui', off: true },
@@ -76,21 +84,48 @@ it.each([
     }, ...(caller === 'plugin' ? { approvalWaivedSurfaces: { [qualifiedId]: ['plugin'] } } : {}) });
     const writes: unknown[] = [];
     const approvals: string[] = [];
-    const host = createActionExecutor({
+    const social = 'social' in scenario ? createSocialFixture() : undefined;
+    const nativeApprovals = createBlockingApprovalCoordinator();
+    onTestFinished(() => nativeApprovals.dispose());
+    let childRequest: ApprovalRequest | null = null;
+    let waiting: () => void = () => {};
+    const childWaiting = new Promise<void>(resolve => { waiting = resolve; });
+    const hostDeps = {
         ...createUnavailableActionTransportDeps(),
         actionAutomations: createEmptyActionAutomationPort(accountId),
         readActionsSettings: () => settings,
         workflowAction: async ({ actionId, input, context }) => {
             writes.push({ actionId, input, accountId: context.runtimeAccountId, caller: context.actionCaller?.kind });
-            return { set: { automationId, revision: 2, enabled: actionId === add, health: 'available', triggers: [] } };
+            return { set: { automationId, revision: 2, enabled: actionId === add, health: 'available', triggers: [] }, triggerId };
         },
         approvalsCreate: async ({ request }) => {
             approvals.push(request.actionId);
+            childRequest = ApprovalRequestV2Schema.parse(request);
             return { artifactId: approvalId };
         },
-    });
+        approvalsGet: async () => childRequest,
+        approvalsUpdate: async ({ request, expectedStatus }) => {
+            if (expectedStatus && childRequest?.status !== expectedStatus) {
+                return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+            }
+            childRequest = ApprovalRequestV2Schema.parse(request);
+            return { ok: true };
+        },
+        // Artifact I/O and origin reachability are boundaries. Use the actual approval owner and waiter.
+        isApprovalExecutionOriginCurrent: async () => true,
+        approvalsResolveBlockingDecision: args => nativeApprovals.resolveBlockingDecision(args),
+        approvalsWaitForDecision: async args => {
+            const decision = nativeApprovals.waitForDecision(args);
+            waiting();
+            return decision;
+        },
+        admitOpenApprovalDecision: ({ artifactId }) => nativeApprovals.getLiveWaiterCount(artifactId) > 0
+            ? { kind: 'local' } : null,
+    } satisfies ActionExecutorDeps;
+    const host = createActionExecutor(hostDeps);
     const owners = createProductionPluginInvocationServiceOwners({
-        actionExecutor: host,
+        actionExecutor: { ...host, bindInvocation: (_signal, hostActionApprovalLifetime) =>
+            createActionExecutor({ ...hostDeps, hostActionApprovalLifetime }) },
         invokeContributedAction: async () => { throw new Error('Expected only the built-in trigger Action'); },
     });
     const runtime = createExternalActionRuntime('global', pluginId, undefined, undefined, undefined, undefined,
@@ -99,6 +134,22 @@ it.each([
             placementBindings: ['detailsPanel'], confirmationWhen: { presentUserUi: false, cli: false },
             readAccountScope: async () => ({ serverId, accountId }),
             runAccount: async (_input, { services, signal }) => {
+                if (social) {
+                    const context = social.context(1000);
+                    return schedule({ account: socialAccount, project: socialProject, parts: [{ text: 'Ready to ship' }],
+                        scheduledAt: 2000 }, { ...context, services: { ...context.services, actions: { ...context.services.actions, execute: services.actions.execute } }, signal });
+                }
+                if ('seo' in scenario) {
+                    const site = sites.schema.parse({
+                        id: 'site-a', displayName: 'Fixture site', baseUrl: 'https://example.test', homeMachineId: recurring.project.machineId,
+                        serverId, environmentId: null, gscProperty: 'https://example.test', gscConnectedAccountId: 'search',
+                        syncGscDaily: true, workspaceTarget: recurring.project, noSitemapPageLimit: 10, createdAt: 0, updatedAt: 0,
+                    });
+                    const refs: SiteTriggers = {};
+                    await enrollMissingSiteTriggers(site, refs, { services, signal }, 'machine',
+                        async () => { throw new Error('Daily sync does not install a deploy watcher'); }, false);
+                    return refs;
+                }
                 if (effect === add) return services.actions.execute(effect, 'input' in scenario ? scenario.input : operands[add], { signal });
                 if (effect === update) return services.actions.execute(effect, 'input' in scenario ? scenario.input : operands[update], { signal });
                 return services.actions.execute(effect, 'input' in scenario ? scenario.input : operands[remove], { signal });
@@ -190,6 +241,45 @@ it.each([
             targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update: updateRequest }) });
         expect(await decider.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' },
             { surface: 'cli', authority: 'present_user', runtimeAccountId: accountId })).toMatchObject({ ok: true });
+    }
+    if ('ask' in scenario) {
+        const beforeDecision = await Promise.race([
+            childWaiting.then(() => ({ waiting: true as const })),
+            pending.then(() => ({ waiting: false as const })),
+        ]);
+        expect(childRequest).toMatchObject({ status: 'open', actionId: effect });
+        expect(approvals).toEqual([effect]);
+        expect(writes).toEqual([]);
+        const stagedId = social?.collection.put.mock.calls[0]?.[0].id;
+        const postId = typeof stagedId === 'string' ? stagedId : undefined;
+        const savedBeforeDecision = postId && await social?.store.get(postId);
+
+        const decision = await host.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' },
+            { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, serverId, serverIdentityId: serverId });
+        const result = await pending;
+        const savedAfterDecision = postId && await social?.store.get(postId);
+        expect({
+            waiting: beforeDecision.waiting,
+            before: savedBeforeDecision ? 'present' : 'absent',
+            after: savedAfterDecision ? 'present' : 'absent',
+            parent: result.matched ? (result.result.ok ? 'finished' : result.result.errorCode) : 'unmatched',
+            decision: decision.ok ? 'accepted' : decision.errorCode,
+            timers: writes.length,
+        }).toEqual({
+            waiting: true,
+            before: social ? 'present' : 'absent',
+            after: social ? 'present' : 'absent',
+            parent: 'finished',
+            decision: 'accepted',
+            timers: 1,
+        });
+        expect(writes).toEqual([{ actionId: effect, accountId, caller: 'plugin',
+            input: expect.objectContaining(social ? { inputs: expect.objectContaining({ scheduledPostId: postId }) } : { trigger: recurring.trigger, inputs: expect.objectContaining({ siteId: 'site-a' }) }) }]);
+        if (social) expect((savedAfterDecision || null)?.value).toMatchObject({ id: postId, automationId });
+        expect(result).toMatchObject({ matched: true, result: { ok: true,
+            result: social ? { scheduledPostId: postId, automationId } : { daily: { automationId, triggerId, placementKind: 'machine' } } } });
+        expect(childRequest).toMatchObject({ status: 'executed' });
+        return;
     }
     const result = await pending;
     if ('writes' in scenario) {

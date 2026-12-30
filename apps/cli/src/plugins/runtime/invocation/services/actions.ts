@@ -47,7 +47,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -1149,9 +1149,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // A Run keeps who said yes to the Action that starts it: the owner's own yes covers its steps.
         const approvedBy = triggerPerson ? { accountId: triggerPerson }
             : actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && confirmedParent && reviewedParent === confirmedParent ? params.seed.approvedBy : undefined;
-        // Keep a signed mounted invocation alive through its child Ask so the plugin
-        // can consume the result and settle any work it staged before asking.
-        const effectExecutor = savedAsk && source?.mountedHostedUiEffect && executionSurface === 'plugin'
+        // Ordinary schedule creation can have staged data owned by the mounted handler.
+        // The native executor applies the saved policy and returns the result to that handler.
+        const retainsMountedSchedule = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+            && originalPersonAwaitsLiveResult(spec, executionContext, parsedPluginInput.data);
+        const effectExecutor = (savedAsk || retainsMountedSchedule)
+            && source?.mountedHostedUiEffect && executionSurface === 'plugin'
             && Boolean(executionContext.externalActionExecutionAuthorization) && !signedRetainedInput
             ? bindRetainedInvocation(true) : invocationExecutor;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({
