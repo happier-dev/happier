@@ -479,6 +479,11 @@ describe('saving a profile that keys use', () => {
         expect(rowText(screen, row)).toContain('Weekly review');
         expect(screen.findAllHostsByTestId(row)).toHaveLength(1);
         expect(screen.findByTestId('settings-actions:approval-profile-used-by:none')).toBeNull();
+        // What the profile does comes first, then who it reaches (lab r5 `n-empty`, r4 `p-edit`).
+        const text = screen.getTextContent();
+        const places = ['approvalProfilePage.defaultTitle', `${copy}usedByTitle`, 'workflows.triggers.guided.profile.defaultOnTitle'].map(key => text.indexOf(key));
+        expect(places[0]).toBeGreaterThanOrEqual(0);
+        expect(places).toEqual([...places].sort((a, b) => a - b));
     });
 
     it('says a profile was shared for editing instead of offering an update, and leads to a key to choose for', async () => {

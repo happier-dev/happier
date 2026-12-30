@@ -539,9 +539,8 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                                     />
                                 )}
                             />
-                            {/* Stopped connections and Retry come before the list of them, which can be long. */}
+                            {/* Stopped connections and Retry come before everything they no longer follow. */}
                             {owned && profile ? <ApprovalProfileConnectionsNotice profileId={profile.id} /> : null}
-                            {owned && profile ? <ApprovalProfileUsedBy profileId={profile.id} /> : null}
                             {targetSettings.profileRow ? (
                                 <ApprovalProfileDraftBar profileRow={targetSettings.profileRow} account={account}
                                     contributedActions={contributedActions} write={writePolicy} />
@@ -583,6 +582,8 @@ export const ActionsSettingsView = React.memo(function ActionsSettingsView(props
                             void writePolicy({ edit: ({ unlistedDefault: _previous, ...current }) => next === 'off'
                                 ? { ...current, unlistedDefault: 'off' } : current });
                         }} />
+                    {/* What the profile does comes first, then who it reaches (lab r4 `p-edit`). */}
+                    {owned ? <ApprovalProfileUsedBy profileId={profile.id} /> : null}
                     <ApprovalProfilePageFooter profile={targetSettings.profileRow.profile}
                         machineApprovalProfiles={targetSettings.machineApprovalProfiles} write={writePolicy} />
                 </>
