@@ -285,7 +285,7 @@ describe('Store → My listings', () => {
     const published = listing({ kind: 'workflow' });
     let unavailable = true;
     let refused = false;
-    const { screen } = await open('warm-paper', false, undefined, [published], undefined, (path, init) => {
+    const { screen } = await open('warm-paper', false, undefined, [published], undefined, async (path, init) => {
       const url = new URL(path, PUBLISHER_HOME);
       if (unavailable && url.pathname === '/v1/artifacts' && init?.method === 'GET'
         && url.searchParams.get('kinds') === JSON.stringify([kind])) {
