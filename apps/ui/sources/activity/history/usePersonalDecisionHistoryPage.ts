@@ -48,6 +48,7 @@ export function usePersonalDecisionHistoryPage(enabled = true): DecisionHistoryP
         const sources: Array<{ source: DecisionHistorySource; activityAt: number }> = [];
         const unavailable: DecisionHistoryUnavailable[] = [];
         const continuations: string[] = [];
+        const onlineHomes: string[] = [];
         let pending = false;
         homes.forEach((serverId, index) => {
             const credential = bindings.get(normalizeCredentialScopeServerId(serverId));
@@ -67,6 +68,7 @@ export function usePersonalDecisionHistoryPage(enabled = true): DecisionHistoryP
                 });
                 return;
             }
+            if (availability === 'online') onlineHomes.push(binding.scope.serverId);
             pending ||= state.phase === 'loading' || state.phase === 'refreshing';
             if (state.hasNext && state.nextCursor) continuations.push(serverId);
             const projectRows = projects && areServerAccountScopesEqual(projects.scope, binding.scope) ? projects : null;
@@ -88,7 +90,7 @@ export function usePersonalDecisionHistoryPage(enabled = true): DecisionHistoryP
         sources.sort((a, b) => b.activityAt - a.activityAt
             || a.source.scope.serverId.localeCompare(b.source.scope.serverId)
             || a.source.sessionId.localeCompare(b.source.sessionId));
-        return { sources, unavailable, continuations, pending };
+        return { sources, unavailable, continuations, onlineHomes, pending };
     }, [availabilityRevision, bindings, homes, markers, projects, rowsByHome]);
     const [limit, setLimit] = useState(PAGE_SIZE);
     const loadMore = useCallback(async () => {
@@ -106,5 +108,5 @@ export function usePersonalDecisionHistoryPage(enabled = true): DecisionHistoryP
     }, [limit, page]);
     const visibleSources = useMemo(() => page.sources.slice(0, limit).map(entry => entry.source), [limit, page.sources]);
     return { visibleSources, hasMore: page.sources.length > limit || page.continuations.length > 0,
-        loadMore, unavailable: page.unavailable, pending: page.pending };
+        loadMore, unavailable: page.unavailable, onlineHomes: page.onlineHomes, pending: page.pending };
 }

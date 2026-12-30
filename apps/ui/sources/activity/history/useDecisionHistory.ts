@@ -16,9 +16,12 @@ type SnapshotEntry = {
     result?: SessionPresentationSnapshotResult;
     pending: boolean;
     refresh: number;
+    /** How often the Home had come online when this read began. */
+    arrival: number;
 };
 
 const EMPTY: readonly DecisionHistorySource[] = [];
+const NO_HOMES: readonly string[] = [];
 const sourceKey = ({ scope, sessionId }: DecisionHistorySource) => JSON.stringify([scope.serverId, scope.accountId, sessionId]);
 const sameValues = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 
@@ -33,6 +36,7 @@ function entryFor(
 
 export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): DecisionHistoryResult {
     const displayed = enabled ? page.visibleSources : EMPTY;
+    const onlineHomes = page.onlineHomes ?? NO_HOMES;
     const keys = useMemo(() => displayed.map(sourceKey), [displayed]);
     const bindings = useServerCredentialAccountScopeStates(displayed.map(source => source.scope.serverId));
     const [activeScope] = useStoragePathsSelector(
@@ -50,6 +54,7 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
         return !row || isHydratedSessionCurrentForListState(session, () => row) ? session : null;
     }), sameValues);
     const entries = useRef(new Map<string, SnapshotEntry>());
+    const homes = useRef({ online: NO_HOMES, arrivals: new Map<string, number>() });
     const [revision, publish] = useReducer(value => value + 1, 0);
     const [refreshVersion, refresh] = useReducer(value => value + 1, 0);
 
@@ -59,6 +64,9 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
     }, []);
 
     useEffect(() => {
+        const { online, arrivals } = homes.current;
+        for (const id of onlineHomes) if (!online.includes(id)) arrivals.set(id, (arrivals.get(id) ?? 0) + 1);
+        homes.current.online = onlineHomes;
         const demand = new Map<string, { scope: ServerAccountScope; sessionId: string; binding: ServerCredentialAccountScopeBinding }>();
         displayed.forEach(({ scope, sessionId }, index) => {
             const binding = bindings.get(normalizeCredentialScopeServerId(scope.serverId))?.binding;
@@ -78,7 +86,8 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
         const groups = new Map<ServerCredentialAccountScopeBinding, Array<{ key: string; sessionId: string }>>();
         for (const [key, { binding, sessionId }] of demand) {
             const entry = retained.get(key);
-            if (entry?.pending || entry?.refresh === refreshVersion) continue;
+            const homeReturned = entry?.result?.kind === 'unavailable' && entry.arrival !== (arrivals.get(binding.scope.serverId) ?? 0);
+            if (entry?.pending || (entry?.refresh === refreshVersion && !homeReturned)) continue;
             const group = groups.get(binding) ?? [];
             group.push({ key, sessionId });
             groups.set(binding, group);
@@ -87,7 +96,8 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
             const controller = new AbortController();
             const cancellation = binding.onRetire(() => controller.abort());
             for (const { key } of group) {
-                retained.set(key, { binding, group: controller, result: retained.get(key)?.result, pending: true, refresh: refreshVersion });
+                retained.set(key, { binding, group: controller, result: retained.get(key)?.result, pending: true, refresh: refreshVersion,
+                    arrival: arrivals.get(binding.scope.serverId) ?? 0 });
             }
             void readSessionPresentationSnapshotsBySessionId(binding.scope, group.map(item => item.sessionId), { signal: controller.signal })
                 .then(results => {
@@ -101,7 +111,7 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
                 }).finally(() => cancellation.dispose());
         }
         if (groups.size > 0) publish();
-    }, [activeScope, bindings, displayed, held, keys, refreshVersion, revision]);
+    }, [activeScope, bindings, displayed, held, keys, onlineHomes, refreshVersion, revision]);
 
     const projection = useMemo(() => {
         if (!enabled) return { rows: [], unavailable: [], status: 'idle' as const, refreshing: false };
@@ -132,7 +142,7 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
             }
             if (entry?.result && (entry.pending || entry.refresh !== refreshVersion)) refreshing = true;
         });
-        const status = unavailable.length || (pending && sessions.length) ? 'partial' : pending ? 'loading' : 'ready';
+        const status = pending && !sessions.length ? 'loading' : pending || unavailable.length ? 'partial' : 'ready';
         return { rows: projectDecisionHistory(sessions), unavailable, status, refreshing } as const;
     }, [activeScope, bindings, displayed, enabled, held, keys, page.pending, page.unavailable, refreshVersion, revision]);
     return { ...projection, hasMore: enabled && page.hasMore, loadMore: page.loadMore, refresh };

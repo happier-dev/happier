@@ -204,3 +204,38 @@ it('drops an old Account response that returns after credential replacement', as
     } finally { old.resolve(); }
     expect(hook.getCurrent().rows.map(row => row.occurrence.accountId)).toEqual(['account-b']);
 });
+
+it('reads again what a Home could not give while it was away, once per return and nothing it already gave', async () => {
+    let away = true;
+    home = await serveAccountHomes({
+        homes: [{ key: 'a', serverUrl: 'https://history-restart.test', accountId: 'account-a' }],
+        route(request) {
+            if (request.path !== '/v2/sessions/read-batch') return undefined;
+            const { sessionIds } = SessionReadBatchRequestV1Schema.parse(request.body);
+            if (away && sessionIds.includes('later')) return new Response('', { status: 502 });
+            return Response.json({ results: sessionIds.map(sessionId => ({ sessionId,
+                detail: sessionId === 'gone' ? { status: 404, body: { error: 'Session not found' } }
+                    : { status: 200, body: { session: createPlainSessionByIdResponseFixture(createSessionFixture({
+                        id: sessionId, agentState: { requests: {}, completedRequests: { answer: answer(3, 5) } },
+                    })).session, observationCursor: 1 } },
+            })) });
+        },
+    });
+    const scope = { serverId: home.homes.a!.id, accountId: 'account-a' };
+    const source = (sessionId: string) => ({ scope, sessionId });
+    const page = { visibleSources: [source('early')], hasMore: false, loadMore: () => {}, onlineHomes: [scope.serverId] };
+    const hook = await renderHook((input: DecisionHistoryInput) => useDecisionHistory(input), { initialProps: { enabled: true, page } });
+    await expect.poll(() => hook.getCurrent().rows.length).toBe(1);
+    const visibleSources = [source('early'), source('later'), source('gone')];
+    await hook.rerender({ enabled: true, page: { ...page, visibleSources } });
+    await expect.poll(() => hook.getCurrent().unavailable.length).toBe(2);
+    await hook.rerender({ enabled: true, page: { ...page, visibleSources, onlineHomes: [] } });
+    const before = batchReads().length;
+    away = false;
+    expect(hook.getCurrent().unavailable).toHaveLength(2);
+    await hook.rerender({ enabled: true, page: { ...page, visibleSources, onlineHomes: [scope.serverId] } });
+    await expect.poll(() => hook.getCurrent().rows.length).toBe(2);
+    await hook.rerender({ enabled: true, page: { ...page, visibleSources, onlineHomes: [scope.serverId] } });
+    expect(batchReads().slice(before).map(batch => batch.sessionIds)).toEqual([['later', 'gone']]);
+    expect(hook.getCurrent().unavailable).toMatchObject([{ source: { sessionId: 'gone' } }]);
+});

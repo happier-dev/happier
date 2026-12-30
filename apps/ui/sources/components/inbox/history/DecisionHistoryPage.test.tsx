@@ -64,12 +64,14 @@ const recorded = {
 async function withRenderedHistory(
     params: (key: (id: string) => string) => Record<string, string>,
     check: (screen: Awaited<ReturnType<typeof renderScreen>>, key: (id: string) => string) => Promise<void>,
+    isAway: () => boolean = () => false,
 ) {
     const original = storage.getState();
     const home = await serveAccountHomes({
         homes: [{ key: 'main', serverUrl: 'https://history-page.test', accountId: homeAccount }],
         route(request) {
             if (request.path !== '/v2/sessions/read-batch') return undefined;
+            if (isAway()) return new Response('', { status: 502 });
             const { sessionIds } = SessionReadBatchRequestV1Schema.parse(request.body);
             return Response.json({ results: sessionIds.map(sessionId => ({
                 sessionId, detail: sessionId === 'inaccessible' ? { status: 403, body: { error: 'forbidden' } }
@@ -87,7 +89,7 @@ async function withRenderedHistory(
         publishAppliedActiveServerSnapshot({ serverId: target.id, serverUrl: target.serverUrl, generation: 0 });
         const ids = [...Object.keys(recorded), 'inaccessible'];
         storage.setState({
-            profileScope: scope, sessions: {}, ordinarySessionListMembershipByServerId: { [target.id]: ids },
+            profileScope: scope, sessions: {}, socketStatus: isAway() ? 'disconnected' : 'connected', ordinarySessionListMembershipByServerId: { [target.id]: ids },
             sessionListRowsByServerId: { [target.id]: Object.fromEntries(ids.map(id => [id, createSessionListRenderableSessionFixture({ id })])) },
         });
         const { DecisionHistoryPage } = await import('./DecisionHistoryPage');
@@ -98,7 +100,7 @@ async function withRenderedHistory(
         standardCleanup();
         await home.dispose();
         storage.setState({
-            profileScope: original.profileScope, sessions: original.sessions,
+            profileScope: original.profileScope, sessions: original.sessions, socketStatus: original.socketStatus,
             ordinarySessionListMembershipByServerId: original.ordinarySessionListMembershipByServerId,
             sessionListRowsByServerId: original.sessionListRowsByServerId,
         });
@@ -136,4 +138,19 @@ it('lists only answers given for the person when ?show=forYou is set', async () 
         expect(screen.findByTestId(`decision-history.row:${key('own')}`)).toBeNull();
         expect(screen.findByTestId(`decision-history.row:${key('approval')}`)).toBeNull();
     });
+});
+
+it('says only what is missing while its Home is away, and shows the decisions when the Home is back', async () => {
+    let away = true;
+    await withRenderedHistory(() => ({}), async (screen, key) => {
+        await expect.poll(() => screen.findByTestId('decision-history.missing') !== null).toBe(true);
+        expect(screen.getTextContent(screen.findByTestId('decision-history.missing')!)).toContain(t('inbox.work.history.sessionsMissing', { count: 4 }));
+        expect(screen.findByTestId('decision-history.retry')).not.toBeNull();
+        expect(screen.findByTestId('decision-history.partial')).toBeNull();
+        expect(screen.findByTestId('decision-history.empty')).toBeNull();
+        away = false;
+        await act(async () => { storage.setState({ socketStatus: 'connected' }); });
+        await expect.poll(() => screen.findByTestId(`decision-history.row:${key('own')}`) !== null).toBe(true);
+        expect(screen.findByTestId('decision-history.missing')).toBeNull();
+    }, () => away);
 });

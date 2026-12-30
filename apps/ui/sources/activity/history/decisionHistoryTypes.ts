@@ -78,6 +78,8 @@ export type DecisionHistoryPage = Readonly<{
     loadMore: () => void | Promise<unknown>;
     pending?: boolean;
     unavailable?: readonly DecisionHistoryUnavailable[];
+    /** The Homes that answer now. When one comes back, what it couldn't give is read again. */
+    onlineHomes?: readonly string[];
 }>;
 
 export type DecisionHistoryInput = Readonly<{

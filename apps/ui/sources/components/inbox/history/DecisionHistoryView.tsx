@@ -56,6 +56,8 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
             row, first: index === 0, last: index === day.items.length - 1, ...(index === 0 ? { title: day.title } : {}),
         }))), [history.rows]);
     const missing = history.unavailable.length;
+    const missingSessions = history.unavailable.filter(({ source }) => 'sessionId' in source).length;
+    const missingText = missingSessions ? t('inbox.work.history.sessionsMissing', { count: missingSessions }) : t('inbox.work.stale.sources');
     const loading = history.rows.length === 0 && (looking || history.status === 'loading' || history.status === 'idle');
     const header = (
         <>
@@ -65,9 +67,9 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
                     tabs={[{ id: 'all', label: t('inbox.work.lead.everything') }, { id: 'forYou', label: t('inbox.work.lead.answeredForYou') }]}
                     activeTabId={show} onSelectTab={onShow} /></ItemGroup>
             ) : null}
-            {missing > 0 ? (
+            {missing > 0 && history.rows.length > 0 ? (
                 <ItemGroup surface="none" header="none" style={styles.line}><SurfaceFreshnessOnSheetProvider>
-                    <SurfaceFreshnessLine testID="decision-history.partial" reason={t('inbox.work.history.sessionsMissing', { count: missing })}
+                    <SurfaceFreshnessLine testID="decision-history.partial" reason={missingText}
                         busy={history.refreshing} action={{ label: t('common.retry'), onPress: history.refresh, testID: 'decision-history.retry' }} />
                 </SurfaceFreshnessOnSheetProvider></ItemGroup>
             ) : null}
@@ -90,6 +92,9 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
             ListHeaderComponent={header}
             ListEmptyComponent={loading
                 ? <PageLoadingRows testID="decision-history.loading" loadingLabel={t('inbox.work.history.loading')} />
+                : missing > 0 ? <ItemGroup surface="none" header="none"><EmptyState testID="decision-history.missing" layout="page" iconName="clock-counter-clockwise" quietTitle
+                    title={missingText}
+                    primaryAction={{ label: t('common.retry'), onPress: history.refresh, busy: history.refreshing, testID: 'decision-history.retry' }} /></ItemGroup>
                 : <ItemGroup surface="none" header="none"><EmptyState testID="decision-history.empty" layout="page" iconName="clock-counter-clockwise"
                     title={t(show === 'all' ? 'inbox.work.history.emptyTitle' : 'inbox.work.lead.noneForYouTitle')}
                     subtitle={t(show === 'all' ? 'inbox.work.history.emptyDescription' : 'inbox.work.lead.noneForYouDescription')} /></ItemGroup>}
