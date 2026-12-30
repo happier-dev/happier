@@ -22,6 +22,8 @@ export type GitDeltaInstrumentProps = Readonly<{
     git: SessionScmSummary;
     /** Narrow layout (<360px): drop the branch icon, keep the numbers. */
     compact: boolean;
+    /** The line has no room for the numbers: only the branch mark shows, its label still says them. */
+    markOnly?: boolean;
     onPress?: () => void;
     testID?: string;
 }>;
@@ -54,14 +56,14 @@ export const GitDeltaInstrument = React.memo(function GitDeltaInstrument(props: 
             ? t('settings.sourceControl')
             : t('files.sourceControlStatus.changedFilesLabel', { count: git.changedFiles });
 
-    const showBranchIcon = !props.compact || isCleanRepo;
+    const showBranchIcon = !props.compact || isCleanRepo || props.markOnly === true;
 
     const body = (
         <View style={instrumentStripStyles.instrumentSlot}>
             {showBranchIcon ? normalizeNodeForView(
                 <Icon name="git-branch" size={14} color={theme.colors.text.secondary} />,
             ) : null}
-            {isCleanRepo ? null : git.isComplete !== false && git.hasLineChanges ? (
+            {isCleanRepo || props.markOnly ? null : git.isComplete !== false && git.hasLineChanges ? (
                 <View style={instrumentStripStyles.instrumentSlot}>
                     {git.linesAdded > 0 ? (
                         <AnimatedNumber

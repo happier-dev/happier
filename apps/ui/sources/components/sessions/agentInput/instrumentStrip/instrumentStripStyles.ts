@@ -109,6 +109,13 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     connectionWorkItemDismissible: {
         minWidth: HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH,
     },
+    /** Takes what the line leaves free, and none of its gap. */
+    connectionFreeRoom: {
+        flexGrow: 1,
+        flexBasis: 0,
+        minWidth: 0,
+        marginLeft: -theme.space.s6,
+    },
     /** The tooltip host around a line that carries a detail: it shrinks like the text it wraps. */
     connectionTextHost: {
         flexShrink: 1,

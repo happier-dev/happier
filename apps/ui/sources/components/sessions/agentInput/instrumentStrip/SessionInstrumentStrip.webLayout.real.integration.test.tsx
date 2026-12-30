@@ -42,6 +42,16 @@ vi.mock('expo-router', async () => {
   return createExpoRouterMock().module;
 });
 
+// The Session store is the boundary: a test names the changed lines its strip shows.
+const changedLines = vi.hoisted(() => ({ current: null as import('./useInstrumentStripModel').InstrumentStripModel['git'] }));
+vi.mock('./useInstrumentStripModel', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./useInstrumentStripModel')>();
+  return { ...actual, useInstrumentStripModel: (...input: Parameters<typeof actual.useInstrumentStripModel>) => {
+    const model = actual.useInstrumentStripModel(...input);
+    return changedLines.current ? { ...model, git: changedLines.current } : model;
+  } };
+});
+
 installWebLayoutBridge();
 
 // Prepare the real component graph during collection, outside the render assertion budget.
@@ -55,6 +65,7 @@ afterEach(async () => {
   root = null;
   host?.remove();
   host = null;
+  changedLines.current = null;
 });
 
 it('anchors Work and Side Question to the badge that opened the popover', async () => {
@@ -830,7 +841,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
     const GOAL = 'Goal complete';
     const FAILURE = 'PRs & Issues can’t open';
     const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-    const measure = async (label: string) => {
+    const measure = async (label: string, note: boolean) => {
       host = document.createElement('div');
       document.body.appendChild(host);
       root = createRoot(host);
@@ -842,7 +853,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
               statusBadges={[
                 { key: 'work', placement: 'withStatus', label, testID: 'goal', tone: 'complete', emphasis: 'prominent',
                   icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null },
-                { key: 'note', label: 'Note', testID: 'note', emphasis: 'prominent' },
+                ...(note ? [{ key: 'note', label: 'Note', testID: 'note', emphasis: 'prominent' as const }] : []),
               ]}
               statusRegions={[{
                 emphasis: 'prominent',
@@ -854,22 +865,85 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
       });
       const layout = await measureWebLayout(host, {
         viewport: { width: 400, height: 300 },
-        texts: ['Unread', label, FAILURE, 'Note'],
+        texts: ['Unread', label, FAILURE, ...(note ? ['Note'] : [])],
         settle: (replay) => act(replay),
       });
-      const rects = { frame: layout.rect('frame'), goal: layout.rect('goal'), failure: layout.rect('failed-summary') };
+      const rects = { frame: layout.rect('frame'), goal: layout.rect('goal'), label: layout.rect('goal:label'), failure: layout.rect('failed-summary') };
       await act(async () => root?.unmount());
       host.remove();
       return rects;
     };
-    const long = await measure(GOAL);
+    const long = await measure(GOAL, true);
     expect(long.goal.width).toBeGreaterThanOrEqual(104);
     expect(long.goal.right).toBeLessThanOrEqual(long.frame.right + 0.5);
     expect(long.failure.top).toBeGreaterThanOrEqual(long.goal.bottom - 4);
     expect(long.failure.right).toBeLessThanOrEqual(long.frame.right + 0.5);
-    // A short word is whole on the one line.
-    const short = await measure('Goal');
+    // A short word is whole as well: on the one line where it fits, on a line above where it doesn't.
+    const short = await measure('Goal', false);
     expect(short.failure.top).toBeLessThan(short.goal.bottom);
+    const crowded = await measure('Goal', true);
+    expect(crowded.label.width).toBeGreaterThanOrEqual(short.label.width - 0.5);
+  });
+
+  it('lets the changed lines give way before the words of a goal beside the status', async () => {
+    const GOAL = 'Goal complete';
+    const setLines = (linesAdded: number, linesRemoved: number) => {
+      changedLines.current = { hasLineChanges: true, hasAnyChanges: true, isComplete: true, linesAdded, linesRemoved, changedFiles: 7 } as typeof changedLines.current;
+    };
+    setLines(12, 3);
+    const measure = async (noteWidth: number, status = 'Unread') => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      const show = () => act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip
+              connectionStatus={{ text: status, color: '#888', dotColor: '#888' }}
+              statusBadges={[{ key: 'work', placement: 'withStatus', label: GOAL, testID: 'goal', tone: 'complete', emphasis: 'prominent',
+                icon: () => <View style={{ width: 14, height: 14 }} />, renderPopover: () => null }]}
+              statusTrailingActions={<View style={{ width: noteWidth, height: 20 }} />}
+            />
+          </View>,
+        );
+      });
+      const showsCounts = () => host!.querySelector('[data-testid="session-instrument-git-added"]') !== null;
+      await show();
+      const layout = await measureWebLayout(host, {
+        viewport: { width: 400, height: 300 },
+        texts: [status, GOAL],
+        settle: (replay) => act(replay),
+      });
+      const goal = layout.rect('goal');
+      const line = layout.rect('agent-input-connection-status-text');
+      const git = host.querySelector('[data-testid="session-instrument-git"]')?.getAttribute('aria-label') ?? '';
+      const counts = showsCounts();
+      // The Agent edits on: new numbers of the same width, before the browser has measured anything again.
+      if (changedLines.current) setLines(15, 4);
+      await show();
+      const countsAfterEdit = showsCounts();
+      if (changedLines.current) setLines(12, 3);
+      await act(async () => root?.unmount());
+      host.remove();
+      return { goal, line, git, counts, countsAfterEdit };
+    };
+    const roomy = await measure(10);
+    expect(roomy.counts).toBe(true);
+    let narrow = roomy;
+    for (const noteWidth of [55, 65, 75, 85, 95]) if (narrow.counts) narrow = await measure(noteWidth);
+    expect(narrow.counts).toBe(false);
+    expect(narrow.countsAfterEdit).toBe(false);
+    // The mark stays, and still says the numbers.
+    expect(narrow.git).toBe(roomy.git);
+    expect(narrow.git).toContain('12');
+    // Every word of the goal, on the status' own line.
+    expect(narrow.goal.width).toBeGreaterThanOrEqual(roomy.goal.width - 0.5);
+    expect(narrow.goal.top).toBeLessThan(narrow.line.bottom);
+    // Without counts to give, the instruments go below instead: the goal stays whole beside a longer status.
+    changedLines.current = null;
+    const offline = await measure(60, 'Studio Mac mini is offline');
+    expect(offline.goal.width).toBeGreaterThanOrEqual(roomy.goal.width - 0.5);
+    expect(offline.goal.top).toBeLessThan(offline.line.bottom);
   });
 
   it('keeps the Session status readable beside the sentence of a plugin that failed', async () => {

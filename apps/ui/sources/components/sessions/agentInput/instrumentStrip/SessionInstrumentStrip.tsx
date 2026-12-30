@@ -53,6 +53,9 @@ const READABLE_BADGE_WORDS_WIDTH = 72;
 /** Less than any label's letters take on average, so a badge that shows its whole label never counts as cut. Its caret is slack too. */
 const NARROWEST_LETTER_WIDTH = 5;
 
+/** A work item this short ("Goal complete") shows its whole label; a longer one may shorten to `READABLE_BADGE_WORDS_WIDTH`. */
+const WHOLE_BADGE_LABEL_LENGTH = 16;
+
 /** The width under which a badge beside the status no longer says its words; a quiet note or a question may shorten. */
 function readableBadgeWidth(badge: AgentInputStatusBadgeDescriptor): number {
     if (badge.emphasis === 'quiet' || badge.dismiss) return 0;
@@ -298,6 +301,16 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
         allBadges.map((badge) => badge.label)]);
     const [crowdedRowContent, setCrowdedRowContent] = React.useState<string | null>(null);
     const statusTakesRow = lineStacks || crowdedRowContent === rowContent;
+    // The changed lines give way before the words of the goal or workflow beside the status, once per content and width.
+    // Their digits decide that width, so an Agent's next edit does not bring them back to be measured again.
+    const git = model.git;
+    const countsContent = `${rowContent}:${[git?.linesAdded, git?.linesRemoved, git?.changedFiles].map((count) => count ? String(count).length : 0)}`;
+    const [crowdedCountsContent, setCrowdedCountsContent] = React.useState<string | null>(null);
+    const countsCanGiveWay = git !== null && (git.hasLineChanges || git.hasAnyChanges) && availableWidth !== null && !isCollapsed
+        && !statusTakesRow && workBadges.some((badge) => readableBadgeWidth(badge) > 0);
+    const countsGiveWay = countsCanGiveWay && crowdedCountsContent === countsContent;
+    const staysWhole = availableWidth !== null && !isCollapsed && !statusTakesRow
+        && workBadges.some((badge) => readableBadgeWidth(badge) > 0 && badge.label.length <= WHOLE_BADGE_LABEL_LENGTH);
     // A word of up to eight letters ("Ready") is narrower than that by itself.
     const giveCrampedStatusItsRow = ({ width, height }: Readonly<{ width: number; height: number }>) => {
         if ((width < READABLE_STATUS_WIDTH && (props.connectionStatus?.text.length ?? 0) > 8)
@@ -398,6 +411,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         key="git"
                         git={model.git}
                         compact={compact}
+                        markOnly={countsGiveWay}
                         onPress={props.onGitPress}
                     />
                 ),
@@ -538,12 +552,25 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         before the sentence, so a long side question never squeezes the Session's own status. */}
                     {workBadges.map((badge) => (
                         // A layout is reported once per size: mounted anew when the strip learns its width, so it is judged with it.
-                        <View key={`work-${badge.key}-${availableWidth === null ? 'first' : 'sized'}`}
-                            onLayout={(event) => { if (event.nativeEvent.layout.width < readableBadgeWidth(badge)) setCrowdedRowContent(rowContent); }}
+                        <View key={`work-${badge.key}-${availableWidth === null ? 'first' : countsGiveWay ? 'alone' : 'sized'}`}
+                            onLayout={(event) => {
+                                if (event.nativeEvent.layout.width >= readableBadgeWidth(badge)) return;
+                                if (countsCanGiveWay && !countsGiveWay) setCrowdedCountsContent(countsContent);
+                                else setCrowdedRowContent(rowContent);
+                            }}
                             style={[instrumentStripStyles.connectionWorkItem, badge.dismiss ? instrumentStripStyles.connectionWorkItemDismissible : null]}>
                             {renderBadge(badge)}
                         </View>
                     ))}
+                    {/* The line's free room: with none left, a work item is losing letters. */}
+                    {(countsCanGiveWay && !countsGiveWay) || staysWhole ? (
+                        <View key={`room:${countsContent}:${countsGiveWay}`} style={instrumentStripStyles.connectionFreeRoom}
+                            onLayout={(event) => {
+                                if (event.nativeEvent.layout.width >= 0.5) return;
+                                if (countsCanGiveWay && !countsGiveWay) setCrowdedCountsContent(countsContent);
+                                else setCrowdedRowContent(rowContent);
+                            }} />
+                    ) : null}
                 </Animated.View>
             ) : workBadges.length > 0 ? (
                 <View style={instrumentStripStyles.connectionGroup}>{workBadges.map(renderBadge)}</View>
