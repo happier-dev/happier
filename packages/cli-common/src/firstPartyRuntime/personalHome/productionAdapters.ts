@@ -54,7 +54,7 @@ import {
   resolveInstalledPersonalHomeSqliteMigrationPaths,
   type PersonalHomeMigrationProcessRunner,
 } from './stagedMigrationFrontier.js';
-import { openPersonalHomeSqliteDatabase } from './sqlite.js';
+import { openPersonalHomeSqliteDatabase, type PersonalHomeSqliteDatabase } from './sqlite.js';
 
 function pathApi(platform: NodeJS.Platform) {
   return platform === 'win32' ? win32 : posix;
@@ -203,12 +203,47 @@ export async function createPersonalHomeSqliteMaintenance(databasePath: string):
   };
 }
 
+function readPersonalHomeIdentityRow(database: PersonalHomeSqliteDatabase) {
+  return database.prepare('SELECT value FROM SimpleCache WHERE key = ?').get('server.identity.v1') as
+    | Readonly<{ value?: unknown }>
+    | null
+    | undefined;
+}
+
+function readPersonalHomeAccountCount(database: PersonalHomeSqliteDatabase): number {
+  const account = database.prepare('SELECT COUNT(*) AS count FROM "Account"').get() as Readonly<{ count?: unknown }> | undefined;
+  const accountCount = Number(account?.count);
+  if (!Number.isSafeInteger(accountCount) || accountCount < 0) {
+    throw new Error('Personal Home account count is invalid');
+  }
+  return accountCount;
+}
+
+export async function readPersonalHomeInitializationFromSqlite(databasePath: string): Promise<Readonly<{
+  accountCount: number;
+  identityPresent: boolean;
+}>> {
+  const database = openPersonalHomeSqliteDatabase(databasePath, { readOnly: true });
+  try {
+    const schema = database.prepare("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").all() as Readonly<{ name: string }>[];
+    // The light server can commit an empty ledger before the baseline transaction commits.
+    if (schema.length === 0 || (schema.length === 1 && schema[0]?.name === '_prisma_migrations'
+      && database.prepare('SELECT 1 FROM _prisma_migrations LIMIT 1').get() == null)) {
+      return { accountCount: 0, identityPresent: false };
+    }
+    return {
+      accountCount: readPersonalHomeAccountCount(database),
+      identityPresent: readPersonalHomeIdentityRow(database) != null,
+    };
+  } finally {
+    database.close();
+  }
+}
+
 export async function readPersonalHomeIdentityValueFromSqlite(databasePath: string): Promise<Pick<PersonalHomeIdentityFacts, 'homeServerIdentityId'>> {
   const database = openPersonalHomeSqliteDatabase(databasePath, { readOnly: true });
   try {
-    const identity = database.prepare('SELECT value FROM SimpleCache WHERE key = ?').get('server.identity.v1') as
-      | Readonly<{ value?: unknown }>
-      | undefined;
+    const identity = readPersonalHomeIdentityRow(database);
     if (typeof identity?.value !== 'string' || !identity.value) throw new Error('Personal Home identity is unavailable');
     return { homeServerIdentityId: identity.value };
   } finally {
@@ -219,11 +254,10 @@ export async function readPersonalHomeIdentityValueFromSqlite(databasePath: stri
 export async function readPersonalHomeDataCountsFromSqlite(databasePath: string): Promise<Readonly<{ accountCount: number; sessionCount: number }>> {
   const database = openPersonalHomeSqliteDatabase(databasePath, { readOnly: true });
   try {
-    const account = database.prepare('SELECT COUNT(*) AS count FROM "Account"').get() as Readonly<{ count?: unknown }> | undefined;
+    const accountCount = readPersonalHomeAccountCount(database);
     const session = database.prepare('SELECT COUNT(*) AS count FROM "Session"').get() as Readonly<{ count?: unknown }> | undefined;
-    const accountCount = Number(account?.count);
     const sessionCount = Number(session?.count);
-    if (!Number.isSafeInteger(accountCount) || accountCount < 0 || !Number.isSafeInteger(sessionCount) || sessionCount < 0) {
+    if (!Number.isSafeInteger(sessionCount) || sessionCount < 0) {
       throw new Error('Personal Home account/session counts are invalid');
     }
     return { accountCount, sessionCount };

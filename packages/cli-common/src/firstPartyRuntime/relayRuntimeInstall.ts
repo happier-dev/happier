@@ -1671,8 +1671,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     personalHomeRestoreHooks?: PersonalHomeRestoreHooks;
     /** RelayHostEngine-owned lifecycle assertion, required for Personal Home mutation. */
     assertPersonalHomeStopped?: () => Promise<void>;
-    /** RelayHostEngine-owned bootstrap state check, evaluated under the incumbent Home lock. */
-    assertPersonalHomeMutationPrecondition?: () => Promise<void>;
+    /** Verifies bootstrap state and returns true when first install can continue without an identity. */
+    assertPersonalHomeMutationPrecondition?: () => Promise<boolean>;
     /** RelayHostEngine-owned legacy service cleanup, executed only after mutation locks are held. */
     cleanupLegacyServiceBeforeInstall?: () => Promise<void>;
 }>, rootMigrationSource: RelayRuntimeInstallRootMigrationSource | null,
@@ -2720,7 +2720,6 @@ export async function installOrUpdateRelayRuntimeLocal(
                 homeDir,
             });
             const installUnderHeldLocks = async () => {
-                await params.assertPersonalHomeMutationPrecondition?.();
                 // Activation and recovery require the task host before incumbent cleanup or stop.
                 await preflightServiceInstallAssets({ backend: resolveServiceBackend({ platform, mode }) });
                 if (params.purpose?.kind !== 'personal-home') {
@@ -2751,6 +2750,7 @@ export async function installOrUpdateRelayRuntimeLocal(
                     })
                     : sourceLayout;
                 const purpose = params.purpose;
+                let identityFailure: { cause: unknown } | undefined;
                 return withPersonalHomeOperationAdmission({
                     request: { kind: 'upgrade' },
                     readValidatedTarget: async () => {
@@ -2763,15 +2763,26 @@ export async function installOrUpdateRelayRuntimeLocal(
                         const envText = await readFile(join(layout.configDir, 'server.env'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? '' : Promise.reject(error));
                         const canonicalServerUrl = parseEnvText(envText).HAPPIER_CANONICAL_SERVER_URL ?? purpose.canonicalServerUrl;
                         if (canonicalServerUrl !== purpose.canonicalServerUrl) throw new Error('Personal Home canonical origin changed before update admission.');
-                        return {
-                            layout,
-                            canonicalServerUrl,
-                            homeServerIdentityId: existsSync(layout.databasePath) ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
-                        };
+                        identityFailure = undefined;
+                        let homeServerIdentityId: string | null = null;
+                        if (existsSync(layout.databasePath)) {
+                            try {
+                                ({ homeServerIdentityId } = await readPersonalHomeIdentityValueFromSqlite(layout.databasePath));
+                            } catch (cause) {
+                                if (!params.assertPersonalHomeMutationPrecondition) throw cause;
+                                // A first install can have a database before its identity exists.
+                                identityFailure = { cause };
+                            }
+                        }
+                        return { layout, canonicalServerUrl, homeServerIdentityId };
                     },
                     isHomeRunning: async () => params.readPersonalHomeWasRunning ? await params.readPersonalHomeWasRunning() : false,
                     ...(rootMigrationSource && sourceLayout.dataDir !== destinationLayout.dataDir ? { movedToDataDir: destinationLayout.dataDir } : {}),
-                }, installUnderHeldLocks);
+                }, async () => {
+                    const continuingBootstrapInstall = await params.assertPersonalHomeMutationPrecondition?.();
+                    if (identityFailure && !continuingBootstrapInstall) throw identityFailure.cause;
+                    return installUnderHeldLocks();
+                });
             }
             return installUnderHeldLocks();
         },

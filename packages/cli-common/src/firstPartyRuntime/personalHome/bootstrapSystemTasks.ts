@@ -377,7 +377,9 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
     // already-classified healthy Personal Home at the exact canonical origin must not be
     // reinstalled or restarted; every read-only verification still runs through the canonical
     // helper and fails closed.
+    const installWithBootstrapSignup = initialStatus.personalHomeBootstrap === 'install-with-signup';
     const classifiedPersonalHomeAtCanonicalOrigin = initialStatus.installed
+        && !installWithBootstrapSignup
         && initialStatus.purpose?.kind === 'personal-home'
         && normalizeUrl(initialStatus.purpose.canonicalServerUrl) === selectedCanonicalServerUrl;
     const managedSignupClosureConfigured = classifiedPersonalHomeAtCanonicalOrigin
@@ -454,7 +456,7 @@ export async function runPersonalHomeBootstrapFromSystemTasks(input: Readonly<{
         readPersistedPort: async () => initialStatus.installed ? selectedPort : null,
         resolveNonCollidingPort: async () => selectedPort,
         readPersistedPolicy: async () => observedPolicy(
-            existingRuntimeRecovery || retainedClassifiedPersonalHome
+            existingRuntimeRecovery || (retainedClassifiedPersonalHome && !installWithBootstrapSignup)
                 ? false
                 : initialStatus.anonymousSignupEnabled,
         ),

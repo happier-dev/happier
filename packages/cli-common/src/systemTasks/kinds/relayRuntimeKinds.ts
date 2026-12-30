@@ -87,6 +87,7 @@ export interface RelayRuntimeStatusSnapshot {
   layout?: PersonalHomeRuntimeLayout;
   dataPresent?: boolean;
   anonymousSignupEnabled?: boolean | null;
+  personalHomeBootstrap?: 'install-with-signup';
   /** Present while an update of this Home is not finished; `previous` is what it can go back to. */
   unfinishedUpdate?: Readonly<{ previous: PreviousPersonalHomeVersion | null }>;
 }
@@ -105,6 +106,7 @@ type RelayRuntimeStatusResult = Readonly<{
   layout?: PersonalHomeRuntimeLayout;
   dataPresent?: boolean;
   anonymousSignupEnabled?: boolean | null;
+  personalHomeBootstrap?: 'install-with-signup';
   unfinishedUpdate?: RelayRuntimeStatusSnapshot['unfinishedUpdate'];
 }>;
 
@@ -852,6 +854,7 @@ async function buildRelayRuntimeStatusResult(
     ...(snapshot.anonymousSignupEnabled !== undefined
       ? { anonymousSignupEnabled: snapshot.anonymousSignupEnabled }
       : {}),
+    ...(snapshot.personalHomeBootstrap ? { personalHomeBootstrap: snapshot.personalHomeBootstrap } : {}),
     ...(snapshot.unfinishedUpdate ? { unfinishedUpdate: snapshot.unfinishedUpdate } : {}),
   };
 }

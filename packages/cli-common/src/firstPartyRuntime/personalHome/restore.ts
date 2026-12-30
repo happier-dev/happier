@@ -60,11 +60,34 @@ export type PersonalHomeRestoreFinalizationResult = Readonly<{ outcome: 'none' |
 
 const journalPathFor = (layout: PersonalHomeRuntimeLayout): string => join(layout.dataDir, '.operations', 'restore-journal.json');
 const protectPersonalHomeRestorePath = createPersonalHomePathProtection();
-const exists = async (path: string): Promise<boolean> => lstat(path).then(() => true).catch((error: NodeJS.ErrnoException) => {
-  if (error.code === 'ENOENT') return false;
+const lstatIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === 'ENOENT') return null;
   throw error;
 });
-export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> { for (const path of [layout.databasePath, layout.publicFilesDir, layout.privateFilesDir, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) if (await exists(path)) return true; return false; }
+const exists = async (path: string): Promise<boolean> => (await lstatIfPresent(path)) !== null;
+export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  for (const path of [layout.databasePath, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) {
+    if (await exists(path)) return true;
+  }
+  return hasStoredPersonalHomeFiles(layout);
+}
+
+async function hasStoredPersonalHomeFiles(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  // The installer creates empty file directories before it initializes a Home.
+  for (const path of [layout.publicFilesDir, layout.privateFilesDir]) {
+    const entry = await lstatIfPresent(path);
+    if (!entry) continue;
+    if (!entry.isDirectory()) return true;
+    try {
+      if ((await readdir(path)).length > 0) return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') return true;
+      throw error;
+    }
+  }
+  return false;
+}
 
 /** Runtime installation creates data files and a secret before the first Account exists. */
 export async function hasInitializedPersonalHome(
@@ -73,12 +96,23 @@ export async function hasInitializedPersonalHome(
 ): Promise<boolean> {
   if (!(await hasMeaningfulPersonalHomeData(layout))) return false;
   if (!readDataCounts) return true;
-  const database = await lstat(layout.databasePath).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  const database = await lstatIfPresent(layout.databasePath);
   if (database === null) return true;
   // A damaged database still holds somebody's data.
   const counts = await readDataCounts(layout.databasePath).catch(() => null);
   return counts === null || counts.accountCount > 0;
 }
+/** First install may continue an existing database only before account, identity, and file creation. */
+export async function hasUninitializedPersonalHomeDatabase(
+  layout: PersonalHomeRuntimeLayout,
+  readInitialization: (databasePath: string) => Promise<Readonly<{ accountCount: number; identityPresent: boolean }>>,
+): Promise<boolean> {
+  const database = await lstatIfPresent(layout.databasePath).catch(() => null);
+  if (!database?.isFile() || await hasStoredPersonalHomeFiles(layout)) return false;
+  const initialization = await readInitialization(layout.databasePath).catch(() => null);
+  return initialization?.accountCount === 0 && !initialization.identityPresent;
+}
+
 function assertPlausiblePersonalHomeDataCounts(counts: Readonly<{ accountCount: number; sessionCount: number }>): void {
   if (!Number.isSafeInteger(counts.accountCount) || counts.accountCount < 1) {
     throw new PersonalHomeRestoreError('restore_failed', 'Restored Personal Home account count is not plausible.');

@@ -67,6 +67,7 @@ let resolvePersonalHomeRuntimeLayout!: typeof import('../firstPartyRuntime/perso
 let withPersonalHomeOperationLock!: typeof import('../firstPartyRuntime/personalHome/lock.js').withPersonalHomeOperationLock;
 let withPersonalHomeOperationAdmission!: typeof import('../firstPartyRuntime/personalHome/operationAdmission.js').withPersonalHomeOperationAdmission;
 let hasMeaningfulPersonalHomeData!: typeof import('../firstPartyRuntime/personalHome/restore.js').hasMeaningfulPersonalHomeData;
+let hasUninitializedPersonalHomeDatabase!: typeof import('../firstPartyRuntime/personalHome/restore.js').hasUninitializedPersonalHomeDatabase;
 let assertPersonalHomeRelocationSourceAllowsActivation!: typeof import('../firstPartyRuntime/personalHome/relocationCoordinator.js').assertPersonalHomeRelocationSourceAllowsActivation;
 let assertPersonalHomeRelocationDestinationAllowsActivation!: typeof import('../firstPartyRuntime/personalHome/relocationDestination.js').assertPersonalHomeRelocationDestinationAllowsActivation;
 let applyAndVerifyPersonalHomeSignupClosure!: typeof import('../firstPartyRuntime/personalHomeSignupPolicy.js').applyAndVerifyPersonalHomeSignupClosure;
@@ -82,6 +83,7 @@ let inspectPersonalHomeSanitizedConfigurationStorage!: typeof import('../firstPa
 let preparePersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').preparePersonalHomeSanitizedConfiguration;
 let recoverPersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').recoverPersonalHomeSanitizedConfiguration;
 let readCanonicalPersonalHomeIdentity!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readCanonicalPersonalHomeIdentity;
+let readPersonalHomeInitializationFromSqlite!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeInitializationFromSqlite;
 let readPersonalHomeIdentityValueFromSqlite!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeIdentityValueFromSqlite;
 let readPersonalHomeDataCountsFromSqlite!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeDataCountsFromSqlite;
 let readPersonalHomeSanitizedConfiguration!: typeof import('../firstPartyRuntime/personalHome/productionAdapters.js').readPersonalHomeSanitizedConfiguration;
@@ -142,7 +144,7 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
     ({ resolvePersonalHomeRuntimeLayout } = layoutMod);
     ({ withPersonalHomeOperationLock } = lockMod);
     ({ withPersonalHomeOperationAdmission } = admissionMod);
-    ({ hasMeaningfulPersonalHomeData } = restoreMod);
+    ({ hasMeaningfulPersonalHomeData, hasUninitializedPersonalHomeDatabase } = restoreMod);
     ({ assertPersonalHomeRelocationSourceAllowsActivation } = relocCoordMod);
     ({ assertPersonalHomeRelocationDestinationAllowsActivation } = relocDestMod);
     ({
@@ -155,7 +157,7 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
       createPersonalHomeSqliteMaintenance, finalizePersonalHomeSanitizedConfiguration,
       inspectPersonalHomeSanitizedConfigurationStorage, preparePersonalHomeSanitizedConfiguration,
       recoverPersonalHomeSanitizedConfiguration, readCanonicalPersonalHomeIdentity,
-      readPersonalHomeIdentityValueFromSqlite, readPersonalHomeDataCountsFromSqlite,
+      readPersonalHomeIdentityValueFromSqlite, readPersonalHomeDataCountsFromSqlite, readPersonalHomeInitializationFromSqlite,
       readPersonalHomeSanitizedConfiguration, validateCanonicalPersonalHomeLayout,
     } = prodAdaptersMod);
     ({ parseJsonLinesBestEffort } = sshMod);
@@ -1627,15 +1629,19 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const service = projectLocalServiceState(batch
       ? batch.readState({ label: effectiveServiceName })
       : resolveLocalServiceState({ backend, label: effectiveServiceName }));
-    const installed = Boolean(version) || existsSync(installBinaryPath);
+    const persistedPurpose = resolvePersistedManagedRelayPurpose(state);
+    const publishedBaseUrl = typeof state?.baseUrl === 'string' ? state.baseUrl.trim() : '';
+    // A Home publishes its purpose before copying the payload. A bare binary at that point
+    // cannot be started. The installed state (including unversioned installs) is published
+    // after service activation, which may already be visible if the final write was interrupted.
+    const installed = Boolean(version) || (existsSync(installBinaryPath)
+      && (persistedPurpose?.kind !== 'personal-home' || Boolean(publishedBaseUrl) || service.active !== null));
     // Installed runtime classification is owner metadata. A caller may request Personal Home
     // facts for an absent runtime, but it must not relabel an already-installed generic Home.
-    const runtimePurpose = resolvePersistedManagedRelayPurpose(state)
-      ?? (!installed ? parsed.purpose : undefined);
+    const runtimePurpose = persistedPurpose ?? (!installed ? parsed.purpose : undefined);
     const envPath = join(defaults.configDir, 'server.env');
     const envText = existsSync(envPath) ? await readFile(envPath, 'utf8').catch(() => '') : '';
-    const defaultBaseUrl = typeof state?.baseUrl === 'string' && state.baseUrl.trim()
-      ? state.baseUrl.trim() : `http://${defaults.serverHost}:${defaults.serverPort}`;
+    const defaultBaseUrl = publishedBaseUrl || `http://${defaults.serverHost}:${defaults.serverPort}`;
     let baseUrl = resolveConfiguredSelfHostBaseUrl({
       // Persisted Personal Home purpose remains the canonical origin authority when erase or
       // recovery removes the managed environment but intentionally retains classification.
@@ -1657,7 +1663,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         baseUrl = `http://${defaults.serverHost}:${plannedPort}`;
       }
     }
-    return { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl };
+    const firstInstallPending = !version && persistedPurpose?.kind === 'personal-home'
+      && !publishedBaseUrl && !state?.retainedPersonalHomeVersion && service.active !== true;
+    return { channel, defaults, version, backend, service, installed, firstInstallPending, runtimePurpose, envText, baseUrl };
   }
 
   async function readUnfinishedPersonalHomeUpdate(layout: PersonalHomeRuntimeLayout): Promise<RelayRuntimeStatusSnapshot['unfinishedUpdate']> {
@@ -1673,7 +1681,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   }
 
   async function readLocalStatus(parsed: RelayRuntimeTaskParams, batch?: WindowsRelayStatusBatch): Promise<RelayRuntimeStatusSnapshot> {
-    const { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl } = await readLocalRelayLane(parsed, batch);
+    const { channel, defaults, version, backend, service, installed, firstInstallPending, runtimePurpose, envText, baseUrl } = await readLocalRelayLane(parsed, batch);
     const healthy = service.active === true
       ? await resolveLocalRelayHealth({
         baseUrl,
@@ -1702,6 +1710,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const personalHomeSignupPolicy = runtimePurpose?.kind === 'personal-home'
       ? readEffectivePersonalHomeSignupPolicy(envText)
       : undefined;
+    const canInstallWithBootstrapSignup = firstInstallPending && personalHomeDataPresent && !unfinishedUpdate
+      && personalHomeSignupPolicy === 'enabled'
+      && await hasUninitializedPersonalHomeDatabase(personalHomeLayout, readPersonalHomeInitializationFromSqlite);
 
     return {
       installed,
@@ -1726,6 +1737,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           : personalHomeSignupPolicy === 'disabled'
             ? false
             : null,
+        ...(canInstallWithBootstrapSignup ? { personalHomeBootstrap: 'install-with-signup' } : {}),
         ...(unfinishedUpdate ? { unfinishedUpdate } : {}),
       } : {}),
     };
@@ -1734,7 +1746,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   async function assertPersonalHomeMutationPrecondition(
     parsed: RelayRuntimeTaskParams,
     purpose: ManagedRelayPurpose | undefined,
-  ): Promise<void> {
+  ): Promise<RelayRuntimeStatusSnapshot | undefined> {
     const expected = parsed.expectedPersonalHomeState;
     if (!expected) return;
     // Compare durable incumbent facts without projecting the requested purpose onto an absent runtime.
@@ -1756,6 +1768,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         && await isLocalRelayPortBindable({ host: fixedUrl.hostname, port: fixedPort });
       if (!bindable) throw new PersonalHomeBootstrapInterruptedError();
     }
+    return status;
   }
 
   function assertLocalServiceStopped(backend: ServiceBackend, label: string): void {
@@ -2023,6 +2036,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         platform: process.platform,
       })
       : null;
+    let continuingBootstrapInstall = false;
     const local = await installOrUpdateRelayRuntimeLocal({
       serverBinaryPath,
       channel,
@@ -2037,14 +2051,23 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       skipHealthCheck: policy.skipHealthCheck === true,
       cleanupLegacyServiceBeforeInstall,
       ...(parsed.expectedPersonalHomeState ? {
-        assertPersonalHomeMutationPrecondition: () => assertPersonalHomeMutationPrecondition(parsed, purpose),
+        assertPersonalHomeMutationPrecondition: async () => {
+          const status = await assertPersonalHomeMutationPrecondition(parsed, purpose);
+          const continueBootstrapSignup = status?.dataPresent === true
+            && envForInstaller[PERSONAL_HOME_SIGNUP_POLICY_ENV_KEY] === '1';
+          if (continueBootstrapSignup && status.personalHomeBootstrap !== 'install-with-signup') {
+            throw new PersonalHomeBootstrapInterruptedError();
+          }
+          continuingBootstrapInstall = continueBootstrapSignup;
+          return continuingBootstrapInstall;
+        },
       } : {}),
       ...(resolvePersonalHomeUpgradeLayout ? {
         resolvePersonalHomeUpdateLayout: resolvePersonalHomeUpgradeLayout,
-        readPersonalHomeWasRunning: async () => (await readLocalStatus({ ...parsed, purpose })).service.active === true,
+        readPersonalHomeWasRunning: async () => (await readLocalRelayLane({ ...parsed, purpose })).service.active === true,
         assertPersonalHomeStopped: async () => assertLocalServiceStopped(backend, effectiveServiceName),
         createPersonalHomeRestorePoint: async ({ happierVersion, layout, preparedPayloadRoot }) => {
-          if (!existsSync(layout.databasePath)) return null;
+          if (continuingBootstrapInstall || !existsSync(layout.databasePath)) return null;
           if (!happierVersion) {
             throw new Error('Personal Home restore-point version is unavailable for an existing Home.');
           }
