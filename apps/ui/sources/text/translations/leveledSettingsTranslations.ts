@@ -69,6 +69,13 @@ const en = {
     takeOut: 'Take it out of this preset',
     others: ({ count }: Count) => count === 1 ? 'One more setting stands here. Update this app to see it.' : `${count} more settings stand here. Update this app to see them.`,
   },
+  work: {
+    quietHelper: 'Quiet helper',
+    tellLead: ({ count }: Count) => `Tell the lead after ${count} min`,
+    never: 'Never tell the lead',
+    unset: 'Default for quiet helpers',
+    useDefault: 'Use the default',
+  },
   why: {
     nobody: 'Nobody has chosen anything.',
     mine: 'You chose this yourself.',
@@ -166,6 +173,13 @@ export const leveledSettingsTranslations = {
       takeOut: 'Treu-la d’aquesta preconfiguració',
       others: ({ count }: Count) => count === 1 ? 'Aquí hi ha una opció més. Actualitza l’aplicació per veure-la.' : `Aquí hi ha ${count} opcions més. Actualitza l’aplicació per veure-les.`,
     },
+    work: {
+      quietHelper: 'Ajudant sense senyals',
+      tellLead: ({ count }: Count) => `Avisa qui coordina al cap de ${count} min`,
+      never: 'No avisis mai qui coordina',
+      unset: 'Valor per defecte per a ajudants sense senyals',
+      useDefault: 'Fes servir el valor per defecte',
+    },
     why: {
       nobody: 'Ningú no ha triat res.',
       mine: 'Ho has triat tu.',
@@ -248,6 +262,13 @@ export const leveledSettingsTranslations = {
       add: 'Einstellung hinzufügen',
       takeOut: 'Aus dieser Voreinstellung entfernen',
       others: ({ count }: Count) => count === 1 ? 'Hier steht eine weitere Einstellung. Aktualisiere die App, um sie zu sehen.' : `Hier stehen ${count} weitere Einstellungen. Aktualisiere die App, um sie zu sehen.`,
+    },
+    work: {
+      quietHelper: 'Stiller Helfer',
+      tellLead: ({ count }: Count) => `Leitung nach ${count} Min. informieren`,
+      never: 'Leitung nie informieren',
+      unset: 'Standard für stille Helfer',
+      useDefault: 'Standard verwenden',
     },
     why: {
       nobody: 'Niemand hat etwas ausgewählt.',
@@ -332,6 +353,13 @@ export const leveledSettingsTranslations = {
       takeOut: 'Quitarlo de este ajuste predefinido',
       others: ({ count }: Count) => count === 1 ? 'Aquí hay un ajuste más. Actualiza la aplicación para verlo.' : `Aquí hay ${count} ajustes más. Actualiza la aplicación para verlos.`,
     },
+    work: {
+      quietHelper: 'Ayudante sin señales',
+      tellLead: ({ count }: Count) => `Avisar a quien coordina tras ${count} min`,
+      never: 'No avisar nunca a quien coordina',
+      unset: 'Valor predeterminado para ayudantes sin señales',
+      useDefault: 'Usar el valor predeterminado',
+    },
     why: {
       nobody: 'Nadie ha elegido nada.',
       mine: 'Lo elegiste tú.',
@@ -414,6 +442,13 @@ export const leveledSettingsTranslations = {
       add: 'Ajouter un réglage',
       takeOut: 'Le retirer de ce préréglage',
       others: ({ count }: Count) => count === 1 ? 'Un autre réglage se trouve ici. Mettez l’application à jour pour le voir.' : `${count} autres réglages se trouvent ici. Mettez l’application à jour pour les voir.`,
+    },
+    work: {
+      quietHelper: 'Assistant silencieux',
+      tellLead: ({ count }: Count) => `Prévenir le responsable après ${count} min`,
+      never: 'Ne jamais prévenir le responsable',
+      unset: 'Valeur par défaut pour les assistants silencieux',
+      useDefault: 'Utiliser la valeur par défaut',
     },
     why: {
       nobody: 'Personne n’a encore rien choisi.',
@@ -498,6 +533,13 @@ export const leveledSettingsTranslations = {
       takeOut: 'Toglila da questo preset',
       others: ({ count }: Count) => count === 1 ? 'Qui c’è un’altra impostazione. Aggiorna l’app per vederla.' : `Qui ci sono altre ${count} impostazioni. Aggiorna l’app per vederle.`,
     },
+    work: {
+      quietHelper: 'Assistente silenzioso',
+      tellLead: ({ count }: Count) => `Avvisa chi coordina dopo ${count} min`,
+      never: 'Non avvisare mai chi coordina',
+      unset: 'Valore predefinito per gli assistenti silenziosi',
+      useDefault: 'Usa il valore predefinito',
+    },
     why: {
       nobody: 'Non ha scelto ancora nessuno.',
       mine: 'Hai scelto tu.',
@@ -580,6 +622,13 @@ export const leveledSettingsTranslations = {
       add: 'Adicionar uma definição',
       takeOut: 'Retirar desta predefinição',
       others: ({ count }: Count) => count === 1 ? 'Há mais uma definição aqui. Atualize a aplicação para a ver.' : `Há mais ${count} definições aqui. Atualize a aplicação para as ver.`,
+    },
+    work: {
+      quietHelper: 'Assistente sem notícias',
+      tellLead: ({ count }: Count) => `Avisar quem coordena após ${count} min`,
+      never: 'Nunca avisar quem coordena',
+      unset: 'Predefinição para assistentes sem notícias',
+      useDefault: 'Usar a predefinição',
     },
     why: {
       nobody: 'Ninguém fez uma escolha.',
@@ -664,6 +713,13 @@ export const leveledSettingsTranslations = {
       takeOut: 'このプリセットから外す',
       others: ({ count }: Count) => `ほかに${count}件の設定があります。表示するにはアプリを更新してください。`,
     },
+    work: {
+      quietHelper: '連絡のないヘルパー',
+      tellLead: ({ count }: Count) => `${count}分後にリーダーに知らせる`,
+      never: 'リーダーに知らせない',
+      unset: '連絡のないヘルパーは既定どおり',
+      useDefault: '既定を使う',
+    },
     why: {
       nobody: 'まだ誰も選んでいません。',
       mine: '自分で選んだ設定です。',
@@ -746,6 +802,13 @@ export const leveledSettingsTranslations = {
       add: 'Dodaj ustawienie',
       takeOut: 'Usuń z tego presetu',
       others: ({ count }: Count) => `Inne ustawienia w tym miejscu: ${count}. Zaktualizuj aplikację, aby je zobaczyć.`,
+    },
+    work: {
+      quietHelper: 'Milczący pomocnik',
+      tellLead: ({ count }: Count) => `Powiadom koordynatora po ${count} min`,
+      never: 'Nigdy nie powiadamiaj koordynatora',
+      unset: 'Domyślnie dla milczących pomocników',
+      useDefault: 'Użyj wartości domyślnej',
     },
     why: {
       nobody: 'Nikt jeszcze niczego nie wybrał.',
@@ -830,6 +893,13 @@ export const leveledSettingsTranslations = {
       takeOut: 'Убрать из этого пресета',
       others: ({ count }: Count) => `Других настроек здесь: ${count}. Обновите приложение, чтобы их увидеть.`,
     },
+    work: {
+      quietHelper: 'Помощник молчит',
+      tellLead: ({ count }: Count) => `Сообщить руководителю через ${count} мин`,
+      never: 'Никогда не сообщать руководителю',
+      unset: 'По умолчанию для молчащих помощников',
+      useDefault: 'Использовать значение по умолчанию',
+    },
     why: {
       nobody: 'Пока никто ничего не выбрал.',
       mine: 'Это ваш собственный выбор.',
@@ -913,6 +983,13 @@ export const leveledSettingsTranslations = {
       takeOut: '从此预设中移除',
       others: ({ count }: Count) => `这里还有 ${count} 项设置。请更新应用查看。`,
     },
+    work: {
+      quietHelper: '无消息的助手',
+      tellLead: ({ count }: Count) => `${count} 分钟后通知负责人`,
+      never: '从不通知负责人',
+      unset: '无消息的助手：默认',
+      useDefault: '使用默认值',
+    },
     why: {
       nobody: '还没有人做出选择。',
       mine: '这是你自己选的。',
@@ -995,6 +1072,13 @@ export const leveledSettingsTranslations = {
       add: '新增設定',
       takeOut: '從此預設中移除',
       others: ({ count }: Count) => `這裡還有 ${count} 項設定。請更新應用程式查看。`,
+    },
+    work: {
+      quietHelper: '沒有訊息的助手',
+      tellLead: ({ count }: Count) => `${count} 分鐘後通知負責人`,
+      never: '從不通知負責人',
+      unset: '沒有訊息的助手：預設',
+      useDefault: '使用預設值',
     },
     why: {
       nobody: '還沒有人做出選擇。',

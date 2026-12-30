@@ -257,6 +257,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
     modelSelection?: SessionModelSelection | null;
     setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
+    admittedQuietReport?: Parameters<typeof managed.complete>[0]['admittedQuietReport'];
   }> = {}) => {
     const installed = facts.installedAgentTargets;
     const installedDefault = managed.agentTarget.value || !installed ? undefined
@@ -309,6 +310,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const active = managed.complete({
       accountTargetKey: key,
       member: facts.member,
+      admittedQuietReport: facts.admittedQuietReport,
       nearerChoices: {
         request: keyedChoices(facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection,
           composer.permissionMode, composer.approvalProfileId, [...setupBindings('request'), ...composer.connectedServices ?? []].reverse()),

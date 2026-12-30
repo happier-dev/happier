@@ -21,6 +21,7 @@ import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
+import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
 import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import {
@@ -131,6 +132,7 @@ defineStoredReadProjection(WorkflowTriggerActorConsentV1Schema, () => WorkflowTr
 
 export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
   ...AutomationWorkflowTriggerContextV1Schema.shape,
+  settings: z.optional(LeveledSettingChoicesV1Schema),
   testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
   scopeSessionId: z.optional(z.string().check(z.minLength(1))),

@@ -12,14 +12,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { LeveledSettingState } from '@/hooks/settings/useLeveledSetting';
 import { t } from '@/text';
 
-import { HELPER_QUIET_REPORT_OPTIONS, helperQuietReportWords } from './helperQuietReportWords';
 import { LeveledSettingRow } from './LeveledSettingRow';
-
-/** The settings somebody can add to something authored; each has the same words here as on the settings pages. */
-const OFFERED = [{
-    id: 'coordinationHelperQuietReport', title: 'leveledSettings.quiet.title', description: 'leveledSettings.quiet.description',
-    options: HELPER_QUIET_REPORT_OPTIONS, words: helperQuietReportWords,
-}] as const;
+import { OFFERED_LEVELED_SETTINGS as OFFERED } from './offeredLeveledSettings';
 
 /** A choice that belongs to an unsaved document: the document's own Save stores it, and whose value counts shows at the start. */
 function authoredState<Id extends LeveledSettingIdV1>(id: Id, settings: LeveledSettingChoicesV1,

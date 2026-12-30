@@ -21,6 +21,7 @@ type ExecutionRunResumeHandleProviderSessionV1 = Extract<
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
+import { readHelperQuietReportIntervalMs } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
 import { projectVerifiedArtifactInputImage } from '@/session/attachments/createAgentInputFilesService';
 
 import type {
@@ -537,6 +538,8 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     localInputId,
     resultContract: resolveWorkflowStepResultContractV1(executionParams.step),
     ...(isUnattendedWorkflowRun(executionParams.automationCause) ? { workflowOwnsRunFailure: true } : {}),
+    ...(selection.helperQuietReport
+      ? { tellLeadWhenQuietAfterMs: readHelperQuietReportIntervalMs(selection.helperQuietReport.value) } : {}),
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
     // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
@@ -717,15 +720,12 @@ export async function prepareWorkflowDetachedExecutionRunStep(
     permissionMode: permission.normalizedMode,
     ...(toolFree ? { allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const } : {}),
   });
+  const retainedConversation = await resolveRetainedConversation(deps, params, conversation, runtimeSelection);
+  const startedReport = retainedConversation?.runtimeSelection.helperQuietReport;
   return {
     kind: 'workflow_detached_execution_run',
-    retainedConversation: await resolveRetainedConversation(
-      deps,
-      params,
-      conversation,
-      runtimeSelection,
-    ),
-    runtimeSelection,
+    retainedConversation,
+    runtimeSelection: startedReport ? { ...runtimeSelection, helperQuietReport: startedReport } : runtimeSelection,
   };
 }
 

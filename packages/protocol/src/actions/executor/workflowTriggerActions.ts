@@ -1308,6 +1308,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     return parseWorkflowActionInput(AutomationStoredWorkflowDefinitionV2Schema, { ...(targetProject && { workspace }), executionTarget: input.executionTarget ?? { kind: 'session' },
       ...(input.display === undefined ? {} : { display: input.display }),
       ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
+      ...(input.settings === undefined ? {} : { settings: input.settings }),
       ...(input.roleOverrides === undefined ? {} : { roleOverrides: input.roleOverrides }),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...(input.approvalProfileId === undefined ? {} : { approvalProfileChosen: true }),
@@ -2629,6 +2630,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...(input.display === undefined ? {} : { display: input.display }),
           ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),
           ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
+          ...(input.settings === undefined ? {} : { settings: input.settings }),
           ...(input.visibleTeamId === undefined ? {} : { visibleTeamId: input.visibleTeamId }),
           ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId, approvalProfileChosen: true }),
           ...(input.roleOverrides === undefined ? {} : { roleOverrides: input.roleOverrides }) });

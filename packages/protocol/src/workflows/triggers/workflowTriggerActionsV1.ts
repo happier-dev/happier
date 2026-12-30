@@ -241,7 +241,9 @@ export function summarizeWorkflowTriggerRowsV1(rows: readonly Parameters<typeof 
   }
   return result;
 }
-const ContextFields = lazyZodSchema(() => zMini.omit(AutomationWorkflowTriggerContextV1Schema, { onComplete: true }));
+const ContextFields = lazyZodSchema(() => zMini.extend(zMini.omit(AutomationWorkflowTriggerContextV1Schema, { onComplete: true }), {
+  settings: AutomationStoredWorkflowDefinitionV2Schema.shape.settings,
+}));
 // Older editors may echo this stored field. The trigger owner ignores it.
 const echoedApprovalProfileChoice = () => z.optional(z.unknown());
 /** A policy-independent capture identity; Environment edits do not rewrite a saved Workflow's target. */

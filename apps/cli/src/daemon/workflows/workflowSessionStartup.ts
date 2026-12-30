@@ -576,6 +576,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
     get connectedServices() { return invocationStorage.getStore()?.birthContext.connectedServices; },
     get sessionPlacement() { return invocationStorage.getStore()?.birthContext.sessionPlacement; },
     get projectFiles() { return invocationStorage.getStore()?.birthContext.projectFiles; },
+    get quietReport() { return invocationStorage.getStore()?.birthContext.quietReport; },
     get workflowRequesterCustody() { return invocationStorage.getStore()?.birthContext.workflowRequesterCustody; },
     projectCreationFailure: error => {
       const handler = invocationStorage.getStore()?.birthContext.projectCreationFailure;
@@ -965,6 +966,7 @@ export async function runObservedWorkflowSessionStartup(
                 ...(input.actionAdmission.connectedServices === null ? { connectedServices: null } : {}),
                 ...(input.actionAdmission.sessionPlacement ? { sessionPlacement: input.actionAdmission.sessionPlacement } : {}),
                 ...(input.actionAdmission.projectFiles ? { projectFiles: input.actionAdmission.projectFiles } : {}),
+                ...(input.actionAdmission.quietReport ? { quietReport: input.actionAdmission.quietReport } : {}),
                 projectCreationFailure: error => {
                   spawnFailure = error;
                   const refusal = readWorkflowSessionStartupRefusal(error);

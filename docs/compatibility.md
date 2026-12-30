@@ -404,6 +404,22 @@ this map with `managedSettings` and the revision that `teams.get` returns for
 encrypted defaults can still drop settings it doesn't know. Released 0.2 has no
 such writer.
 
+## Work settings on Workflows, steps and Automations (unreleased 0.3)
+
+Workflow defaults, Agent step execution and saved Workflow Automation recipes
+can each carry an optional `settings` map. Current writers validate the
+surrounding record and retain unknown setting IDs and their JSON values.
+An Automation patch that omits the map and a Workflow field edit elsewhere
+keep the saved choices. To inherit a setting again, remove its entry and keep
+the other entries in the map.
+
+Earlier 0.3 development builds can open these stored records and skip the
+new fields. A pre-settings editor that replaces the whole Workflow, or a
+pre-settings host that opens and reseals a recipe, can drop those fields.
+Use matching 0.3 builds for writes and for Action results that carry the new
+fields to strict readers. Released 0.2 has no managed Workflow or V2 recipe
+writer for these records.
+
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
 A 0.2 computer's request for the Account's current content root carries `accountKeyProof`, and

@@ -25,6 +25,7 @@ import type { createRoleSourceReader, RoleSourceReader } from '@/session/roles/r
 import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
+import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 /** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
 type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;
@@ -439,7 +440,10 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
             externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
           }));
           await assertCurrent(machine.signal);
-          return defaults;
+          const memberSettings = operation?.settingsWithheld ? undefined : projectStoredAccountLeveledSettingsV1(current.rawSettings);
+          return memberSettings ? { ...defaults, memberDefaults: {
+            ...defaults.memberDefaults, settings: { ...defaults.memberDefaults?.settings, ...memberSettings },
+          } } : defaults;
         } } : {}),
         readDefaultSessionAgentTarget: async machine => {
           const { readDefaultSessionAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');

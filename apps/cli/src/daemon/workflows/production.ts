@@ -3417,8 +3417,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           definition,
           ...host,
           effects,
-          ...(restricted ? { sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const } : {}),
+          ...(restricted ? {
+            sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const,
+            deferQuietReport: true,
+          } : {}),
           roleOverrides: storedDefinition.data.roleOverrides,
+          automationSettings: storedDefinition.data.settings,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(eventOccurrence ? { eventOccurrence } : {}) },
           context: {

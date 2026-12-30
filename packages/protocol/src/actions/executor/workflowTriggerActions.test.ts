@@ -3552,6 +3552,35 @@ describe('person-saved exact-input trigger consent', () => {
     expect(extended.set.context).toHaveProperty('approvalProfileId', approvalProfileId);
     expect((await f.actions.list({ workflow })).sets[0]?.context).toMatchObject({ approvalProfileId, approvalProfileChosen: true });
   });
+  it('saves Automation settings and keeps newer values through an older partial edit', async () => {
+    const f = fixture();
+    const settings = { coordinationHelperQuietReport: { afterMinutes: null }, futureChoice: { enabled: false } };
+    const input = WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger, settings });
+    const saved = await f.actions.add(input);
+    expect((await f.actions.list({ workflow })).sets[0]?.context?.settings).toEqual(settings);
+
+    const earlierEditorPatch = WorkflowTriggerUpdateRequestV1Schema.parse({
+      automationId: saved.set.automationId, expectedRevision: saved.set.revision,
+      patch: { display: { name: 'Renamed schedule', description: null } },
+    });
+    const renamed = await f.actions.update(earlierEditorPatch);
+    expect((await f.actions.list({ workflow })).sets[0]?.context).toMatchObject({
+      display: { name: 'Renamed schedule' }, settings,
+    });
+
+    await f.actions.update(WorkflowTriggerUpdateRequestV1Schema.parse({
+      automationId: saved.set.automationId, expectedRevision: renamed.set.revision,
+      patch: { settings: { futureChoice: settings.futureChoice } },
+    }));
+    const remaining = { futureChoice: settings.futureChoice };
+    expect((await f.actions.list({ workflow })).sets[0]?.context?.settings).toEqual(remaining);
+
+    const earlierEditorAdd = WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger });
+    expect((await f.actions.add(earlierEditorAdd)).set.context?.settings).toEqual(remaining);
+    expect((await f.actions.add(input)).set.context?.settings).toEqual(settings);
+    expect((await f.actions.list({ workflow })).sets[0]?.context?.settings).toEqual(settings);
+  });
+
   it('stores only the selected approval profile reference and preserves explicit detach on update', async () => {
     const f = fixture();
     const input = WorkflowTriggerAddRequestV1Schema.parse({ workflow, project, trigger, approvalProfileId: 'profile:review' });

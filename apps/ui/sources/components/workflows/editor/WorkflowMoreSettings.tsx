@@ -23,6 +23,7 @@ import type {
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
+import { describeWorkQuietHelper, WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -176,9 +177,11 @@ export function useWorkflowMoreSettingsSummary(
     ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
   });
   const names = roleNames(roles);
+  const quietHelper = describeWorkQuietHelper(defaults.settings);
   const { triggerDispatch } = props;
   const settings = [
     ...fieldSummary,
+    ...(quietHelper === null ? [] : [quietHelper]),
     ...(names.length === 0 ? [] : [t('workflows.page.sections.rolesRow') + ': ' + names]),
     ...(chosenFields.includes('observation') ? [t('workflows.page.sections.observationFingerprint')] : []),
     ...(chosenFields.includes('testFiles') ? [t('workflows.page.sections.testFiles')] : []),
@@ -296,6 +299,11 @@ export function WorkflowMoreSettings(
               : { facts: props.authoringFacts })}
             testIDPrefix={`${id}-session`}
           />
+          {renderWorkflowCardFieldRow('quiet-helper', t('leveledSettings.work.quietHelper'),
+            <WorkQuietHelperOption presentation="selects" settings={defaults.settings} disabled={readOnly}
+              resetLabel={t('leveledSettings.work.useDefault')}
+              onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
+              testID={`${id}-quiet-helper`} />)}
           {renderWorkflowCardFieldRow('roles', t('workflows.page.sections.rolesRow'),
             <WorkflowRolesValue draftStore={props.draftStore} names={names} onChange={onChange}
               editable={!readOnly} reveal={reveal} testID={`${id}-roles`} />)}

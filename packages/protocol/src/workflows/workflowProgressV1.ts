@@ -22,6 +22,7 @@ export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailable
 import { WorkflowDiscussionOriginV1Schema } from './workflowDestinationsV1.js';
 import { SessionMessageReplyOutcomeV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
 import { ActionCompletionStateV1Schema, readActionCompletionPendingObservationCodeV1 } from '../actions/actionCompletion.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema } from '../actions/actionExecutionResult.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
@@ -465,9 +466,11 @@ export function areWorkflowRetainedRuntimeSelectionsEqualV1(
   const retainedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(retained);
   const requestedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(requested);
   if (!retainedSelection.success || !requestedSelection.success) return false;
+  // Whom the lead hears from is no runtime setting; the conversation keeps the choice it started with.
+  const { helperQuietReport: _retainedReport, ...retainedRuntime } = retainedSelection.data;
+  const { helperQuietReport: _requestedReport, ...requestedRuntime } = requestedSelection.data;
   try {
-    return createCanonicalJsonSigningInput(retainedSelection.data)
-      === createCanonicalJsonSigningInput(requestedSelection.data);
+    return createCanonicalJsonSigningInput(retainedRuntime) === createCanonicalJsonSigningInput(requestedRuntime);
   } catch {
     // Optional object members may be explicitly present as `undefined` in
     // process-local callers even though that is not strict JSON. Such a witness
@@ -1571,6 +1574,7 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
   blockId: zMini.optional(WorkflowBlockIdSchema), agentId: z.optional(z.string().check(z.minLength(1))),
   errorCode: z.optional(z.string().check(z.minLength(1))),
   platformReason: z.optional(z.enum(['os', 'arch'])),
+  settingSource: z.optional(LeveledSettingDecisionSourceV1Schema),
   issues: z.optional(z.array(WorkflowValidationIssueV1Schema)),
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;

@@ -25,6 +25,7 @@ import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { discardPendingQueueV2Messages, readPendingQueueV2DeliveryStatusByLocalIdFromServer, withdrawPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
 import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snapshot';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
+import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import type { ManagedSessionDirectoryIntentV1, SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
@@ -212,6 +213,7 @@ export type WorkflowSessionStartup = (input: Readonly<{
   authorization?: Parameters<WorkflowStepExecutor>[0]['authorization'];
   /** Private original Action admission; retained startup observes its existing decision. */
   actionAdmission?: Readonly<{ input: SessionSpawnNewActionInputV2; context: ActionExecutorContext;
+    quietReport?: NonNullable<CliActionDepsParams['sessionSpawnBirthContext']>['quietReport'];
     /** Portable definitions retain explicit native authentication as null. */
     connectedServices?: null;
     sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
@@ -708,7 +710,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: deps.originRunId,
       phase: 'session_spawn_start', timestamp: new Date().toISOString() });
     const created = await deps.sessionStartup!({ creationKey, request: creationRequest,
-      authorization: startupAuthorization!, actionAdmission,
+      authorization: startupAuthorization!, actionAdmission: request.manager && selection.helperQuietReport
+        ? { ...actionAdmission, quietReport: { status: 'available', ...selection.helperQuietReport } }
+        : actionAdmission,
       ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
       stepAccountSettingsScope,
       ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })

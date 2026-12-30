@@ -160,7 +160,7 @@ function isNeverOfferedHere(control: SessionAuthoringFieldControlModel): boolean
 /** The picker row that returns a changed value to the one it inherits; never a field's own option id. */
 const RESET_OPTION_ID = '$inherit';
 
-function SessionAuthoringOptionChip(props: Readonly<{
+export function SessionAuthoringOptionChip(props: Readonly<{
     controlId: string;
     title: string;
     options: readonly SessionAuthoringFieldOption[];
@@ -491,6 +491,8 @@ export type SessionAuthoringLeadingEngineOption = Readonly<{
 }>;
 
 export type SessionAuthoringControlsProps = Readonly<{
+    /** The host's own options that belong to this set, after its fields and in the same flow. */
+    trailing?: React.ReactNode;
     metadata?: Metadata | null;
     presentation?: SessionAuthoringControlsPresentation;
     /** A titled host section can omit the engine row's repeated title with null. */
@@ -957,6 +959,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     />
                 );
             })}
+            {props.trailing}
         </View>
     );
 }
@@ -1000,7 +1003,7 @@ function sessionAuthoringUnavailableText(field: SessionAuthoringFieldId, reason:
 }
 
 /** A field select's leading mark, at the size and tone the placement fields' marks use; a chip's in its tint. */
-function SessionAuthoringFieldMark(props: Readonly<{ name: React.ComponentProps<typeof Icon>['name']; tone?: 'chip' }>): React.ReactElement {
+export function SessionAuthoringFieldMark(props: Readonly<{ name: React.ComponentProps<typeof Icon>['name']; tone?: 'chip' }>): React.ReactElement {
     const { theme } = useUnistyles();
     return <Icon name={props.name} size={14} color={props.tone === 'chip' ? theme.colors.composer.chipTint : theme.colors.text.secondary} />;
 }

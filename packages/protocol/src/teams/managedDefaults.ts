@@ -141,17 +141,28 @@ const leveledSettingDecisionSourcesV1 = [
   'default',
 ] as const;
 
-/** The prepared quiet choice crosses the existing private Session-start boundary. */
-export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => {
-  const basis = {
-    source: z.enum(leveledSettingDecisionSourcesV1),
+export const LeveledSettingDecisionSourceV1Schema = lazyZodSchema(() => z.enum(leveledSettingDecisionSourcesV1));
+
+function leveledSettingDecisionBasisV1() {
+  return {
+    source: LeveledSettingDecisionSourceV1Schema,
     lock: z.nullable(z.strictObject({ organization: z.string(), supportUrl: z.optional(z.string()) })),
     groupConflict: z.boolean(),
   };
+}
+
+export const AvailableHelperQuietReportV1Schema = lazyZodSchema(() => z.strictObject({
+  ...leveledSettingDecisionBasisV1(),
+  value: LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema,
+}));
+
+/** The prepared quiet choice crosses the existing private Session-start boundary. */
+export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => {
+  const basis = leveledSettingDecisionBasisV1();
   // JSON omits the decision's undefined value when the setting cannot be read.
   const noValue = z.prefault(z.undefined(), undefined);
   return z.discriminatedUnion('status', [
-    z.strictObject({ ...basis, status: z.literal('available'), value: LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema }),
+    z.extend(AvailableHelperQuietReportV1Schema, { status: z.literal('available') }),
     z.strictObject({ ...basis, status: z.literal('repair_required'), value: noValue }),
     z.strictObject({ ...basis, status: z.literal('unavailable'), value: noValue, failure: ActionExecuteFailureSchema }),
   ]);
@@ -317,6 +328,8 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
       accountTargetKey?: string;
       member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
+      /** A Workflow has already settled this choice at Run admission. */
+      admittedQuietReport?: LeveledSettingDecisionV1<LeveledSettingValueV1<'coordinationHelperQuietReport'>>;
     }>) => {
       const targetKey = projection.agentTarget.value ? projection.targetKey : completion.accountTargetKey ?? projection.targetKey;
       const earlier = projection.layers.filter(layer => !nearerSourcesV1.some(source => source === layer.source));
@@ -334,7 +347,7 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       return { ...decideManagedSessionDefaults(context, {
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
       }, placement),
-        quietReport: decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport') };
+        quietReport: completion.admittedQuietReport ?? decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport') };
     },
   };
 }

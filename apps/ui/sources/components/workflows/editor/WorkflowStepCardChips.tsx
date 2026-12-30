@@ -13,6 +13,7 @@ import type {
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
+import { WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { isWorkflowAgentChoiceInput, type WorkflowAuthoringEngineChoice } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { listWorkflowStepOverriddenFields } from '@/sync/domains/workflows/workflowAuthoring';
@@ -221,6 +222,13 @@ export function WorkflowStepOptionChips(
             {...(props.authoringFacts === undefined
               ? {}
               : { facts: props.authoringFacts })}
+            // Like every option beyond the composer's, on the card only once the step changes it.
+            trailing={props.step.execution?.settings === undefined ? null : <WorkQuietHelperOption
+              presentation="chips" settings={props.step.execution.settings} disabled={!props.editable}
+              resetLabel={resetOverride.label} changedAccessibilityHint={t('workflows.page.changedForStep')}
+              onChange={(settings) => latest.current?.('settings', settings)}
+              testID={`${props.testIDPrefix}-session-quiet-helper`}
+            />}
             testIDPrefix={`${props.testIDPrefix}-session`}
           />
           </View>

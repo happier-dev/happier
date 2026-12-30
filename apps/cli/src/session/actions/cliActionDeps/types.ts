@@ -404,6 +404,8 @@ export type CliActionDepsParams = Readonly<{
       sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
       /** Effective private preset choice frozen by the accepted Workflow. */
       projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+      /** The Workflow's admitted quiet choice for this managed helper birth. */
+      quietReport?: NonNullable<NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport']>;
       /** The original startup operation's admitted requester owns attached Automation credentials. */
       workflowRequesterCustody?: CliActionDepsParams['workflowRequesterCustody'];
       /** The original startup owner retains exact launch-retirement evidence. */

@@ -971,6 +971,7 @@ it.each(['root', 'group'] as const)('runs Always once after Run Cancel reaches t
 
 it.each([
   ['ordinary', 'plain', 'owner'],
+  ['ordinary', 'plain', 'guest'],
   ['claim-lost-during-startup', 'plain', 'owner'],
   ['restart-before-birth', 'plain', 'owner'],
   ['restart-before-input', 'plain', 'owner'],
@@ -989,17 +990,28 @@ it.each([
   const directory = await projectDirectory();
   const { encryption, accountSecret, prepare } = await createDirectRunKeyFixture(accountMode);
   const guest = requester === 'guest';
+  const authoredQuiet = guest && mode === 'ordinary';
   const requesterId = guest ? 'guest-account' : accountId;
+  if (authoredQuiet) {
+    freshSessionRecords.set(sessionId, createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', machineId, workDepth: 0,
+      metadata: JSON.stringify({ machineId, path: directory, permissionMode: 'safe-yolo',
+        claudeSessionId: 'native-lead', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+    }));
+  }
   const machineAdmission = guest ? { actorAccountId: requesterId, custodianAccountId: accountId, machineId,
     installationId: 'fixture-installation', role: 'use' as const, encryptionMode: 'plain' as const } : undefined;
   const credentials: StoredCredentials = { token: guest ? 'guest-token' : 'token',
     encryption: accountMode === 'e2ee' ? { type: 'legacy', secret: accountSecret } : null };
   const { runCrypto, keyCensus } = await prepare(runId, 3);
-  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: {
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget,
+    ...(authoredQuiet ? { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } } : {}),
+    connectedServices: {
     v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': { source: 'native' },
       'happier.agent.claude/anthropic': { source: 'native' } },
   } }, blocks: [
-    step('first', { document: { text: 'FX44_FIRST', references: [], attachments: [] } }),
+    step('first', { document: { text: 'FX44_FIRST', references: [], attachments: [] },
+      ...(authoredQuiet ? { execution: { settings: { coordinationHelperQuietReport: { afterMinutes: null } } } } : {}) }),
     step('producer', { document: { text: 'FX44_PRODUCE', references: [], attachments: [] },
       result: { kind: 'json', schema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false } } }),
     step('consumer', { document: { text: 'FX44_CONSUME', references: [], attachments: [] },
@@ -1013,13 +1025,29 @@ it.each([
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const parsed = new URL(String(url));
-    if (guest && parsed.pathname.includes(`/sessions/${childId}`)) {
+    if (guest && (parsed.pathname.includes(`/sessions/${childId}`) || authoredQuiet && parsed.pathname.includes(`/sessions/${sessionId}`))) {
       expect(options?.headers?.Authorization).toBe('Bearer guest-token');
     }
     if (parsed.pathname.endsWith(`/v1/artifacts/${definitionId}/access/recipients`)) return { status: 200, data: {
       artifactId: definitionId, ownerAccountId: requesterId, access: 'owner', encryptionMode: 'plain',
       dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } };
     if (parsed.pathname.endsWith(`/v1/artifacts/${definitionId}`)) return { status: 200, data: artifact };
+    if (authoredQuiet && parsed.pathname === '/v1/account/entity-rows/prompt-library') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { status: 'listed', rows: [] } };
+    }
+    if (authoredQuiet && parsed.pathname === '/v1/account/profile') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { id: requesterId } };
+    }
+    if (authoredQuiet && parsed.pathname === '/v1/account/encryption') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    }
+    if (authoredQuiet && parsed.pathname.endsWith('/v1/artifacts') && parsed.searchParams.get('kinds') === '["role.v1"]') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } };
+    }
     if (parsed.pathname.endsWith(`/v1/sessions/${childId}/turns`)) return { status: 200,
       data: SessionTurnsProjectionV1Schema.parse(buildSessionTurnsProjectionV1({ sessionId: childId, updatedAt: Date.now(), turns })) };
     if (parsed.pathname.endsWith('/reply')) return await readSessionReadiness(String(url));
@@ -1039,7 +1067,8 @@ it.each([
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: requesterId };
     return { status: 200, data: artifact };
   });
-  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId, origin: { kind: 'direct' },
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId,
+    origin: { kind: 'direct', ...(authoredQuiet ? { originSessionId: sessionId } : {}) },
     ...(accountMode === 'e2ee' ? { acceptedEnvelope: await sealDirectAccepted({ runId, directory, definition, runCrypto }), keyCensus } : {}) });
   if (accountMode === 'plain') {
     const artifactStore = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
@@ -1058,6 +1087,7 @@ it.each([
     const admitted = await actions({ actionId: 'workflow.run.start', input: { runId,
       source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } } },
       context: { surface: 'rpc', authority: 'account_automation', callerPermissionMode: 'safe-yolo',
+        ...(authoredQuiet ? { defaultSessionId: sessionId } : {}),
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
         externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } });
     expect(admitted).toMatchObject({ admission: 'created' });
@@ -1075,6 +1105,9 @@ it.each([
     launches++;
     if (mode === 'restart-before-birth') throw new Error('Simulated daemon exit before Session commit');
     const metadata = buildCommittedLaunchMetadata({ options, directory, accountSettings: {} });
+    if (authoredQuiet) expect(metadata).toMatchObject({
+      lastNotifiedManagerSessionId: sessionId, tellLeadWhenQuietAfterMs: null,
+    });
     const sessionMetadata = { ...metadata, machineId, permissionMode: 'default',
       runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
     freshSessionRecords.set(childId, createSessionRecordFixture({ id: childId, active: true, encryptionMode: accountMode, machineId,
@@ -1185,6 +1218,20 @@ it.each([
     expect(launches).toBe(1);
     expect(prompts.map(text => text.split('\n')[0])).toEqual(['FX44_FIRST', 'FX44_PRODUCE', 'FX44_CONSUME']);
     expect(prompts[2]).toContain('FX44_NAMED_VALUE');
+    if (authoredQuiet) {
+      const reopened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: requesterId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()!) });
+      if (reopened.kind !== 'available') throw new Error(reopened.kind);
+      expect(reopened.content.materializedLeaves).toEqual(expect.arrayContaining([
+        expect.objectContaining({ blockId: 'first', selection: expect.objectContaining({
+          helperQuietReport: { value: { afterMinutes: null }, source: 'step', lock: null, groupConflict: false },
+        }) }),
+        expect.objectContaining({ blockId: 'producer', selection: expect.objectContaining({
+          helperQuietReport: { value: { afterMinutes: 5 }, source: 'workflow', lock: null, groupConflict: false },
+        }) }),
+      ]));
+    }
     expect(openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto).result).toBe('FX44_STARTED');
     expect(openRowProgress(kit, rowFor(kit, 'producer', runCrypto)!, runCrypto).result).toEqual({ name: 'FX44_NAMED_VALUE' });
     expect(openRowProgress(kit, rowFor(kit, 'consumer', runCrypto)!, runCrypto).result).toBe('FX44_CONSUMED');
@@ -2056,7 +2103,7 @@ it('retires the old Judge observation writer while reclaim preserves the late re
   const runId = '41414141-4141-4141-8141-414141414161';
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
     blocks: [step('stage-one'), step('judge', { execution: { executionTarget: { kind: 'detached_run' },
-      conversation: { kind: 'fresh' } } }), step('judge-next', { execution: {
+      conversation: { kind: 'fresh' }, settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } }), step('judge-next', { execution: {
         executionTarget: { kind: 'detached_run' }, conversation: { kind: 'from_step', producer: { blockId: 'judge', scope: { kind: 'current' } } },
       } })] };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
@@ -2089,7 +2136,7 @@ it('retires the old Judge observation writer while reclaim preserves the late re
       if (actionId === 'execution.run.start') {
         starts++;
         if (starts === 2) {
-          expect(value).toMatchObject({ resumeHandle: providerResumeIdentity });
+          expect(value).toMatchObject({ resumeHandle: providerResumeIdentity, tellLeadWhenQuietAfterMs: 180_000 });
           expect(openRowProgress(kit, rowFor(kit, 'judge')!).execution)
             .toMatchObject({ providerResumeIdentity });
           continuedInputId = String((value as { localInputId: string }).localInputId);
@@ -2159,15 +2206,17 @@ it('retires the old Judge observation writer while reclaim preserves the late re
   }
 });
 
-it('settles a detached Workflow danger refusal even when its native Agent swallows the tool error', async () => {
+it.each([null, 3])('retains the quiet choice (%s) and settles a detached Workflow danger refusal when its Agent swallows the tool error', async afterMinutes => {
   const native = await installedNativeWorkflowFixture();
   const { directory, machineId, accountId, credentials, executor } = native;
   const pluginId = 'acme.workflow-refusal';
   const runId = '41414141-4141-4141-8141-414141414164';
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
     ...retainedConversationDefaults(), permissionMode: 'default',
+    settings: { coordinationHelperQuietReport: { afterMinutes: 21 } },
     agentTarget: { kind: 'agent', identity: { pluginId, localId: 'default' } } },
-    blocks: [step('danger', { execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' } } })] };
+    blocks: [step('danger', { execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' },
+      settings: { coordinationHelperQuietReport: { afterMinutes } } } })] };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope });
   let context: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunRuntimeContextV1 | undefined;
@@ -2250,6 +2299,11 @@ it('settles a detached Workflow danger refusal even when its native Agent swallo
       error: { code: 'approval_requester_unavailable' }, inputTurns: { last: {
         state: 'failed', inputIds: [execution.localInputId],
       } } });
+    const { readRetainedExecutionRunRecord } = await import('@/daemon/executionRunRegistry');
+    const retained = await readRetainedExecutionRunRecord(execution.runId);
+    expect(retained?.state.launch).toMatchObject({
+      tellLeadWhenQuietAfterMs: afterMinutes === null ? null : afterMinutes * 60_000,
+    });
     expect(kit.run()).toMatchObject({ state: 'interrupted' });
   } finally {
     abort.abort(new WorkflowRuntimeInterruption());
@@ -4152,14 +4206,18 @@ describe('composed Automation workflow claim and optional receipt', () => {
         await writeFile(join(directory, 'selected-file.txt'), claim.runId);
         return { ok: true as const, directory };
       });
-      // A retained arm without action-signing material can still start and reach a human Wait.
-      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: restricted ? [
-        { kind: 'wait', id: 'review', execution: {}, document: { text: 'Review the prepared checkout', references: [], attachments: [] } },
-      ] : [
-        { kind: 'action', id: 'command', actionId: 'machines.command.run',
-          input: { command: { kind: 'literal', value: kind === 'admitted remote copy' ? 'pwd && cat selected-file.txt' : 'pwd' } } },
-        ...(checksGit ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
-      ] };
+      // Keep the accepted guest Run at its Wait while inspecting the later Agent steps.
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
+        defaults: restricted ? { agentTarget, settings: { coordinationHelperQuietReport: { afterMinutes: 14 } } } : {},
+        blocks: restricted ? [
+          { kind: 'wait', id: 'review', execution: {}, document: { text: 'Review the prepared checkout', references: [], attachments: [] } },
+          step('inherit-quiet-report'),
+          step('disable-quiet-report', { execution: { settings: { coordinationHelperQuietReport: { afterMinutes: null } } } }),
+        ] : [
+          { kind: 'action', id: 'command', actionId: 'machines.command.run',
+            input: { command: { kind: 'literal', value: kind === 'admitted remote copy' ? 'pwd && cat selected-file.txt' : 'pwd' } } },
+          ...(checksGit ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
+        ] };
       let stored: AutomationDefinitionDetail | undefined;
       const unexpected = async (): Promise<never> => { throw new Error('unexpected_automation_effect'); };
       const triggers = createAccountWorkflowTriggerActions({
@@ -4348,12 +4406,19 @@ describe('composed Automation workflow claim and optional receipt', () => {
       if (restricted) {
         expect(kit.run(), JSON.stringify(outcome)).toMatchObject({ state: 'waiting_for_review' });
         expect(rowFor(kit, 'review', runCrypto)).toBeDefined();
-        expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
+        const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
           binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
           envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()),
-        })).toMatchObject({ kind: 'available', content: { workspaceTarget: { project: {
-          machineId, directory: sourceDirectory, checkoutRootPath: sourceDirectory,
-        } } } });
+        });
+        expect(opened).toMatchObject({ kind: 'available', content: {
+          workspaceTarget: { project: { machineId, directory: sourceDirectory, checkoutRootPath: sourceDirectory } },
+        } });
+        if (opened.kind !== 'available') throw new Error(opened.kind);
+        for (const blockId of ['inherit-quiet-report', 'disable-quiet-report']) {
+          const leaf = opened.content.materializedLeaves.find(candidate => candidate.blockId === blockId);
+          expect(leaf?.selection).toBeDefined();
+          expect(leaf?.selection).not.toHaveProperty('helperQuietReport');
+        }
         expect(copyScheduledProjectFiles).not.toHaveBeenCalled();
         return;
       }
@@ -4394,7 +4459,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     },
   );
 
-  it('adds and claims a scheduled Agent workflow with its Preset write restriction and connected profile intact at launch', async () => {
+  it('adds and claims a scheduled Agent workflow with its quiet choice, Preset write restriction and connected profile intact at launch', async () => {
     const runId = '34343434-3434-4434-8434-343434343434';
     const directory = await projectDirectory();
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
@@ -4431,6 +4496,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       randomBytes: length => new Uint8Array(length).fill(9), newId: () => `connected-${++id}`,
     });
     const added = await triggers.add({ target: { kind: 'inline', definition }, project: { machineId, directory },
+      settings: { coordinationHelperQuietReport: { afterMinutes: 23 } },
       trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000,
         scheduleExpr: null, timezone: null } } }, { surface: 'ui', authority: 'present_user' });
     expect(WorkflowTriggerWriteResultV1Schema.parse(added)).toMatchObject({ triggerRevision: 0,
@@ -4503,7 +4569,17 @@ describe('composed Automation workflow claim and optional receipt', () => {
       } });
     await executeClaimedRun({ machineId, claimClient: client, claimed, heartbeatMs: 60_000, leaseDurationMs: 120_000,
       coordinateWorkflowRun: coordinate });
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()!),
+    })).toMatchObject({ kind: 'available', content: { materializedLeaves: [
+      expect.objectContaining({ blockId: 'connected-work', selection: expect.objectContaining({
+        helperQuietReport: { value: { afterMinutes: 23 }, source: 'automation', lock: null, groupConflict: false },
+      }) }),
+    ] } });
     expect(launches).toEqual([expect.objectContaining({ connectedServices, workspaceWrites: 'deny' })]);
+    // The originless scheduled Session is itself the lead.
+    expect(launches[0]).not.toHaveProperty('tellLeadWhenQuietAfterMs');
     expect(openRowProgress(kit, rowFor(kit, 'connected-work')!).result).toBe('connected-work');
     expect(WorkflowRunSummaryV1Schema.parse(kit.run())).toMatchObject({ state: 'succeeded', heldCount: 0, attentionRequired: false });
   });

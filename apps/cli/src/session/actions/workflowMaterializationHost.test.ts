@@ -207,6 +207,40 @@ describe('exact-machine workflow materialization effects', () => {
     expect(materialization.roleSelection?.defaultEngine).toEqual({ agentTargetKey, modelId: 'session-model', ...(keeps ? { providerConnectionId: connectionId } : {}) });
   });
 
+  it('resolves Me from the Workflow requester on another Account’s Machine', async () => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+    const { resolveLeveledSettingV1 } = await import('@happier-dev/protocol/teams/managedDefaults');
+    const serverHttpBaseUrl = 'http://127.0.0.1:41371';
+    const login = (accountId: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null,
+    });
+    const guest = login('workflow-quiet-guest');
+    const installed = login('workflow-quiet-machine-owner');
+    const snapshot = (token: string, afterMinutes: number | null) => ({
+      source: 'network' as const, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      settings: accountSettingsParse({}), rawSettings: { coordinationHelperQuietReport: { afterMinutes } },
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    });
+    await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+      setActiveAccountSettingsSnapshot(snapshot(installed.token, 17));
+      const resolve = createCredentialedWorkflowMaterializationHostV1({
+        credentials: guest, serverId: 'workflow-home', serverHttpBaseUrl,
+        savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+          credentials: guest, snapshot: snapshot(guest.token, null), serverHttpBaseUrl, isCurrent: async () => true,
+        }),
+        readWorkflowDefinition: async () => null, callMachineAction: async () => null,
+      });
+      const workspace = { machineId: 'owner-machine', directory: '/repo', checkoutRootPath: '/repo' };
+      const materialization = await resolve(workspace);
+      const managed = await materialization.effects.readScheduledRoleManagedDefaults!(workspace);
+      expect(resolveLeveledSettingV1({ ...managed, id: 'coordinationHelperQuietReport' })).toMatchObject({
+        status: 'available', source: 'member', value: { afterMinutes: null },
+      });
+    });
+  });
+
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTests(); });
 
   it('reads only an explicitly consumed unfrozen Role without preparing the unrelated Artifact inventory', async () => {

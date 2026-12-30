@@ -477,6 +477,8 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   intent: ExecutionRunIntentSchema,
   /** A native Workflow child carries its admitted failure notification owner. */
   workflowOwnsRunFailure: z.optional(z.literal(true)),
+  /** Runtime choice carried only by a host-admitted detached Workflow Agent start. */
+  tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.positive()))),
   runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
   backendTarget: (<I extends zMini.core.$ZodType, O extends zMini.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as zMini.ZodMiniPipe<I, O>)(z.transform(normalizeExecutionRunStartBackendTargetInput), PersistedBackendTargetRefV2Schema),
   instructions: z.optional(z.string()),
@@ -1050,6 +1052,7 @@ export const ExecutionRunDetachedStartRequestV1Schema = lazyZodSchema(() => (<T 
   replay: true,
   launchOrigin: true,
   workflowOwnsRunFailure: true,
+  tellLeadWhenQuietAfterMs: true,
   teamCredentialSessionBindingConsent: true,
 }), {
   intent: z.literal('task'),

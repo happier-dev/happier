@@ -18,6 +18,8 @@ import {
   SessionAuthoringSelectionFieldsV1,
 } from '../sessions/authoring/selectionFieldsV1.js';
 import { PortableRuntimeDescriptorV1Schema } from '../sessions/metadata/runtimeDescriptorV1.js';
+import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
+import { AvailableHelperQuietReportV1Schema } from '../teams/managedDefaults.js';
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
 import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
 import { WorkflowActionFieldBindingV1Schema, type WorkflowActionFieldBindingV1 } from './workflowActionFieldBindingV1.js';
@@ -234,6 +236,7 @@ export const WorkflowStepExecutionSelectionSchema = lazyZodSchema(() => (<T exte
   providerSessionResume: zMini.optional(zMini.omit(AgentSessionProviderResumeV1Schema, { source: true })),
   conversation: zMini.optional(WorkflowConversationSelectionSchema),
   workspace: zMini.optional(WorkflowWorkspaceSelectionSchema),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
   // New Session choices reuse the Session spawn selection's own fields and schemas,
   // so the New Session chips write exactly these keys (WORKFLOW_SESSION_LAUNCH_FIELD_IDS).
   ...z.pick(SessionSpawnNewSelectionV2BaseSchema, { title: true, organizationPlacement: true, primaryTeamId: true,
@@ -243,8 +246,9 @@ export const WorkflowStepExecutionSelectionSchema = lazyZodSchema(() => (<T exte
 export type WorkflowStepExecutionSelection = z.infer<typeof WorkflowStepExecutionSelectionSchema>;
 
 /** A frozen launch choice, carried by accepted leaves and their retained runtime selection. */
-export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() => z.extend(WorkflowStepExecutionSelectionSchema, {
+export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() => z.extend(z.omit(WorkflowStepExecutionSelectionSchema, { settings: true }), {
   workspaceWrites: z.optional(z.literal('deny')),
+  helperQuietReport: z.optional(AvailableHelperQuietReportV1Schema),
 }));
 export type WorkflowAcceptedStepExecutionSelectionV1 = z.infer<typeof WorkflowAcceptedStepExecutionSelectionV1Schema>;
 

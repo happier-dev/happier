@@ -780,6 +780,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
       const claimedWorkflow = readClaimedWorkflowWorkProof(caller);
       const admittedWorkflowRun = caller && readActionWorkflowOriginRunIdV1(caller);
+      const admittedDetachedWorkflowAgentRun = sessionId === null && parsed.data.intent === 'agent'
+        && caller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1 ? admittedWorkflowRun : undefined;
       const openedRequester = readRequesterAccountActionTransportContext(attachedRequesterAuthorization);
       const qualification = sessionId === null || admittedRequester ? undefined
         : invocation?.requesterQualification
@@ -925,7 +927,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         admittedAccountId: _callerAdmittedAccountId,
         reviewVerification: _callerReviewVerification,
         startedCrewRow: _callerStartedCrewRow,
-        tellLeadWhenQuietAfterMs: _callerTellLeadWhenQuietAfterMs,
+        tellLeadWhenQuietAfterMs,
         actionInvocation: _callerActionInvocation,
         approvalProfileTeamOrGroupDerived: _callerApprovalProfileTeamOrGroupDerived,
         workflowOwnsRunFailure,
@@ -1073,9 +1075,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : undefined,
         workerUpdateParentRunId: sessionId !== null ? callingRunId : undefined,
         workflowRunId: (claimedWorkflow ? caller?.executionRunWorkflowRunId : undefined) ?? actionOptions?.workflowRunId,
-        ...(sessionId === null && parsed.data.intent === 'agent' && admittedWorkflowRun && workflowOwnsRunFailure
-          && caller?.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1
-          ? { workflowRunId: admittedWorkflowRun, workflowOwnsRunFailure: true as const } : {}),
+        ...(admittedDetachedWorkflowAgentRun ? {
+          ...(workflowOwnsRunFailure ? { workflowRunId: admittedDetachedWorkflowAgentRun, workflowOwnsRunFailure } : {}),
+          ...(tellLeadWhenQuietAfterMs !== undefined ? { tellLeadWhenQuietAfterMs } : {}),
+        } : {}),
         workflowScope: actionOptions?.workflowScope,
         workflowOriginSessionId: readAdmittedWorkflowOriginSessionId(sessionId, actionOptions),
         ...(() => {

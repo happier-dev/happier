@@ -10,6 +10,11 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import type { ExecutionRunManagerStartParams } from './executionRunTypes';
 
+export function readHelperQuietReportIntervalMs(value: LeveledSettingValueV1<'coordinationHelperQuietReport'>): number | null {
+  const { afterMinutes } = value;
+  return afterMinutes === null ? null : afterMinutes * 60_000;
+}
+
 export function readAdmittedHelperQuietInterval(
   decision: LeveledSettingDecisionV1<LeveledSettingValueV1<'coordinationHelperQuietReport'>>,
 ): number | null {
@@ -18,8 +23,7 @@ export function readAdmittedHelperQuietInterval(
     ok: false, errorCode: 'settings_repair_required', error: 'Quiet helper reports setting requires repair',
     effectAttempted: false, details: { source: decision.source },
   });
-  const { afterMinutes } = decision.value;
-  return afterMinutes === null ? null : afterMinutes * 60_000;
+  return readHelperQuietReportIntervalMs(decision.value);
 }
 
 export async function resolveAttachedRunQuietInterval(input: Readonly<{

@@ -11,6 +11,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
+import { describeWorkQuietHelper } from '@/components/settings/levels/WorkLeveledSettings';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -287,7 +288,8 @@ function StepSessionFields(
   const changeDisclosure = inspector.onChangeGroupDisclosure === undefined
     ? {}
     : { onChangeDisclosure: inspector.onChangeGroupDisclosure };
-  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string) => (
+  const quietHelper = describeWorkQuietHelper(step.execution?.settings) ?? describeWorkQuietHelper(draft.defaults.settings);
+  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, withWorkSettings = false) => (
     <WorkflowStepWhoChips
       {...inspector}
       draft={draft}
@@ -296,6 +298,7 @@ function StepSessionFields(
       subject={{ kind: 'block', blockId: step.id }}
       title={null}
       fields={fields}
+      withWorkSettings={withWorkSettings}
       testIDPrefix={prefix}
     />
   );
@@ -322,14 +325,14 @@ function StepSessionFields(
         <WorkflowInspectorGroup
           groupId={`block:${step.id}:more`}
           title={t('workflows.run.stepIo.moreOptions')}
-          summary={moreSummary.join(' · ')}
+          summary={[...moreSummary, ...(quietHelper === null ? [] : [quietHelper])].join(' · ')}
           attention={false}
           valueSet={false}
           disclosure={inspector.groupDisclosure ?? NO_DISCLOSURE}
           {...changeDisclosure}
           testID={`${testIDPrefix}-step-more`}
         >
-          {chips(WORKFLOW_STEP_MORE_FIELD_IDS, `${testIDPrefix}-step-more`)}
+          {chips(WORKFLOW_STEP_MORE_FIELD_IDS, `${testIDPrefix}-step-more`, true)}
         </WorkflowInspectorGroup>
       </View>
     </>

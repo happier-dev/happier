@@ -71,6 +71,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
 }>): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
   return async (rawInput, context, requestedDocuments, openProjectStart, openDefaultRoster) => {
     const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
+    const admittedQuietReport = params.sessionSpawnBirthContext?.quietReport;
     if (context.sessionCreationDefaults) {
       // The signed originating Action can supply prepared placement with
       // no authored Agent. The effect admits the actual mapped pool Agent.
@@ -78,8 +79,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       if (!agentTarget) return unavailable('agent_contribution_unavailable');
       const capturedPool = context.sessionCreationDefaults.multiProviderPool;
       const preservePoolAuthoring = capturedPool === undefined ? couldUseMultiProviderPoolOnSessionSpawnV2(request) : capturedPool !== null;
-      const defaults: CliSessionCreationDefaults = preservePoolAuthoring
-        ? { ...context.sessionCreationDefaults, [sessionCreationPoolAuthoring]: request }
+      const defaults: CliSessionCreationDefaults = preservePoolAuthoring || admittedQuietReport
+        ? { ...context.sessionCreationDefaults,
+          ...(preservePoolAuthoring ? { [sessionCreationPoolAuthoring]: request } : {}),
+          ...(admittedQuietReport ? { quietReport: admittedQuietReport } : {}),
+        }
         : context.sessionCreationDefaults;
       return { input: projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({ ...request, agentTarget })), defaults };
     }
@@ -276,7 +280,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey };
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
       : await readSessionStartConnectedServiceFacts({ ...accountRead, choices: connectedSetup });
-    const completion = { member: {
+    const completion = { admittedQuietReport, member: {
       memberDefaults: completeContext.memberDefaults, memberApprovalProfileSource: completeContext.memberApprovalProfileSource,
     }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } };
     let decision = selected.complete({ ...completion, setupConnectedServiceFacts });

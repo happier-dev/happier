@@ -1,3 +1,4 @@
+import { WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
 import { Platform, ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
@@ -902,6 +903,8 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
     title?: string | null;
     /** A subset of the fields beside the engine (the Step tab splits them into its disclosures). */
     fields?: readonly SessionAuthoringFieldId[];
+    /** Whether this subset also holds how the step's helpers report; the whole set always does. */
+    withWorkSettings?: boolean;
 }>): React.ReactElement {
     const { draft, onChange, step, testIDPrefix } = props;
     const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);
@@ -926,6 +929,12 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
                         onResetField: (field) => onChange(setWorkflowStepExecutionField(draft, step.id, field, undefined)) }}
                     onChangeField={(field, value) => onChange(setWorkflowStepExecutionField(draft, step.id, field, value))}
                     {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
+                    trailing={props.withWorkSettings ?? props.fields === undefined ? <WorkQuietHelperOption
+                        presentation="chips" settings={step.execution?.settings} inherited={draft.defaults.settings}
+                        resetLabel={t('workflows.page.useWorkflowsValue')} changedAccessibilityHint={t('workflows.page.changedForStep')}
+                        onChange={(settings) => onChange(setWorkflowStepExecutionField(draft, step.id, 'settings', settings))}
+                        testID={`${testIDPrefix}-control-quiet-helper`}
+                    /> : null}
                     testIDPrefix={`${testIDPrefix}-control`}
                 />
                 {inheritedApproval?.note && fields.includes('approvalProfileId')

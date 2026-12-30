@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema, WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
+import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema, WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { AutomationStoredWorkflowDefinitionV2Schema } from '../automations/automationWorkflowRecipeV2.js';
 import { createDeepWorkflowDefinition } from './workflowDefinition.testkit.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { applyWorkflowDefinitionEditsV1, WorkflowDefinitionEditOpV1Schema } from './workflowDefinitionEditV1.js';
 
 import {
   WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS,
@@ -73,6 +74,46 @@ describe('workflow definition acceptance contract', () => {
     for (const value of [artifact, snapshot]) expect(sameStrictJsonValue(value.definition, definition)).toBe(true);
     expect(sameStrictJsonValue(automation.inlineDefinition, definition)).toBe(true);
   });
+  it('keeps Workflow and step choices through saved edits to neighboring fields', () => {
+    const defaults = { coordinationHelperQuietReport: { afterMinutes: 25 }, futureJobChoice: { value: [false, null] } };
+    const step = { coordinationHelperQuietReport: { afterMinutes: null }, futureAgentChoice: 'ask-later' };
+    const artifact = {
+      kind: 'workflow-definition.v1',
+      definition: {
+        version: 1, defaults: { agentTarget: AGENT_TARGET, settings: defaults },
+        blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] },
+          execution: { settings: step } }],
+      },
+    };
+    const body = WorkflowDefinitionArtifactBodyV1Schema.parse(artifact);
+    const opened = WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(JSON.stringify(body)));
+    const ops = [
+      { kind: 'set_default', field: 'permissionMode', value: 'read-only' },
+      { kind: 'set_step_prompt', blockId: 'review', text: 'Review the changes' },
+    ].map(op => WorkflowDefinitionEditOpV1Schema.parse(op));
+    const edited = applyWorkflowDefinitionEditsV1({ ...opened.definition, name: 'Review' }, ops);
+    if (!edited.ok) throw new Error(edited.issue.code);
+    const { name: _name, ...editedDefinition } = edited.draft;
+    const saved = WorkflowDefinitionArtifactBodyV1Schema.parse({ ...opened, definition: editedDefinition });
+    const reopened = WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(JSON.stringify(saved)));
+    expect(reopened.definition.defaults).toMatchObject({ permissionMode: 'read-only', settings: defaults });
+    expect(reopened.definition.blocks[0]).toMatchObject({
+      document: { text: 'Review the changes' },
+      execution: { settings: step },
+    });
+
+    const reset = applyWorkflowDefinitionEditsV1({ ...reopened.definition, name: 'Review' }, [
+      WorkflowDefinitionEditOpV1Schema.parse({
+        kind: 'set_step_setting', blockId: 'review', field: 'settings', value: { futureAgentChoice: step.futureAgentChoice },
+      }),
+    ]);
+    if (!reset.ok) throw new Error(reset.issue.code);
+    expect(reset.draft.blocks[0]).toHaveProperty('execution.settings', { futureAgentChoice: step.futureAgentChoice });
+    expect(WorkflowDefinitionArtifactBodyV1Schema.safeParse({ ...artifact, definition: { ...artifact.definition,
+      defaults: { ...artifact.definition.defaults, grant: 'bypass' },
+    } }).success).toBe(false);
+  });
+
   it('round-trips a two-step result pipeline and its explicit final output through JSON storage', () => {
     const accepted = validateWorkflowDefinition({
       version: 1,

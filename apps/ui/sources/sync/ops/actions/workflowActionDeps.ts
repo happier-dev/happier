@@ -959,14 +959,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 ...(params.homeDomainAction ? { readScheduledRoleManagedDefaults: (project, machine) =>
                     withActionAccountRequestSignal(account, machine.signal, async signal => {
                         const [{ loadWorkspaceManagedSessionDefaultsContextV1 }, { createUiManagedSessionDefaultsContextLoader },
-                            { resolveServerProfileScopeIdForIdentifier }] = await Promise.all([
+                            { resolveServerProfileScopeIdForIdentifier }, { projectStoredAccountLeveledSettingsV1 }] = await Promise.all([
                             import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
                             import('@/sync/api/projects/projectSessionDefaultsActions'),
                             import('@/sync/domains/server/serverProfiles'),
+                            import('@happier-dev/protocol/teams/leveledSettingsV1'),
                         ]);
-                        return loadWorkspaceManagedSessionDefaultsContextV1({ ...project,
-                            serverId: resolveServerProfileScopeIdForIdentifier(account.serverId),
-                        }, createUiManagedSessionDefaultsContextLoader(account, params.homeDomainAction!, { ...caller, signal }));
+                        const [defaults, storedSettings] = await Promise.all([
+                            loadWorkspaceManagedSessionDefaultsContextV1({ ...project,
+                                serverId: resolveServerProfileScopeIdForIdentifier(account.serverId),
+                            }, createUiManagedSessionDefaultsContextLoader(account, params.homeDomainAction!, { ...caller, signal })),
+                            account.readRawSettings(),
+                        ]);
+                        return { ...defaults, memberDefaults: { ...defaults.memberDefaults,
+                            settings: projectStoredAccountLeveledSettingsV1(storedSettings) } };
                     }) } : {}),
                 readSetupConnectedServiceFacts: async (choices, target, overrides, machine) => {
                     const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
