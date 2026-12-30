@@ -25,8 +25,9 @@ export function useObservedReviewListEvidence(serverId: string | undefined, rows
     }, [rows, serverId]);
     const subscribe = React.useCallback((listener: () => void) => sources.keys.size
         ? projectManager.subscribeScmSnapshots(listener, sources.keys) : () => {}, [sources]);
-    const read = useShallow(() => Object.fromEntries([...sources.scopes].map(([key, scope]) =>
+    const select = useShallow(() => Object.fromEntries([...sources.scopes].map(([key, scope]) =>
         [key, scmStatusSync.readObservedWorkspacePullRequest(scope)])));
+    const read = () => select(undefined);
     const observations = React.useSyncExternalStore(subscribe, read, read);
     return React.useMemo(() => sources.keys.size && rows ? rows.map(row => {
         const key = sources.rowKeys.get(row.reviewId);

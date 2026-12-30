@@ -12,6 +12,7 @@ import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainAc
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { findLast } from '@/utils/findLast';
 
 import type { ReviewCommentUiActionExecutor } from './api';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
@@ -439,7 +440,7 @@ export function readOwnReviewFindingDecisionUndo(comment: ReviewCommentV1, accou
     if (!latest || latest.transitionedBy.kind !== 'user' || latest.transitionedBy.userId !== accountId
         || !latest.reviewTriageStatus || latest.reviewTriageStatus === 'needs_refinement'
         || latest.clientMutationId?.startsWith(UNDO_DECISION_MUTATION_PREFIX)) return null;
-    const previous = comment.transitions.findLast((transition, index) => index < latestIndex && transition.reviewTriageStatus !== undefined);
+    const previous = findLast(comment.transitions, (transition, index) => index < latestIndex && transition.reviewTriageStatus !== undefined);
     const decision = readReviewFindingDecisionV1(previous?.reviewTriageStatus, latest.fromState);
     return { serverRevision: comment.serverRevision, decision: decision === 'undecided' ? 'needs_refinement' : decision };
 }

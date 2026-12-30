@@ -150,12 +150,10 @@ const ScmComparisonActionProjectionSchema = lazyZodSchema(() => z.discriminatedU
   ScmComparisonIndexProjectionSchema, z.strictObject({ kind: z.literal('pullRequestHead') }),
 ]));
 
-function createScmComparisonRequestSchema<TSessionId extends z.ZodMiniType,
-  TProjection extends z.ZodMiniType<z.infer<typeof ScmComparisonActionProjectionSchema>>>(sessionId: TSessionId, projection: TProjection,
-    options?: Readonly<{ managedWorkspace: true }>) {
-  return z.strictObject({
+function createScmComparisonRequestShape<TSessionId extends z.ZodMiniType,
+  TProjection extends z.ZodMiniType<z.infer<typeof ScmComparisonActionProjectionSchema>>>(sessionId: TSessionId, projection: TProjection) {
+  return {
     cwd: z.string().check(z.minLength(1)), sessionId: z.optional(sessionId),
-    ...(options?.managedWorkspace ? { workspace: z.optional(ManagedWorkspaceAddressV2Schema) } : {}),
     comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     commitSelection: z.optional(z.strictObject({
       paths: z.array(ScmSelectedMutationPathSchema),
@@ -165,33 +163,43 @@ function createScmComparisonRequestSchema<TSessionId extends z.ZodMiniType,
     backendPreference: z.optional(ScmBackendPreferenceSchema), source: z.optional(ScmDiffSummarySourceSchema),
     turnId: z.optional(z.string().check(z.minLength(1))), checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
     turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
-  }).check(z.superRefine((value, ctx) => {
-    if (value.workspace && (value.sessionId !== undefined || value.source?.kind !== 'workingTree' || value.source.area !== 'included')) {
-      ctx.addIssue({ code: 'custom', message: 'A managed Workspace capture requires its selected working-tree scope.', path: ['workspace'] });
-    }
-    if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
-      ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
-    }
-    if (value.commitSelection && (value.comparisonId || value.source?.kind !== 'workingTree' || value.source.area !== 'included'
-      || (!value.commitSelection.paths.length && !value.commitSelection.patches.length))) {
-      ctx.addIssue({ code: 'custom', message: 'A new included comparison requires a nonempty commit selection.', path: ['commitSelection'] });
-    }
-    if (value.comparisonId && !value.source) return;
-    const { comparisonId: _comparisonId, projection: _projection, commitSelection: _commitSelection, workspace: _workspace, ...selectors } = value;
-    // Public selectors are resolved by Action admission before this same check sees a concrete Session.
-    const parsed = ScmDiffSummaryGenerateInputSchema.safeParse({ ...selectors,
-      sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined });
-    if (!parsed.success) for (const issue of parsed.error.issues) {
-      ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
-    }
-  }));
+  };
+}
+
+type ScmComparisonRequest = z.infer<z.ZodMiniObject<ReturnType<typeof createScmComparisonRequestShape>>> & {
+  workspace?: z.infer<typeof ManagedWorkspaceAddressV2Schema>;
+};
+
+function refineScmComparisonRequest(value: ScmComparisonRequest, ctx: z.core.$RefinementCtx) {
+  if (value.workspace && (value.sessionId !== undefined || value.source?.kind !== 'workingTree' || value.source.area !== 'included')) {
+    ctx.addIssue({ code: 'custom', message: 'A managed Workspace capture requires its selected working-tree scope.', path: ['workspace'] });
+  }
+  if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
+    ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
+  }
+  if (value.commitSelection && (value.comparisonId || value.source?.kind !== 'workingTree' || value.source.area !== 'included'
+    || (!value.commitSelection.paths.length && !value.commitSelection.patches.length))) {
+    ctx.addIssue({ code: 'custom', message: 'A new included comparison requires a nonempty commit selection.', path: ['commitSelection'] });
+  }
+  if (value.comparisonId && !value.source) return;
+  const { comparisonId: _comparisonId, projection: _projection, commitSelection: _commitSelection, workspace: _workspace, ...selectors } = value;
+  // Public selectors are resolved by Action admission before this same check sees a concrete Session.
+  const parsed = ScmDiffSummaryGenerateInputSchema.safeParse({ ...selectors,
+    sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined });
+  if (!parsed.success) for (const issue of parsed.error.issues) {
+    ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+  }
 }
 export function createScmComparisonCaptureInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
-  return createScmComparisonRequestSchema(sessionId, ScmComparisonIndexProjectionSchema);
+  return z.strictObject(createScmComparisonRequestShape(sessionId, ScmComparisonIndexProjectionSchema))
+    .check(z.superRefine(refineScmComparisonRequest));
 }
 
 export function createScmComparisonCaptureActionInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
-  return createScmComparisonRequestSchema(sessionId, ScmComparisonActionProjectionSchema, { managedWorkspace: true });
+  return z.strictObject({
+    ...createScmComparisonRequestShape(sessionId, ScmComparisonActionProjectionSchema),
+    workspace: z.optional(ManagedWorkspaceAddressV2Schema),
+  }).check(z.superRefine(refineScmComparisonRequest));
 }
 
 export const ScmComparisonCaptureActionInputSchema = lazyZodSchema(() => createScmComparisonCaptureActionInputSchema(z.string().check(z.minLength(1))));

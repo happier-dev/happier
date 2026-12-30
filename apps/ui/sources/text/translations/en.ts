@@ -28645,7 +28645,7 @@ type EnglishNamespaces7 = TranslationOverlay<
 
 type EnglishNamespaces8 = TranslationOverlay<
   EnglishNamespaces7,
-  typeof reviewWalkthroughTranslations.en
+  typeof reviewWalkthroughTranslations.en & typeof reviewOneByOne
 >;
 
 type EnglishNamespaces9 = TranslationOverlay<

@@ -996,7 +996,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const placement = 'placement' in seed ? seed.placement : undefined;
     return {
       text: seed.prompt ?? draft.prompt, findingsApart: 'forgeEvidence' in seed && seed.forgeEvidence !== undefined,
-      folder: placement?.kind === 'exactTarget' ? placement.directory : null,
+      folder: placement?.kind === 'exactTarget' ? placement.directory ?? null : null,
       start: async text => { await openSessionAuthoringAction({ seed: { ...seed, prompt: text } }, binding); },
     };
   }, [binding, findings.implement.prepareDraft]);
