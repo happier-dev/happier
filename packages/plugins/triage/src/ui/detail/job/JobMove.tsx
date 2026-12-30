@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Banner, Button, FlowSheet, Icon, IconButton, Item, ModalCardFooterActions, Row, Stack, TaskStatusGlyph } from '@happier-dev/plugin-ui';
+import { Button, FlowSheet, Icon, IconButton, Item, ModalCardFooterActions, Row, Stack, TaskStatusGlyph, Text, usePluginTheme } from '@happier-dev/plugin-ui';
+import { HappierBanner } from '@happier-dev/plugin-ui/components';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
 import { triageJobPhaseTally } from './jobWords.js';
@@ -11,10 +12,18 @@ export function TriageJobChangeNotice(props: Readonly<{
   text: PluginTranslate; title: string; detail: string; undoing: boolean; onUndo: () => void; onClose: () => void;
 }>): React.ReactElement {
   const { text } = props;
-  return <Banner tone="success" title={props.title} description={props.detail} action={
-    <Row gap="xsmall" align="center">
-      <Button size="small" variant="secondary" title={text('plugins.triage.tasks.job.undo', 'Undo')} busy={props.undoing} disabled={props.undoing} onPress={props.onUndo} />
-      <IconButton icon={<Icon name="close" tone="secondary" size="small" />} accessibilityLabel={text('plugins.triage.tasks.job.close', 'Close')} onPress={props.onClose} />
+  const theme = usePluginTheme();
+  // The approved design draws a plain card without a mark, its way back beside the words on a phone too.
+  return <HappierBanner tone="secondary" theme={theme} backgroundColor={theme.colors.surface} title={props.title} titleContent={
+    <Row gap="small" align="center">
+      <Stack grow gap="none">
+        <Text variant="label" value={props.title} />
+        <Text variant="meta" tone="secondary" value={props.detail} />
+      </Stack>
+      <Row gap="xsmall" align="center">
+        <Button size="small" variant="secondary" title={text('plugins.triage.tasks.job.undo', 'Undo')} busy={props.undoing} disabled={props.undoing} onPress={props.onUndo} />
+        <IconButton icon={<Icon name="close" tone="secondary" size="small" />} accessibilityLabel={text('plugins.triage.tasks.job.close', 'Close')} onPress={props.onClose} />
+      </Row>
     </Row>} />;
 }
 
