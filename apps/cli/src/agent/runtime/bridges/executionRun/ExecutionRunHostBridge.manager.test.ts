@@ -5701,7 +5701,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
 });
 
 describe('Run file returns through the registered host', () => {
-  it.each(['stop', 'session_closed', 'host_shutdown'] as const)('ends pending publication at %s and keeps the finished answer', async ending => {
+  it.each(['stop', 'session_closed', 'host_shutdown'] as const)('ends pending file publication according to %s', async ending => {
     const sessionId = `run-return-${ending}`;
     const publishing = Promise.withResolvers<AbortSignal>();
     const requester = { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
@@ -5728,8 +5728,11 @@ describe('Run file returns through the registered host', () => {
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
         requesterWorkAttributionV1: requester, admittedAccountId: requester.accountId });
       const signal = await publishing.promise;
-      if (ending === 'stop') await manager.stop(runId);
-      else await manager.dispose(ending);
+      if (ending === 'stop') {
+        await expect(manager.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      } else {
+        await manager.dispose(ending);
+      }
       expect(signal.aborted).toBe(true);
       const returned = {
         status: 'succeeded', structuredMeta: { payload: { workerReport: {
@@ -5739,7 +5742,7 @@ describe('Run file returns through the registered host', () => {
           ],
         } } },
       };
-      expect(manager.get(runId)).toMatchObject(returned);
+      expect(manager.get(runId)).toMatchObject(ending === 'stop' ? { status: 'cancelled' } : returned);
       expect([...kept]).toEqual(['already.md']);
       if (ending === 'host_shutdown') {
         const successor = createExecutionRunManager({

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunIntentProfile, ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
@@ -43,6 +44,10 @@ import { logger } from '@/ui/logger';
 
 type EnqueueMarkerWrite = (runId: string, write: () => Promise<void>) => Promise<void>;
 export type ExecutionRunReportArtifacts = (run: ExecutionRunState) => Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn'>;
+
+export const explicitExecutionRunReportStop = createActionExecuteFailureError({
+  ok: false, errorCode: 'cancelled', error: 'cancelled',
+});
 
 function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefined {
   let serialized: string | undefined;
@@ -204,6 +209,8 @@ export async function finishExecutionRun(args: Readonly<{
         ...args.reportArtifacts(existing),
       });
       if (kept !== report) {
+        // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
+        if (args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
         terminalEventId = eventId ?? terminalEventId;
         const keptReport = { ...kept, summary: kept.summary.slice(0, workerDeliverableResultMaxLengthV1(kept.deliverables, kept)) };
         if (delegate?.workerReport) {

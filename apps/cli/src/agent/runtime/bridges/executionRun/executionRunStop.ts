@@ -51,6 +51,7 @@ export async function joinFinishedTurnPublication(controller: ExecutionRunBacken
 export async function stopExecutionRun(args: Readonly<{
   runId: string;
   intent?: 'explicit_stop' | 'dispose';
+  reportStopRun?: ExecutionRunState;
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   terminalMarkerWritePromises?: ReadonlyMap<string, Promise<void>>;
@@ -83,7 +84,12 @@ export async function stopExecutionRun(args: Readonly<{
   if (finalization) await finalization;
   const run = args.runs.get(args.runId);
   if (!run) return readStoppedRunResult(run);
-  if (run.status !== 'running' || ((waitingForHost || finalization) && ctrl
+  // A bounded provider can retire after yielding its unwritten report to Stop.
+  // Stop still owns that Run if its terminal occurrence is unchanged and no controller took over.
+  const retiredReportController = args.reportStopRun !== undefined
+    && run.terminalOccurrenceId === args.reportStopRun.terminalOccurrenceId
+    && !args.controllers.has(args.runId);
+  if (run.status !== 'running' || ((waitingForHost || finalization) && ctrl && !retiredReportController
     && !isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl, controllers: args.controllers }))) {
     return await verifyStoppedRunProcesses(readStoppedRunResult(run, 'already_finished'),
       args.controllers.get(args.runId) === ctrl ? stopOwnedProcesses(ctrl) : undefined);

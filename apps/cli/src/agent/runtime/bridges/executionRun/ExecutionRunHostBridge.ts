@@ -169,7 +169,7 @@ import { captureExecutionRunResumeMaterialization, type ExecutionRunResumeMateri
 import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction, type ReviewNarrationInputAdmission } from './reviewNarrationAction';
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
-import { finishExecutionRun, type ExecutionRunReportArtifacts } from './finishExecutionRun';
+import { explicitExecutionRunReportStop, finishExecutionRun, type ExecutionRunReportArtifacts } from './finishExecutionRun';
 import { isExecutionRunTerminalWorkerUpdateId, shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
 import { abortExecutionRunReportPublication, cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
@@ -6246,10 +6246,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     waiting?.lifetime.abort();
     const cancelRetainedWait = intent === 'explicit_stop' && (waiting || this.runs.get(runId)?.interruptedInput);
     const pending = this.reportPublications.get(runId);
-    const stopping = this.reportArtifacts && this.runs.get(runId)?.status === 'running' ? pending ?? new AbortController() : undefined;
+    const run = this.runs.get(runId);
+    const stopping = this.reportArtifacts && run?.status === 'running' ? pending ?? new AbortController() : undefined;
+    const reportStopRun = intent === 'explicit_stop' && stopping ? run : undefined;
     if (stopping) {
       this.reportPublications.set(runId, stopping);
-      abortExecutionRunReportPublication(stopping);
+      if (reportStopRun) stopping.abort(explicitExecutionRunReportStop);
+      else abortExecutionRunReportPublication(stopping);
     }
     try {
       const recoveryInput = this.boundedRecoveryInputs.get(runId);
@@ -6270,6 +6273,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const result = await stopExecutionRun({
         runId,
         intent,
+        reportStopRun,
         runs: this.runs,
         controllers: this.controllers,
         terminalMarkerWritePromises: this.terminalMarkerWritePromises,
