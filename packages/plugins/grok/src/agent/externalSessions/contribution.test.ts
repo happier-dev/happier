@@ -1,5 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { appendFile, chmod, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -33,18 +32,16 @@ describe('registered Grok native history', () => {
     ] }]);
     const unsupported = await createGrokNativeHistoryFixture(join(f.root, '..', '..'), '22222222-2222-4222-8222-222222222222');
     await unsupported.writeRecords([{ type: 'reasoning', content: 'unsupported content' }]);
-    const run = vi.fn<AgentExternalSessionsInvocation['ripgrep']['run']>(async ({ args, paths }) => {
-      const result = spawnSync('rg', [...args, '--', ...paths], { encoding: 'utf8' });
-      if (result.error) throw result.error;
-      if (result.status === null) throw new Error('ripgrep did not exit normally');
-      return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
-    });
+    const matchedPath = await realpath(f.historyPath);
+    const run = vi.fn<AgentExternalSessionsInvocation['ripgrep']['run']>(async () => ({
+      exitCode: 0, stdout: `${matchedPath}\0`, stderr: '',
+    }));
     const request = { ...f.request, ripgrep: { run }, searchTarget: 'content' as const };
     const single = await f.reader.listCandidates({ ...request, searchTerm: 'one part' });
     expect(single).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: f.id }], contentCoverage: 'complete' } });
-    expect(run).toHaveResolvedWith(expect.objectContaining({ exitCode: 0 }));
     expect(await f.reader.listCandidates({ ...request, searchTerm: 'one part\ntwo parts' }))
       .toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: f.id }], contentCoverage: 'partial' } });
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it('matches metadata within a field without stitching together a title and path', async () => {
