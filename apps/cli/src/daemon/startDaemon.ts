@@ -142,7 +142,6 @@ import { readProcessRoleCatalog } from '@/processes/classification/processRoleCa
 import { reconstructEndedSessionProcessRoot, type HappierProcessRootSource } from './processes/roots/listHappierProcessRoots';
 import type { createLeftBehindPass } from './processes/leftBehind/leftBehindPass';
 import { resolveLiveRunnerSnapshotFingerprints } from './sessionRunnerRuntime/resolveLiveRunnerSnapshotFingerprints';
-import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
 import { createOnHappySessionWebhook } from './sessions/onHappySessionWebhook';
 import type { SessionAttachCleanupByKey, SpawnResourceCleanupByKey } from './sessions/cleanupSessionResources';
 import { createAcceptedSessionWorkspaceRegistration } from './sessions/registerAcceptedSessionWorkspace';
@@ -226,7 +225,6 @@ import type { startDaemonSessionControlRuntime as StartDaemonSessionControlRunti
 import { openDaemonHomeConnection } from './startup/prepareDaemonBootstrapContext';
 import { prepareDaemonLocalSessionCustody } from './startup/prepareDaemonLocalSessionCustody';
 import { createDaemonLocalSessionControl, observeExactStopExit } from './sessions/createDaemonLocalSessionControl';
-import { createStopSession } from './sessions/stopSession';
 import { createOnChildExited, type ChildExit } from './sessions/onChildExited';
 import { createSessionHostPlacement, isCurrentReattachedSessionHost, type ReattachedSessionHostHomeLifecycle,
   type SessionHostHomeFeaturesSource } from './sessionHost/daemonSessionHost';
@@ -428,7 +426,6 @@ import { createManagedProviderOperationAuthority } from './connectedServices/pur
 import { createConnectedAccountRequestAuthSubjectRegistry } from './connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
-import { createDetachedRunModelWithdrawalReader } from './providers/lentTeamModel';
 import { createDaemonSessionTeamCredentialNativeOpen, createDetachedRunTeamCredentialProviderBindingPreparer, openDaemonSessionTeamCredentialProviderBinding, readDaemonSessionTeamCredentialNativeBinding } from './providers/sessionTeamCredentialProviderBindingComposition';
 import { createDaemonSessionTeamCredentialNativeRelease, releaseDaemonSessionTeamCredentialNativeBindings } from './providers/sessionTeamCredentialNativeLifetime';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -745,13 +742,16 @@ export async function startDaemon(
     const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
     const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
     const sessionAttachCleanupByKey: SessionAttachCleanupByKey = new Map();
-    let terminalHostAdapterInventoryPromise: ReturnType<typeof createDefaultTerminalHostAdapterInventory> | null = null;
+    let terminalHostAdapterInventoryPromise: ReturnType<
+      typeof import('@/integrations/terminal/host/defaultAdapters').createDefaultTerminalHostAdapterInventory
+    > | null = null;
     const loadTerminalHostAdapters = async () => {
-      terminalHostAdapterInventoryPromise ??= createDefaultTerminalHostAdapterInventory({
-        happyHomeDir: configuration.happyHomeDir,
-        preference: process.platform === 'win32' ? 'zellij' : 'auto',
-        forExistingAttachments: true,
-      });
+      terminalHostAdapterInventoryPromise ??= import('@/integrations/terminal/host/defaultAdapters')
+        .then(({ createDefaultTerminalHostAdapterInventory }) => createDefaultTerminalHostAdapterInventory({
+          happyHomeDir: configuration.happyHomeDir,
+          preference: process.platform === 'win32' ? 'zellij' : 'auto',
+          forExistingAttachments: true,
+        }));
       return (await terminalHostAdapterInventoryPromise).adapters;
     };
     let attemptedSignIn = credentialsGate.persistedCredentials;
@@ -797,7 +797,10 @@ export async function startDaemon(
         afterHome: afterHome.promise, isCurrentHost: tracked => isCurrentReattachedSessionHost(tracked, accountKeyReceived),
       });
       if (adopted > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adopted });
-      const { startDaemonStartupControl } = await import('./controlServer');
+      const [{ startDaemonStartupControl }, { createStopSession }] = await Promise.all([
+        import('./controlServer'),
+        import('./sessions/stopSession'),
+      ]);
       startupControl = await startDaemonStartupControl({
         machineId: admitted.machineId, controlToken: randomBytes(32).toString('base64url'),
         custody: admitted, runtimeId, requestShutdown: () => requestShutdown('happier-cli'),
@@ -4685,8 +4688,11 @@ export async function startDaemon(
         ...(openTeamCredentialProviderBinding
           ? { prepareRunTeamCredentialProviderBinding: createDetachedRunTeamCredentialProviderBindingPreparer(
               openTeamCredentialProviderBinding, () => machineId,
-            ), readRunModelWithdrawal: createDetachedRunModelWithdrawalReader(() => ({ token: credentials.token,
-              serverId: requesterRuntimeServerId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl() }), () => machineId) }
+            ), readRunModelWithdrawal: async input => {
+              const { createDetachedRunModelWithdrawalReader } = await import('./providers/lentTeamModel');
+              return createDetachedRunModelWithdrawalReader(() => ({ token: credentials.token,
+                serverId: requesterRuntimeServerId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl() }), () => machineId)(input);
+            } }
           : {}),
         ...(homeDomainAction
           ? {
