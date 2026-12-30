@@ -54,7 +54,7 @@ export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVe
             return encodeImageToFit(binaryBytes, mimeType, PICTURE_MAX_BYTES).catch(() => ({ bytes: binaryBytes, mimeType }));
         }
         const preview = readArtifactPreview(artifact);
-        if (preview.kind === 'table') return { text: deriveArtifactExcerptV1(artifact.body) ?? '', mimeType: 'text/csv' };
+        if (preview.kind === 'table') return { text: deriveArtifactExcerptV1(artifact.body ?? null) ?? '', mimeType: 'text/csv' };
         return preview.kind === 'markdown' || preview.kind === 'code'
             ? { text: preview.text, mimeType: preview.kind === 'code' ? 'text/plain' : 'text/markdown' } : NOTHING_TO_DRAW;
     });
