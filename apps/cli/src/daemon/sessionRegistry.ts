@@ -100,8 +100,8 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   // Which key the person's device sealed for the Session; not the key.
   sessionKeyDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
   guestWorkKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
-  startConnectedAccounts: z.optional(z.array(SessionConnectedAccountGrantRefV1Schema)),
-  automaticConnectedServices: z.optional(z.array(ConnectedAccountServiceKeySchema)),
+  startConnectedAccounts: z.optional(z.readonly(z.array(SessionConnectedAccountGrantRefV1Schema))),
+  automaticConnectedServices: z.optional(z.readonly(z.array(ConnectedAccountServiceKeySchema))),
   // References to what the start picked. Each launch reads the values from the Session's own grants.
   picks: z.optional(z.strictObject({
     secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),

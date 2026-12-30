@@ -90,7 +90,7 @@ export type PressedRestrictedWorkflowStart = Readonly<{
   kept?: Readonly<{ mode: 'plain'; signIns?: WorkflowRunSignInsV1; launchFacts: RestrictedWorkflowFirstStart['launchFacts'];
     roles?: RestrictedWorkflowFirstStart['roles']; approvalProfiles?: RestrictedWorkflowFirstStart['approvalProfiles'];
     launchProfiles?: RestrictedWorkflowFirstStart['launchProfiles'] }>
-    | Readonly<{ mode: 'e2ee'; start: RestrictedWorkflowFirstStart; namedSessions?: readonly KeptWorkflowSessionV1[] }>;
+    | Readonly<{ mode: 'e2ee'; homeId: string; start: RestrictedWorkflowFirstStart; namedSessions?: readonly KeptWorkflowSessionV1[] }>;
 }>;
 type PressedFirstStart = Readonly<{
   managedEnrollment?: undefined;
@@ -339,7 +339,7 @@ export async function coordinateInstalledKeptWorkflowClaim(
           { homeId, accountId, runId: run.id, installationId }, makeRandomBytes) };
         return await coordinate(workflow.acceptedEnvelope === undefined
           ? { ...workflow, restrictedFirstStart: { ...prepared, keptStart: true } } : workflow,
-        { machineAdmission, birth: null, kept: { mode: 'e2ee', start: prepared, namedSessions: opened.material.namedSessions } });
+        { machineAdmission, birth: null, kept: { mode: 'e2ee', homeId, start: prepared, namedSessions: opened.material.namedSessions } });
       },
     }) ?? rearmRequired;
   } finally { seed?.fill(0); }

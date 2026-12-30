@@ -956,7 +956,7 @@ export function createDaemonMachineBootstrapRuntime(
             return { state: 'failed' as const, reason: 'content_unavailable' };
           }
           const armed = kept.start;
-          kept = { mode: 'e2ee', start: { ...armed, recipientKeyEnvelopes: armed.recipientKeyEnvelopes.map(owner => ({ ...owner,
+          kept = { mode: 'e2ee', homeId: kept.homeId, start: { ...armed, recipientKeyEnvelopes: armed.recipientKeyEnvelopes.map(owner => ({ ...owner,
             encryptedDataKey: envelope })) } };
           claim = { ...claim, loadedSnapshot: snapshot };
         }
@@ -966,7 +966,7 @@ export function createDaemonMachineBootstrapRuntime(
         if (kept?.mode === 'e2ee' && kept.namedSessions?.length) {
           const { openKeptWorkflowSession } = await import('../workflows/keptWorkflowSession');
           const home = { token: params.credentials.token, serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl() };
-          const place = { homeId: kept.start.homeId, accountId: machineAdmission.actorAccountId,
+          const place = { homeId: kept.homeId, accountId: machineAdmission.actorAccountId,
             machineId: runtimeMachineId, installationId: machineAdmission.installationId };
           namedSessions = (await Promise.all(kept.namedSessions.map(session => openKeptWorkflowSession({ session, home, place }))))
             .filter(opened => typeof opened === 'object');

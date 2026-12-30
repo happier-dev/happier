@@ -6282,7 +6282,7 @@ export function useSessionComposerController({
                 if (!sessionAccountScope || !sessionAccountLifetime?.isCurrent()) return { ok: false, errorCode: 'session_not_found' };
                 const { selectedServiceId, bindings } = input.routing;
                 const service = selectedServiceId && parseQualifiedPluginContributionKey(selectedServiceId);
-                const selection = selectedServiceId ? bindings.bindingsByServiceId[selectedServiceId] : undefined;
+                const selection = selectedServiceId ? bindings.bindingsByServiceId?.[selectedServiceId] : undefined;
                 if (!service || !selection) return { ok: false, errorCode: 'connected_service_required' };
                 const refusal = await preparePickedSessionConnectedAccount({
                     scope: sessionAccountScope, sessionId, encryptionMode: sessionEncryptionMode, start: sessionStart,

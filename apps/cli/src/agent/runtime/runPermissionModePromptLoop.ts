@@ -2181,7 +2181,7 @@ export async function runPermissionModePromptLoop(opts: {
       const preparation = readStructuredInputPreparationFailure(error);
       const failureBeforeEffect = !beganTurn && !isAbortLikeError(error) ? readPreTurnFailure(error) : null;
       const withdrawalCause = directCredentialWithdrawn ? readSessionRuntimeFailureCause(error) : null;
-      const preTurnFailure = withdrawalCause && failureBeforeEffect
+      const preTurnFailure: PreTurnFailure | null = withdrawalCause && failureBeforeEffect
         ? { ...failureBeforeEffect, reason: TEAM_ACCESS_REMOVED, retryable: false,
           diagnostic: { code: 'session_team_credential_binding_rejected', severity: 'error' as const,
             details: { source: 'team_credential', failureCause: withdrawalCause } } }

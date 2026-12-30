@@ -3,7 +3,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type { AgentInputImageUnavailableSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectProviderSessionFailureCause, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import type { PendingDeliveryBlockedReason, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     SessionMessageAcceptedDeliveryFactsV1Schema,
     type SessionMessageAcceptedDeliveryFactsV1,
@@ -78,6 +78,7 @@ export type SessionProviderInputOutcomeIdentity = Readonly<{
 
 export type SessionProviderInputRejectedBeforeEffectReason =
     | 'provider_rejected_before_acceptance'
+    | typeof TEAM_ACCESS_REMOVED
     | PreDispatchInputRejectionCodeV1
     | 'terminal_composer_draft'
     | 'runtime_config_blocked'

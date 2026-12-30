@@ -227,7 +227,7 @@ import { openDaemonHomeConnection } from './startup/prepareDaemonBootstrapContex
 import { prepareDaemonLocalSessionCustody } from './startup/prepareDaemonLocalSessionCustody';
 import { createDaemonLocalSessionControl, observeExactStopExit } from './sessions/createDaemonLocalSessionControl';
 import { createStopSession } from './sessions/stopSession';
-import { createOnChildExited } from './sessions/onChildExited';
+import { createOnChildExited, type ChildExit } from './sessions/onChildExited';
 import { createSessionHostPlacement, isCurrentReattachedSessionHost, type ReattachedSessionHostHomeLifecycle,
   type SessionHostHomeFeaturesSource } from './sessionHost/daemonSessionHost';
 import type { DaemonStartupControl } from './controlServer';
@@ -767,7 +767,7 @@ export async function startDaemon(
       localMutationCustody = createDaemonSessionMutationCustody({ get credentials() {
         return mutationCredentials ?? admitted.credentials;
       } });
-      let onChildExited = createOnChildExited({
+      let onChildExited: (pid: number, exit: ChildExit) => Promise<void> = createOnChildExited({
         trackedSessionsByKey, spawnResourceCleanupByKey, sessionAttachCleanupByKey, getApiMachineForSessions: () => null,
         deferUnpublishedExitToMarkerRecovery: true,
       });

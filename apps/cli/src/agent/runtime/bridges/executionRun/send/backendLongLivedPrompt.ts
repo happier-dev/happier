@@ -177,7 +177,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const currentRun = args.runs.get(args.runId);
     if (!ctrl2.cancelled && args.controllers.get(args.runId) === ctrl2 && currentRun?.status === 'running') return null;
     const error = currentRun?.error;
-    return error ? { ok: false, errorCode: error.code, error: error.message,
+    return error ? { ok: false, errorCode: error.code, error: error.message ?? error.code,
       ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
       : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   };
