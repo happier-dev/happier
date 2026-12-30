@@ -101,7 +101,8 @@ const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAP
 const echoesAndDrivesSessionMcp = scenario === 'echo-user-text-with-session-mcp';
 const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp;
 const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;
-const usesPrivateMcpConfig = drivesSessionMcp || Boolean(hostedAskTool) || scenario === 'organise-offer';
+const usesPrivateMcpConfig = drivesSessionMcp || Boolean(hostedAskTool)
+  || scenario === 'organise-offer' || scenario === 'delegate-evidence-json';
 const recordsMcpServerNames = process.env.HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES === '1';
 const mcpConfigs = parseMcpConfigs(argv, usesPrivateMcpConfig || recordsMcpServerNames);
 const mergedMcpServers = mergeMcpServers(mcpConfigs);
@@ -1701,6 +1702,17 @@ async function runSdkStreamUntilEof() {
 
     if (scenario === 'delegate-json' || reportDelegateEvidence || offerPage || offerPictures) {
       const offer = offerPage || offerPictures;
+      let publishedFile;
+      if (reportDelegateEvidence && submittedPrompt.includes('AAW_RUN_FILE_SESSION=')) {
+        const sourcePath = 'return.md';
+        const published = await executeRecordedSessionAction({
+          requestId: 'work-loop-delegate-file', actionId: 'artifact.publish_from_file',
+          input: { path: sourcePath },
+        }, { native: true });
+        if (!published.ok) throw new Error(`Delegate file publication failed: ${published.errorCode}`);
+        const { artifactId, revision } = published.result;
+        publishedFile = { kind: 'artifact', artifactId, bodyVersion: revision.bodyVersion, sourcePath };
+      }
       const winterPicturesPath = winterWorker === 'pictures' && submittedPrompt.includes('Return winter-pictures.md.')
         ? 'winter-pictures.md'
         : undefined;
@@ -1721,6 +1733,7 @@ async function runSdkStreamUntilEof() {
                 { kind: 'check_outcome', name: 'worker verification', outcome: 'passed' },
                 ...(submittedPrompt.includes('Return return.md.') && submittedPrompt.includes('workspace_file')
                   ? [{ kind: 'workspace_file', path: 'return.md' }] : []),
+                ...(publishedFile ? [publishedFile] : []),
               ],
             } : {}),
           }),
