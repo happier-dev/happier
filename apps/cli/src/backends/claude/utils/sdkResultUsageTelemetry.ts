@@ -7,8 +7,10 @@ export type ClaudeSdkResultUsageTelemetry = Readonly<{
     usage: Usage
 }>
 
+export type ClaudeSdkContextReading = Readonly<{ usedTokens: number; modelId: string | null }>
+
 export type BuildClaudeSdkResultUsageTelemetryOptions = Readonly<{
-    contextUsedTokens?: number | null
+    contextReading?: ClaudeSdkContextReading | null
     contextModelId?: string | null
     contextChanged?: boolean
 }>
@@ -55,8 +57,14 @@ export function buildClaudeSdkResultUsageTelemetry(
 ): ClaudeSdkResultUsageTelemetry | null {
     const modelId = selectResultModelId(result.modelUsage, options.contextModelId)
     const modelUsage = modelId ? result.modelUsage?.[modelId] : undefined
-    const contextWindowTokens = modelId ? readClaudeSdkResultWindowForModel(result.modelUsage, modelId) : undefined
-    const contextUsedTokens = readNonNegativeInteger(options.contextUsedTokens)
+    const readingModelId = options.contextReading?.modelId
+    const contextMatchesResult = !modelId || !readingModelId
+        || providers.claude.stripClaude1mSuffix(modelId) === providers.claude.stripClaude1mSuffix(readingModelId)
+    // Keep an unrelated result window from being paired with the previous model's occupancy.
+    const contextWindowTokens = modelId && contextMatchesResult
+        ? readClaudeSdkResultWindowForModel(result.modelUsage, modelId)
+        : undefined
+    const contextUsedTokens = contextMatchesResult ? readNonNegativeInteger(options.contextReading?.usedTokens) : undefined
     const contextOnly = (): ClaudeSdkResultUsageTelemetry | null => {
         if (!options.contextChanged || contextUsedTokens === undefined) return null
         return {

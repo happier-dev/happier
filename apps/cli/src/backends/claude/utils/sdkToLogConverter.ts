@@ -16,7 +16,7 @@ import type { RawJSONLines } from '@/backends/claude/types'
 import type { PermissionMode } from '@/api/types'
 import { normalizeClaudeToolUseNamesInSdkMessage } from './normalizeClaudeToolUseNames'
 import { providers } from '@happier-dev/agents'
-import { buildClaudeSdkResultUsageTelemetry } from './sdkResultUsageTelemetry'
+import { buildClaudeSdkResultUsageTelemetry, type ClaudeSdkContextReading } from './sdkResultUsageTelemetry'
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers'
 import { createClaudeTaskNotificationToolResultProjector, isClaudeTaskLifecycleResultEnvelope, readClaudeTaskLifecycleEnvelope } from '../taskNotifications/claudeTaskLifecycleEnvelope'
 import { projectClaudePeerMessage } from '../attachments/claudePeerMessageProjection'
@@ -65,7 +65,6 @@ function readNonNegativeInteger(value: unknown): number | null {
 
 const INPUT_USAGE_FIELDS = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'] as const
 type InputUsage = Partial<Record<(typeof INPUT_USAGE_FIELDS)[number], number>>
-type ContextReading = Readonly<{ usedTokens: number; modelId: string | null }>
 
 function readInputUsage(value: unknown): InputUsage {
     const usage = asRecord(value)
@@ -87,9 +86,9 @@ function countContextInputTokens(usage: InputUsage): number {
  */
 export class SDKToLogConverter {
     private lastMainUuid: string | null = null
-    private latestContext: ContextReading | null = null
-    private lastPublishedContext: ContextReading | null = null
-    private assistantContextCandidate: ContextReading | null = null
+    private latestContext: ClaudeSdkContextReading | null = null
+    private lastPublishedContext: ClaudeSdkContextReading | null = null
+    private assistantContextCandidate: ClaudeSdkContextReading | null = null
     private turnMainModelId: string | null = null
     private pendingStream: { usage: InputUsage; modelId: string | null } | null = null
     private sawStreamStart = false
@@ -322,12 +321,14 @@ export class SDKToLogConverter {
                 }
                 this.clearTurnContextEvidence()
                 const resultUsageTelemetry = buildClaudeSdkResultUsageTelemetry(result, {
-                    contextUsedTokens: this.latestContext?.usedTokens,
+                    contextReading: this.latestContext,
                     contextModelId: modelId,
                     contextChanged: this.latestContext !== this.lastPublishedContext,
                 })
                 if (resultUsageTelemetry) {
-                    this.lastPublishedContext = this.latestContext
+                    if (resultUsageTelemetry.usage.context_used_tokens !== undefined) {
+                        this.lastPublishedContext = this.latestContext
+                    }
                     logMessage = {
                         ...baseFields,
                         type: 'assistant',

@@ -499,6 +499,51 @@ describe('SDKToLogConverter core conversion', () => {
       expect(logMessage).not.toHaveProperty('message.usage.context_used_tokens');
     });
 
+    it('keeps retained context off an unrelated result when there is no main-model event', () => {
+      const result: SDKResultMessage = {
+        type: 'result',
+        subtype: 'success',
+        num_turns: 1,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        total_cost_usd: 0.01,
+        duration_ms: 100,
+        duration_api_ms: 90,
+        is_error: false,
+        session_id: 'result-session',
+      };
+      converter.observeMainStreamEvent({
+        type: 'message_start',
+        message: { model: 'claude-opus-5-6', usage: { input_tokens: 800_000 } },
+      });
+      converter.observeMainStreamEvent({ type: 'message_stop' });
+      converter.convert({
+        ...result,
+        modelUsage: { 'claude-opus-5-6': { contextWindow: 1_000_000 } },
+      });
+
+      for (const modelUsage of [{}, { contextWindow: 200_000 }]) {
+        const otherModelResult = converter.convert({
+          ...result,
+          modelUsage: { 'claude-haiku-4-5': modelUsage },
+        });
+        expect(otherModelResult).toMatchObject({
+          message: { model: 'claude-haiku-4-5', usage: { input_tokens: 10, output_tokens: 5 } },
+        });
+        expect(otherModelResult).not.toHaveProperty('message.usage.context_used_tokens');
+        expect(otherModelResult).not.toHaveProperty('message.usage.context_window_tokens');
+      }
+
+      converter.convert({
+        type: 'system', subtype: 'compact_boundary', compact_metadata: { post_tokens: 900 },
+      });
+      expect(converter.convert({
+        ...result,
+        modelUsage: { 'claude-opus-5-6[1m]': { contextWindow: 1_000_000 } },
+      })).toMatchObject({
+        message: { usage: { context_used_tokens: 900, context_window_tokens: 1_000_000 } },
+      });
+    });
+
     it('does not use result usage telemetry as the next conversation parent', () => {
       converter.convert({
         type: 'assistant',
