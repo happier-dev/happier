@@ -1720,7 +1720,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.create`
 
-**Create document** — Save a new document to your account.
+**Create document** — Save a new document to your account. Say in checks what you really tested on this version, each with its outcome.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -1733,6 +1733,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactId` (json): Artifact id
 - `owner` (json): Owner
 - `header` (json, required): Header
+- `checks` (json): Checks
 - `body` (json): Body
 - `visualSnapshot` (json): Visual snapshot
 - `uploadPath` (json): Upload path
@@ -2244,7 +2245,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.publish_from_file`
 
-**Save a file as a document** — Turn a file on a machine into a document in your account.
+**Save a file as a document** — Turn a file on a machine into a document in your account. Say in checks what you really tested on this version, each with its outcome.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -2260,6 +2261,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `entrypoint` (text): Entrypoint
 - `mime` (text): Mime
 - `kind` (text): Kind
+- `checks` (json): Checks
 - `requestedCapabilities` (json): Requested capabilities
 - `expectedSha256` (text): Expected sha256
 
@@ -2310,7 +2312,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.update`
 
-**Update document** — Save a new version of a document. Earlier versions are kept.
+**Update document** — Save a new version of a document. Earlier versions are kept. Say in checks what you really tested on this version, each with its outcome.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -2323,6 +2325,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactId` (json, required): Artifact id
 - `expectedRevision` (json, required): Expected revision
 - `header` (json, required): Header
+- `checks` (json): Checks
 - `body` (json): Body
 - `restoredFromBodyVersion` (json): Restored from body version
 - `uploadPath` (json): Upload path

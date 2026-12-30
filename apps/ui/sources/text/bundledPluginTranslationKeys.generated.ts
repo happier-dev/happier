@@ -726,7 +726,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.activityLabel'
     | 'plugins.azureDevops.ui.activityUnavailable'
     | 'plugins.azureDevops.ui.buildValidationsLabel'
-    | 'plugins.azureDevops.ui.commitsRead'
     | 'plugins.azureDevops.ui.comparingIteration'
     | 'plugins.azureDevops.ui.copyValue'
     | 'plugins.azureDevops.ui.fact.autoComplete'
@@ -739,7 +738,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.files.folder'
     | 'plugins.azureDevops.ui.files.renamed'
     | 'plugins.azureDevops.ui.filesLabel'
-    | 'plugins.azureDevops.ui.filesRead'
     | 'plugins.azureDevops.ui.filesUnavailable'
     | 'plugins.azureDevops.ui.invalidInput'
     | 'plugins.azureDevops.ui.invalidInput.description'
@@ -877,7 +875,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.threadReplyRow'
     | 'plugins.azureDevops.ui.threadStatusRow'
     | 'plugins.azureDevops.ui.threadsLabel'
-    | 'plugins.azureDevops.ui.threadsShown'
     | 'plugins.azureDevops.ui.threadsUnavailable'
     | 'plugins.azureDevops.ui.value.completionUnknown'
     | 'plugins.azureDevops.ui.value.none'
@@ -896,22 +893,18 @@ export type BundledPluginTranslationKey =
     | 'plugins.bitbucket.ui.activityLabel'
     | 'plugins.bitbucket.ui.activityUnavailable'
     | 'plugins.bitbucket.ui.allBuilds'
-    | 'plugins.bitbucket.ui.buildStatusesRead'
     | 'plugins.bitbucket.ui.buildsLabel'
     | 'plugins.bitbucket.ui.buildsTruncated.description'
     | 'plugins.bitbucket.ui.buildsUnavailable'
     | 'plugins.bitbucket.ui.commentDeleted'
     | 'plugins.bitbucket.ui.commentsLabel'
-    | 'plugins.bitbucket.ui.commentsRead'
     | 'plugins.bitbucket.ui.commentsUnavailable'
     | 'plugins.bitbucket.ui.description'
     | 'plugins.bitbucket.ui.detailLabel'
-    | 'plugins.bitbucket.ui.diffFilesRead'
     | 'plugins.bitbucket.ui.diffTooLarge'
     | 'plugins.bitbucket.ui.diffTooLarge.description'
     | 'plugins.bitbucket.ui.diffUnavailable'
     | 'plugins.bitbucket.ui.edited'
-    | 'plugins.bitbucket.ui.entriesRead'
     | 'plugins.bitbucket.ui.facts'
     | 'plugins.bitbucket.ui.field.author'
     | 'plugins.bitbucket.ui.field.comments'
@@ -11904,6 +11897,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.addPhase'
     | 'plugins.triage.tasks.job.addTask'
     | 'plugins.triage.tasks.job.answer'
+    | 'plugins.triage.tasks.job.begins'
     | 'plugins.triage.tasks.job.canStart'
     | 'plugins.triage.tasks.job.cancel'
     | 'plugins.triage.tasks.job.canceled'
@@ -13163,7 +13157,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.activityLabel",
   "plugins.azureDevops.ui.activityUnavailable",
   "plugins.azureDevops.ui.buildValidationsLabel",
-  "plugins.azureDevops.ui.commitsRead",
   "plugins.azureDevops.ui.comparingIteration",
   "plugins.azureDevops.ui.copyValue",
   "plugins.azureDevops.ui.fact.autoComplete",
@@ -13176,7 +13169,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.files.folder",
   "plugins.azureDevops.ui.files.renamed",
   "plugins.azureDevops.ui.filesLabel",
-  "plugins.azureDevops.ui.filesRead",
   "plugins.azureDevops.ui.filesUnavailable",
   "plugins.azureDevops.ui.invalidInput",
   "plugins.azureDevops.ui.invalidInput.description",
@@ -13314,7 +13306,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.threadReplyRow",
   "plugins.azureDevops.ui.threadStatusRow",
   "plugins.azureDevops.ui.threadsLabel",
-  "plugins.azureDevops.ui.threadsShown",
   "plugins.azureDevops.ui.threadsUnavailable",
   "plugins.azureDevops.ui.value.completionUnknown",
   "plugins.azureDevops.ui.value.none",
@@ -13333,22 +13324,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.bitbucket.ui.activityLabel",
   "plugins.bitbucket.ui.activityUnavailable",
   "plugins.bitbucket.ui.allBuilds",
-  "plugins.bitbucket.ui.buildStatusesRead",
   "plugins.bitbucket.ui.buildsLabel",
   "plugins.bitbucket.ui.buildsTruncated.description",
   "plugins.bitbucket.ui.buildsUnavailable",
   "plugins.bitbucket.ui.commentDeleted",
   "plugins.bitbucket.ui.commentsLabel",
-  "plugins.bitbucket.ui.commentsRead",
   "plugins.bitbucket.ui.commentsUnavailable",
   "plugins.bitbucket.ui.description",
   "plugins.bitbucket.ui.detailLabel",
-  "plugins.bitbucket.ui.diffFilesRead",
   "plugins.bitbucket.ui.diffTooLarge",
   "plugins.bitbucket.ui.diffTooLarge.description",
   "plugins.bitbucket.ui.diffUnavailable",
   "plugins.bitbucket.ui.edited",
-  "plugins.bitbucket.ui.entriesRead",
   "plugins.bitbucket.ui.facts",
   "plugins.bitbucket.ui.field.author",
   "plugins.bitbucket.ui.field.comments",
@@ -24341,6 +24328,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.addPhase",
   "plugins.triage.tasks.job.addTask",
   "plugins.triage.tasks.job.answer",
+  "plugins.triage.tasks.job.begins",
   "plugins.triage.tasks.job.canStart",
   "plugins.triage.tasks.job.cancel",
   "plugins.triage.tasks.job.canceled",
