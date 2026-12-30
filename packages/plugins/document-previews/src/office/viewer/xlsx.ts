@@ -9,6 +9,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { OfficePlace } from '../address.js';
 import { exportXlsxRows, xlsxRowLabel, xlsxTyping } from '../typing/xlsx.js';
 import type { CreateOfficeAdapter, OfficeMark, OfficeParts, OfficeSelection } from './adapter.js';
+import { createXlsxCorners } from './xlsxCorners.js';
 import { chartOrigin, readXlsxChartsBefore, readXlsxDrawnExtent, type XlsxChartBefore } from './xlsxChartBars.js';
 
 type Cells = NonNullable<NonNullable<XlsxPluginSelection>['cells']>;
@@ -97,6 +98,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     /** Per sheet, how tall the columns of its charts were before the change that waits. */
     let charts: ReadonlyMap<string, readonly XlsxChartBefore[]> = new Map();
     let disposed = false;
+    let pulling = false;
     // The viewer always holds a selection, its own first cell included. It counts once a person points or types in the grid.
     let pointed = false;
     const setPointed = (value: boolean) => { pointed = value; container.toggleAttribute('data-pointed', value); };
@@ -162,7 +164,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     }
 
     function publishSelection() {
-        selection = selectionGeometry && { ...selectionGeometry, ...(selectionCells ? { cells: selectionCells } : {}) };
+        // The bar over the lower rows steps aside while a corner is pulled.
+        selection = pulling ? null : selectionGeometry && { ...selectionGeometry, ...(selectionCells ? { cells: selectionCells } : {}) };
         for (const listener of selectionListeners) listener(selection);
     }
 
@@ -215,6 +218,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 ...(sheet.kind && sheet.kind !== 'worksheet' ? { readOnlyReason: 'unsupported-sheet' } : {}),
             };
         }
+        corners.show(next && native?.cells ? { sheetId: native.sheetId, range: bounds(native.cells) } : null);
         const range = pointed ? native?.cells : undefined;
         const key = range ? JSON.stringify([index, rangeAddress(range), ctx.snapshot.version]) : undefined;
         const changed = key !== selectionKey;
@@ -239,6 +243,27 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     }
 
     let pendingSelection: string | undefined;
+
+    const corners = createXlsxCorners({
+        frame() {
+            // The overlay only marks where the cells begin; the scrolling element says where the visible ones end.
+            const cells = container.querySelector(overlaySelector)?.getBoundingClientRect();
+            const scroll = container.querySelector(scrollSelector);
+            if (!cells || !scroll) return undefined;
+            const seen = scroll.getBoundingClientRect();
+            return new DOMRect(cells.left, cells.top, seen.left + scroll.clientWidth - cells.left, seen.top + scroll.clientHeight - cells.top);
+        },
+        cellAt: (x, y) => context?.geometry?.getPositionAtPoint?.(x, y) ?? null,
+        async select(sheetId, pulled, still) {
+            const sheet = sheets.find(sheet => sheet.sheetId === sheetId);
+            // The engine reveals the anchor: the corner under the finger, never the one that stays.
+            if (sheet) await navigate(sheet, { anchor: pulled, focus: still });
+        },
+        onPulling(value) {
+            pulling = value;
+            publishSelection();
+        },
+    });
 
     function Overlay({ geometry }: { geometry: XlsxPluginGeometry }) {
         const { zoom, sheetId } = geometry.layout;
@@ -266,7 +291,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             }, mark.kind === 'change' ? createElement('s', null, mark.beforeText ?? String(mark.before ?? '')) : null,
             // An asked cell keeps its own words; only its ground is tinted.
             mark.kind === 'asked' ? null : createElement('b', null, mark.afterText ?? String(mark.after ?? '')));
-        })];
+        }), createElement(corners.Corners, { key: 'corners', geometry })];
     }
 
     async function navigate(sheet: Sheet, cells?: Cells, focus = false) {
@@ -337,6 +362,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         resize.disconnect();
         edition?.abort();
         typing.dispose();
+        corners.dispose();
         const mounted = root;
         root = undefined;
         api = undefined;

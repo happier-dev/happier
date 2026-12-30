@@ -36,8 +36,13 @@
 .office-viewer :is([data-testid="xlsx-selection"], [data-testid="xlsx-active-cell"]) {
     box-shadow: inset 0 0 0 2px var(--o-pick) !important; border-radius: 2px; background: color-mix(in srgb, var(--o-pick) 9%, transparent) !important;
 }
-.office-viewer :is([data-testid="xlsx-selection"], [data-testid="xlsx-active-cell"])::after {
-    content: ''; position: absolute; right: -4px; bottom: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--o-pick); box-shadow: 0 0 0 2px #fff;
+/* The corners pull the selection wider or narrower. Under a finger both show, and each can be taken within 44 px. */
+.office-xlsx-corner { --o-grab: 14px; --o-dot: 9px; position: absolute; box-sizing: border-box; width: var(--o-grab); height: var(--o-grab); margin: calc(var(--o-grab) / -2) 0 0 calc(var(--o-grab) / -2); pointer-events: auto; touch-action: none; cursor: crosshair; }
+.office-xlsx-corner::after { content: ''; position: absolute; inset: calc((100% - var(--o-dot)) / 2); border-radius: 50%; background: var(--o-pick); box-shadow: 0 0 0 2px #fff; }
+.office-xlsx-corner[data-corner=start] { display: none; }
+@media (pointer: coarse) {
+    .office-xlsx-corner { --o-grab: 44px; --o-dot: 14px; }
+    .office-xlsx-corner[data-corner=start] { display: block; }
 }
 .office-viewer :is([data-testid="xlsx-selection-fill"], [data-testid="xlsx-header-underline"]) { background: transparent !important; }
 /* The viewer always holds a selection, its first cell included; it shows once somebody points. One frame is enough for several cells. */
