@@ -140,7 +140,7 @@ describe('createElevenLabsSdkConnection', () => {
     } finally {
       abort.abort();
       await connection.close({ code: 'user_stop' });
-      await runtime.dispose();
+      await runtime.dispose?.();
       vi.unstubAllGlobals();
     }
   });
@@ -271,7 +271,7 @@ describe('createElevenLabsSdkConnection', () => {
       expect(failures).toEqual(['voice_tool_result_delivery_unrecoverable']);
     } finally {
       await controller.stop();
-      await runtime.dispose();
+      await runtime.dispose?.();
       consoleError.mockRestore();
     }
   });
@@ -306,7 +306,7 @@ describe('createElevenLabsSdkConnection', () => {
       expect(runtime.protocol.decodeControl(failure)).toEqual([{ type: 'provider_error', terminal: true,
         code: 'voice_service_unavailable', failureCause: cause }]);
       expect(JSON.stringify(failure)).not.toContain('private-vendor');
-      await runtime.dispose();
+      await runtime.dispose?.();
     } finally {
       await connection.close({ code: 'user_stop' });
     }
@@ -493,8 +493,8 @@ describe('createElevenLabsSdkConnection', () => {
           endSession: async () => {},
           setMicMuted,
           setVolume,
-        } as unknown as Awaited<ReturnType<typeof import('@elevenlabs/client').Conversation.startSession>>) },
-      }),
+        }) },
+      }) as unknown as Pick<typeof import('@elevenlabs/client'), 'Conversation'>,
     });
     handle.setOutputVolume(0.18);
     const connection = createElevenLabsSdkConnection({

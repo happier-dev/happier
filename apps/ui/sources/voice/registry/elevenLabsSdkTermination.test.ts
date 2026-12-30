@@ -59,7 +59,7 @@ describe('ElevenLabs SDK terminal session callbacks', () => {
     'surfaces %s termination before any turn without automatically starting another conversation', async (termination) => {
       const { RoomEvent, ConnectionState, DisconnectReason } = await import('livekit-client');
       const runtime = createElevenLabsVoiceProviderRuntime({ loadConversationSdk: () => import('@elevenlabs/client') });
-      type Failure = Parameters<Parameters<CreateVoiceConversationController>[0]['machine']['failed']>[0];
+      type Failure = Parameters<Parameters<typeof createVoiceConversationController>[0]['machine']['failed']>[0];
       const failures: Failure[] = [];
       const inputs: string[] = [];
       const connections: Array<ReturnType<typeof createElevenLabsSdkConnection>> = [];
@@ -168,7 +168,7 @@ describe('ElevenLabs SDK terminal session callbacks', () => {
         network.terminateDuringStart = false;
         network.unavailableDuringStart = false;
         await controller.stop();
-        await runtime.dispose();
+        await runtime.dispose?.();
         consoleError.mockRestore();
       }
     },
