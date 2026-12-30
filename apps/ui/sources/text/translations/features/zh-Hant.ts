@@ -25194,7 +25194,7 @@ const zhHant: WorkflowsDestinationTranslations = {
         withdrawApprovalFailed: "無法撤回核准",
         reviewFile: "審查檔案",
         approveFile: "核准檔案",
-        approveFileNote: "之後此版本可以自動啟動。如果檔案變更，會再次詢問。",
+        approveFileNote: "之後此版本可以自動啟動，並直接執行各個步驟而不再詢問。如果檔案變更，會再次詢問。",
         scheduleRestricted: "你不在時，這台電腦無法替你啟動該檔案。請在你自己的電腦上開啟該檔案。",
         commit: "提交",
     },

@@ -25173,7 +25173,7 @@ const zhHans: WorkflowsDestinationTranslations = {
         withdrawApprovalFailed: "无法撤回批准",
         reviewFile: "审核文件",
         approveFile: "批准文件",
-        approveFileNote: "之后此版本可以自动启动。如果文件更改，会再次询问。",
+        approveFileNote: "之后此版本可以自动启动，并直接执行各个步骤而不再询问。如果文件更改，会再次询问。",
         scheduleRestricted: "你不在时，这台电脑无法替你启动该文件。请在你自己的电脑上打开该文件。",
         commit: "提交",
     },

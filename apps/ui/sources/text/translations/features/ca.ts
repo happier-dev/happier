@@ -25314,7 +25314,7 @@ const ca: WorkflowsDestinationTranslations = {
         withdrawApprovalFailed: "No s’ha pogut retirar l’aprovació",
         reviewFile: "Revisa el fitxer",
         approveFile: "Aprova el fitxer",
-        approveFileNote: "Aleshores aquesta versió es pot iniciar tota sola. Si el fitxer canvia, ho torna a preguntar.",
+        approveFileNote: "Aleshores aquesta versió es pot iniciar tota sola i executar els seus passos sense preguntar. Si el fitxer canvia, ho torna a preguntar.",
         scheduleRestricted: "Aquest ordinador no pot iniciar el fitxer per tu quan no hi ets. Obre el fitxer en un dels teus ordinadors.",
         commit: "Commit",
     },

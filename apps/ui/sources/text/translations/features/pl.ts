@@ -25325,7 +25325,7 @@ const pl: WorkflowsDestinationTranslations = {
         withdrawApprovalFailed: "Nie udało się cofnąć zatwierdzenia",
         reviewFile: "Sprawdź plik",
         approveFile: "Zatwierdź plik",
-        approveFileNote: "Ta wersja będzie mogła uruchamiać się sama. Jeśli plik się zmieni, zapyta ponownie.",
+        approveFileNote: "Ta wersja będzie mogła uruchamiać się sama i wykonywać swoje kroki bez pytania. Jeśli plik się zmieni, zapyta ponownie.",
         scheduleRestricted: "Ten komputer nie może uruchomić pliku za Ciebie pod Twoją nieobecność. Otwórz plik na jednym ze swoich komputerów.",
         commit: "Commit",
     },

@@ -25233,7 +25233,7 @@ const ja: WorkflowsDestinationTranslations = {
         withdrawApprovalFailed: "承認を取り消せませんでした",
         reviewFile: "ファイルを確認",
         approveFile: "ファイルを承認",
-        approveFileNote: "このバージョンが自動で開始できるようになります。ファイルが変更されると、もう一度確認します。",
+        approveFileNote: "このバージョンは自動で開始し、確認なしで各ステップを実行できるようになります。ファイルが変更されると、もう一度確認します。",
         scheduleRestricted: "このコンピューターは、あなたがいない間にファイルを開始できません。ご自分のコンピューターでファイルを開いてください。",
         commit: "コミット",
     },

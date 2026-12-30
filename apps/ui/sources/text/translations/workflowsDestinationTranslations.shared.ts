@@ -41,7 +41,7 @@ export const en = {
         withdrawApprovalFailed: "The approval couldn’t be withdrawn",
         reviewFile: "Review file",
         approveFile: "Approve file",
-        approveFileNote: "This version can then start by itself. If the file changes, it asks again.",
+        approveFileNote: "This version can then start by itself and run its steps without asking. If the file changes, it asks again.",
         scheduleRestricted: "This computer can’t start the file for you while you’re away. Open the file on one of your own computers.",
         commit: "Commit",
     },

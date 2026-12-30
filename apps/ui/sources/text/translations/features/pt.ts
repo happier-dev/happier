@@ -25282,7 +25282,7 @@ const pt: WorkflowsDestinationTranslations = {
         withdrawApprovalFailed: "Não foi possível retirar a aprovação",
         reviewFile: "Revisar arquivo",
         approveFile: "Aprovar arquivo",
-        approveFileNote: "Esta versão poderá iniciar sozinha. Se o arquivo mudar, ele perguntará de novo.",
+        approveFileNote: "Esta versão poderá iniciar sozinha e executar suas etapas sem perguntar. Se o arquivo mudar, ele perguntará de novo.",
         scheduleRestricted: "Este computador não pode iniciar o arquivo por você enquanto você está fora. Abra o arquivo em um dos seus computadores.",
         commit: "Commit",
     },

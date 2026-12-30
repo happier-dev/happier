@@ -24805,7 +24805,7 @@ const de: WorkflowsDestinationTranslations = {
         withdrawApprovalFailed: "Die Freigabe konnte nicht zurückgezogen werden",
         reviewFile: "Datei prüfen",
         approveFile: "Datei freigeben",
-        approveFileNote: "Diese Version kann dann von selbst starten. Wenn sich die Datei ändert, wird erneut gefragt.",
+        approveFileNote: "Diese Version kann dann von selbst starten und ihre Schritte ohne Nachfrage ausführen. Wenn sich die Datei ändert, wird erneut gefragt.",
         scheduleRestricted: "Dieser Computer kann die Datei nicht für dich starten, während du weg bist. Öffne die Datei auf einem deiner eigenen Computer.",
         commit: "Commit",
     },
