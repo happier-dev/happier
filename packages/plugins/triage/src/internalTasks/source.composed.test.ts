@@ -567,6 +567,19 @@ describe('registered internal Happier task source', () => {
       expect(detail.snapshot).not.toHaveProperty('assigneeLabel');
     }, { status: 'ok', scope, todos: [todo], undoneOrder: [todo.id], completedOrder: [] });
   });
+  it('keeps the responsible person visible when a Session takes the Task', async () => {
+    const todo = { ...predecessor, state: 'started', owner: scope.accountId,
+      assignee: { kind: 'session', sessionId: 'work-session' } };
+    await withSource(async kit => {
+      const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
+        v: 1, instance, page: { kind: 'initial', limit: 20 },
+      }));
+      expect(scan).toMatchObject({ kind: 'complete', observations: [{ viewer: { involvement: ['assignee'] } }] });
+      const detail = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
+      expect(detail).toMatchObject({ kind: 'present', taskFields: { assigneeIds: [scope.accountId] },
+        detailData: { assignedAgent: { sessionId: 'work-session' } } });
+    }, { status: 'ok', scope, todos: [todo], undoneOrder: [todo.id], completedOrder: [] });
+  });
   it('surfaces a known task CAS conflict once without automatically replaying the edit', async () => {
     let stored = { ...predecessor };
     let version = 1;

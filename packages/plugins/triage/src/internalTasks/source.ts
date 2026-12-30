@@ -59,7 +59,7 @@ export function internalTaskStateV1(state: Task['state']): InternalTaskStatePres
 
 function ownerOf(task: Task, list: Pick<TaskList, 'scope'>): string { return task.ownerAccountId ?? list.scope.accountId; }
 function personAssigneeOf(task: Task): string | undefined {
-  return task.assignee === undefined ? task.owner : task.assignee.kind === 'person' ? task.assignee.accountId : undefined;
+  return task.owner ?? (task.assignee?.kind === 'person' ? task.assignee.accountId : undefined);
 }
 function taskKey(id: string, ownerAccountId: string): string { return JSON.stringify([ownerAccountId, id]); }
 function taskRef(id: string, ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {
