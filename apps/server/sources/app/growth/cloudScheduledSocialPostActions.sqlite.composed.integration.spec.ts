@@ -259,8 +259,10 @@ it.each([
                 invokeContributedAction: unexpected,
             });
             const localPosts = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
-            const localId = operation === 'publish' ? SOCIAL_ACTIONS.publish
-                : editing ? SOCIAL_ACTIONS.scheduledUpdate : SOCIAL_ACTIONS.scheduledCancel;
+            // Legacy saved posts enter the Computer handler after the Account Action has chosen placement.
+            const computerAction = operation === 'publish' || editing;
+            const localId = operation === 'publish' ? SOCIAL_ACTIONS.publishOnComputer
+                : editing ? SOCIAL_ACTIONS.scheduledUpdateOnComputer : SOCIAL_ACTIONS.scheduledCancel;
             const declaration = social.manifest.contributes.actions.find(action => action.id === localId);
             if (!declaration) throw new Error('Expected the Social Action declaration');
             const input = { scheduledPostId, ...(operation === 'publish' ? { parts }
@@ -272,7 +274,7 @@ it.each([
             const occurrenceId = createPluginRuntimeOccurrenceId(social.manifest.id);
             const runtime = createExternalActionRuntime('global', social.manifest.id, undefined, undefined, undefined,
                 undefined, owners, 'writesRemote', undefined, {
-                    localId, occurrenceId, surfaces: ['ui', 'agent', 'mcp', 'plugin'],
+                    localId, occurrenceId, surfaces: computerAction ? ['plugin'] : ['ui', 'agent', 'mcp', 'plugin'],
                     placementBindings: ['detailsPanel'], confirmation: declaration.confirmation, inputSchema: declaration.inputSchema,
                     ...('confirmationWhen' in declaration ? { confirmationWhen: declaration.confirmationWhen } : {}),
                     run: async (actionInput, context) => {
@@ -286,7 +288,7 @@ it.each([
                                 }) } }),
                             },
                         } } as typeof context;
-                        if (operation === 'publish') return social.actions[SOCIAL_ACTIONS.publish].run(social.actions[SOCIAL_ACTIONS.publish].inputSchema.parse(actionInput), fixtureContext);
+                        if (operation === 'publish') return social.actions[SOCIAL_ACTIONS.publishOnComputer].run(social.actions[SOCIAL_ACTIONS.publishOnComputer].inputSchema.parse(actionInput), fixtureContext);
                         const readQueue = async () => {
                             const page = await listScheduled({ cursor: 'cloud:' }, fixtureContext) as unknown as { items: HistoryRow[] };
                             return projectSocialQueue({ accounts: [connectedAccount, secondAccount].map(({ accountId, service }) => ({
@@ -300,8 +302,8 @@ it.each([
                         if (checkQueue) loadedQueue = await readQueue();
                         armed = true;
                         try {
-                            if (editing) return await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run(
-                                social.actions[SOCIAL_ACTIONS.scheduledUpdate].inputSchema.parse(actionInput), fixtureContext);
+                            if (editing) return await social.actions[SOCIAL_ACTIONS.scheduledUpdateOnComputer].run(
+                                social.actions[SOCIAL_ACTIONS.scheduledUpdateOnComputer].inputSchema.parse(actionInput), fixtureContext);
                             const result = await social.actions[SOCIAL_ACTIONS.scheduledCancel].run(
                                 social.actions[SOCIAL_ACTIONS.scheduledCancel].inputSchema.parse(actionInput), fixtureContext);
                             if (secondId) {
@@ -367,7 +369,9 @@ it.each([
             const result = await (async () => {
                 if (!heldAction) return executeContributedAction({
                     runtimeRegistry: runtime, actionId: `${social.manifest.id}/${localId}`, input,
-                    actionsSettings: settings, context: { surface, invocationSurface: surface }, approvalContext,
+                    actionsSettings: settings, context: { surface, invocationSurface: surface,
+                        ...(computerAction ? { admittedPluginActionSurface: 'plugin' as const } : {}),
+                    }, approvalContext,
                     requestCurrentIntent: async request => {
                         questions.push(request.actionId);
                         return { status: 'approved', fingerprint: request.fingerprint };
