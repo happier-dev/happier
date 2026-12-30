@@ -441,7 +441,8 @@ type PropertyPillTrigger = Readonly<{
 
 /**
  * How one property reads as a pill: the person's face (`valueLeading`) or the property's glyph while unset leads;
- * set names with colours read as their dots and words; an unset value says itself in secondary ink. The same
+ * set names with colours read as their dots and words; an unset value says itself in secondary ink. All of them in
+ * the button label's own size, so a row of pills reads as one line. The same
  * `Menu`/`Popover` trigger the row uses, drawn as the compact control.
  */
 function readPropertyPill(
@@ -465,7 +466,7 @@ function readPropertyPill(
     triggerAppearance: 'control',
     ...(mark === undefined ? {} : { triggerMark: mark }),
     ...(names !== null ? { triggerContent: <PropertyNameChips {...names} presentation="inline" /> }
-      : toneOfValue === 'secondary' ? { triggerContent: <Text variant="label" tone="secondary" value={shown} numberOfLines={1} /> }
+      : toneOfValue === 'secondary' ? { triggerContent: <Text variant="body" emphasis="semiBold" tone="secondary" value={shown} numberOfLines={1} /> }
       : {}),
   };
 }
@@ -1034,7 +1035,7 @@ function PropertyNameChips(props: Readonly<{
         return inline
           ? <Row key={name} gap="xsmall" align="center">
             {tone === undefined ? null : <HappierStatusDot color={resolveHappierMarkColor(theme, tone)} />}
-            <Text variant="label" value={name} numberOfLines={1} />
+            <Text variant="body" emphasis="semiBold" value={name} numberOfLines={1} />
           </Row>
           : <Badge key={name} value={name} {...(tone === undefined ? {} : { dot: tone })} />;
       })}
