@@ -11,7 +11,7 @@ import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { createTeamInvitationForActorInTx } from "@/app/teams/invitations/invitationService";
 import { archiveTeamInTx } from "@/app/teams/lifecycle";
 import { removeTeamMemberForActorInTx, setTeamMemberRoleForActorInTx } from "@/app/teams/memberships/memberAdministration";
-import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
+import { admitTeamMemberInTx, approveWaitingTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -489,7 +489,9 @@ describe("Team seats and checkout (database integration)", () => {
         await expect(confirm()).resolves.toEqual({ ok: false, reason: "admission_unavailable" });
         await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_approval" });
         await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "active" } });
-        await db.teamSeatRequest.update({ where: { id: request.id }, data: { status: "pending_confirmation" } });
+        await expect(inTx(tx => approveWaitingTeamSeatRequestInTx(tx, {
+            teamId: team.id, requestId: request.id, status: "pending_approval", planSubscriptionId: subscription.id,
+        }))).resolves.toBe(true);
         const secondProviderRead = vi.fn(async () => Response.json({ items: [], pagination: { max_page: 1 } }));
         // The confirmation uses its supplied provider. A queued membership sync would use the default network client.
         vi.stubGlobal('fetch', secondProviderRead);
@@ -520,22 +522,28 @@ describe("Team seats and checkout (database integration)", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
         const request = await db.teamSeatRequest.create({ data: {
             teamId: team.id, accountId: member.id, requestedRole: "member",
-            historyAccess: "from_membership", status: "pending_confirmation",
+            historyAccess: "from_membership", status: "pending_approval",
         } });
+        const subscriptionId = "spare-seat-subscription";
+        await expect(inTx(tx => approveWaitingTeamSeatRequestInTx(tx, {
+            teamId: team.id, requestId: request.id, status: "pending_approval", planSubscriptionId: subscriptionId,
+        }))).resolves.toBe(true);
+        const changeTeamSubscriptionUnits = vi.fn();
         const env = { POLAR_ACCESS_TOKEN: "polar_oat_team_fixture", HAPPIER_PLANS__CONFIG: JSON.stringify({
             v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
             teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
         }) };
         await expect(confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar: {
             listSubscriptionsForTeam: async () => [{
-                id: "spare-seat-subscription", product_id: productId, status: "active", units: 2,
+                id: subscriptionId, product_id: productId, status: "active", units: 2,
                 recurring_interval: "month", current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
                 product: { metadata: { happier_kind: "team" } },
             }],
-            changeTeamSubscriptionUnits: async (_id, units) => ({ units }),
+            changeTeamSubscriptionUnits,
             resumeSubscription: vi.fn(),
             cancelSubscriptionAtPeriodEnd: vi.fn(),
         } })).resolves.toEqual({ ok: true, outcome: "confirmed" });
+        expect(changeTeamSubscriptionUnits).not.toHaveBeenCalled();
         expect(await db.accountChange.count({ where: { accountId: member.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID } })).toBe(1);
     });
 
