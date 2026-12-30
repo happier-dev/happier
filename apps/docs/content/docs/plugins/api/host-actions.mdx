@@ -1734,6 +1734,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `owner` (json): Owner
 - `header` (json, required): Header
 - `body` (json): Body
+- `visualSnapshot` (json): Visual snapshot
 - `uploadPath` (json): Upload path
 - `mime` (json): Mime
 - `uploadHandle` (json): Upload handle
@@ -16409,6 +16410,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `slug` (text, required): Slug
 - `reason` (text, required): Reason
+- `reviewedPublication` (json, required): Reviewed publication
 
 ## `operator.community_index.listing.verification.revoke`
 
@@ -16453,6 +16455,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `reportId` (text): Report id
+- `slug` (text): Slug
 - `compareVersion` (text): Compare version
 
 ## `paths.list_recent`
@@ -33268,6 +33271,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (json, required): Expected revision
 - `latestVersion` (text, required): Latest version
 - `mode` (select, required): Mode
+- `setup` (json): Setup
 
 ## `workflow.store.updates.check`
 
