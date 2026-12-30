@@ -5566,6 +5566,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.office.approvalCell": "セル",
   "plugins.documentPreviews.office.approvalDescription": "画像の説明",
   "plugins.documentPreviews.office.approvalFile": "ファイル",
+  "plugins.documentPreviews.office.approvalNow": "現在の値",
   "plugins.documentPreviews.office.approvalPicture": "新しい画像",
   "plugins.documentPreviews.office.approvalPlace": "場所",
   "plugins.documentPreviews.office.approvalReplaces": "置き換える文",

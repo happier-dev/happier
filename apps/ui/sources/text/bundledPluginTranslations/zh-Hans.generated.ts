@@ -5566,6 +5566,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.office.approvalCell": "单元格",
   "plugins.documentPreviews.office.approvalDescription": "图片说明",
   "plugins.documentPreviews.office.approvalFile": "文件",
+  "plugins.documentPreviews.office.approvalNow": "当前值",
   "plugins.documentPreviews.office.approvalPicture": "新图片",
   "plugins.documentPreviews.office.approvalPlace": "位置",
   "plugins.documentPreviews.office.approvalReplaces": "替换",

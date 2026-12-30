@@ -5566,6 +5566,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.office.approvalCell": "Celda",
   "plugins.documentPreviews.office.approvalDescription": "Descripción de la imagen",
   "plugins.documentPreviews.office.approvalFile": "Archivo",
+  "plugins.documentPreviews.office.approvalNow": "Ahora",
   "plugins.documentPreviews.office.approvalPicture": "Imagen nueva",
   "plugins.documentPreviews.office.approvalPlace": "Lugar",
   "plugins.documentPreviews.office.approvalReplaces": "Sustituye",

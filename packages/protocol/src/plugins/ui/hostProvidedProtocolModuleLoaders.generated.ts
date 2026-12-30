@@ -770,6 +770,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/agents/claude/sessionRetention': () => require('@happier-dev/protocol/agents/claude/sessionRetention'),
     '@happier-dev/protocol/agents/claude/settings-policy': () => require('@happier-dev/protocol/agents/claude/settings-policy'),
     '@happier-dev/protocol/agents/claude/settingsPolicy': () => require('@happier-dev/protocol/agents/claude/settingsPolicy'),
+    '@happier-dev/protocol/agents/claude/shellRows': () => require('@happier-dev/protocol/agents/claude/shellRows'),
     '@happier-dev/protocol/agents/cliProgram': () => require('@happier-dev/protocol/agents/cliProgram'),
     '@happier-dev/protocol/agents/codex/native-home-policy': () => require('@happier-dev/protocol/agents/codex/native-home-policy'),
     '@happier-dev/protocol/agents/codex/nativeHomePolicy': () => require('@happier-dev/protocol/agents/codex/nativeHomePolicy'),
