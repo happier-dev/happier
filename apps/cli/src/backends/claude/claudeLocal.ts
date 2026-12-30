@@ -16,7 +16,7 @@ import { attachProcessSignalForwardingToChild } from '@/agent/runtime/signalForw
 import { claudeCheckSession } from "./utils/claudeCheckSession";
 import { claudeFindLastSession } from "./utils/claudeFindLastSession";
 import { getProjectPath } from "./utils/path";
-import { getClaudeSystemPrompt } from "./utils/systemPrompt";
+import { getClaudeFallbackSystemPrompt } from "./utils/systemPrompt";
 import { restoreStdinBestEffort } from "@/ui/ink/restoreStdinBestEffort";
 import { isClaudeCliJavaScriptFile, resolveClaudeCliPath } from "./utils/resolveClaudeCliPath";
 import { prepareClaudeSubprocessEnv } from "@/backends/claude/spawn/buildClaudeSubprocessEnv";
@@ -27,7 +27,6 @@ import { buildMissingJavaScriptRuntimeMessage } from "@/runtime/js/buildMissingJ
 import { isEmbeddedBunBundlePath } from "@/runtime/js/isEmbeddedBunBundlePath";
 import { resolveWindowsCommandInvocation, type CommandInvocation } from '@happier-dev/cli-common/process';
 import { resolveCliRuntimeAssetPath } from '@/runtime/assets/resolveCliRuntimeAssetPath';
-import { HAPPIER_BASE_SYSTEM_PROMPT_V1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { isNativeProcessExited, isProviderInLauncher } from '../../../scripts/native_process_exit.cjs';
 import { logClaudeRuntimeAuthEnvDiagnostic } from './spawn/logClaudeRuntimeAuthEnvDiagnostic';
@@ -280,12 +279,7 @@ export async function claudeLocal(opts: {
             // A valueless --resume stays with Claude so its picker can open.
 
             const systemPromptText = typeof opts.systemPromptText === 'string' ? opts.systemPromptText.trim() : '';
-            const fallbackPrompt = (() => {
-                const providerBlocks = getClaudeSystemPrompt();
-                const base = HAPPIER_BASE_SYSTEM_PROMPT_V1;
-                return providerBlocks.trim().length > 0 ? `${base}\n\n${providerBlocks}` : base;
-            })();
-            args.push('--append-system-prompt', systemPromptText || fallbackPrompt);
+            args.push('--append-system-prompt', systemPromptText || getClaudeFallbackSystemPrompt());
 
             // Claude CLI treats the first non-flag token as the prompt. If a positional prompt
             // is provided before later flags, those flags can be mis-parsed as prompt text.

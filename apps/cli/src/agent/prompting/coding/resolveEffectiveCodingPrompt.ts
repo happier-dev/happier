@@ -13,7 +13,7 @@ import {
   resolveCliPromptStackSystemAppendBlocks,
   type PromptArtifactRecord,
 } from '@/agent/promptLibrary/resolveCliPromptStackSystemAppendBlocks';
-import { isAskUserQuestionToolAvailable, resolveCodingProviderBehaviorBlocks } from './providerPromptBehaviorRegistry';
+import { resolveCodingProviderNativeQuestionTool, resolveCodingProviderBehaviorBlocks } from './providerPromptBehaviorRegistry';
 import { resolveCodingToolDeliveryBlocks } from './toolDeliveryPromptRegistry';
 import { resolveSessionCodingPromptSettings } from './resolveSessionCodingPromptSettings';
 
@@ -69,7 +69,7 @@ export async function resolveEffectiveCodingPromptPlan(
   const basePlan = buildCodingSessionPromptPlanBaseV1({
     settings: basePromptSettings,
     sessionMetadata: args.sessionMetadata,
-    askUserQuestionToolAvailable: isAskUserQuestionToolAvailable({ providerId: args.providerId, settings }),
+    nativeQuestionTool: resolveCodingProviderNativeQuestionTool(args.providerId),
     base: args.baseOverride === null ? '' : args.baseOverride,
     executionRunsFeatureEnabled: args.executionRunsFeatureEnabled === true,
     memoryRecallGuidanceEnabled,

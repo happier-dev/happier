@@ -101,11 +101,10 @@ describe('resolveEffectiveCodingPromptText', () => {
   });
 
   it.each([
-    { providerId: 'claude', responseOptions: 'agent', optionsBlock: false, questionTool: true },
+    { providerId: 'claude', responseOptions: 'agent', optionsBlock: true, questionTool: true },
     { providerId: 'codex', responseOptions: 'agent', optionsBlock: true, questionTool: false },
     { providerId: 'claude', responseOptions: 'disabled', optionsBlock: false, questionTool: false },
-    { providerId: 'codex', responseOptions: 'disabled', optionsBlock: false, questionTool: false },
-  ])('gives $providerId one way to ask with response options $responseOptions', async (scenario) => {
+  ])('resolves $providerId response guidance with response options $responseOptions', async (scenario) => {
     const prompt = await resolveEffectiveCodingPromptText({
       credentials: createCredentials(),
       settings: { codingPromptBehaviorV1: { responseOptions: scenario.responseOptions } },
@@ -115,25 +114,25 @@ describe('resolveEffectiveCodingPromptText', () => {
     });
     expect(prompt.includes('<options>')).toBe(scenario.optionsBlock);
     expect(prompt.includes('# Asking the user')).toBe(scenario.questionTool);
+    if (scenario.questionTool) {
+      expect(prompt).toMatch(/if .*AskUserQuestion.*available/i);
+      expect(prompt).toMatch(/optional next steps/i);
+      expect(prompt).not.toContain('Always prefer to use the options mode');
+    }
   });
 
-  it.each([
-    { tools: ['Read', 'Edit'], questionTool: false },
-    { tools: 'Read,Edit', questionTool: false },
-    { tools: [], questionTool: false },
-    { tools: ['Read', 'AskUserQuestion'], questionTool: true },
-    { tools: 'default', questionTool: true },
-    { tools: { type: 'preset', preset: 'claude_code' }, questionTool: true },
-  ])('keeps the options block when the Claude tool set $tools excludes the question tool', async ({ tools, questionTool }) => {
-    const prompt = await resolveEffectiveCodingPromptText({
+  it('leaves tool availability to the actual Claude runtime', async () => {
+    const input = {
       credentials: createCredentials(),
-      settings: { claudeRemoteAdvancedOptionsJson: JSON.stringify({ tools }) },
       profileId: null,
       providerId: 'claude',
       memoryRecallGuidanceEnabled: false,
-    });
-    expect(prompt.includes('# Asking the user')).toBe(questionTool);
-    expect(prompt.includes('<options>')).toBe(!questionTool);
+    };
+    const defaultPrompt = await resolveEffectiveCodingPromptText(input);
+    await expect(resolveEffectiveCodingPromptText({
+      ...input,
+      settings: { claudeRemoteAdvancedOptionsJson: JSON.stringify({ tools: [] }) },
+    })).resolves.toBe(defaultPrompt);
   });
 
   it('decrypts referenced prompt docs and caches artifact bodies across calls', async () => {
@@ -511,7 +510,7 @@ describe('resolveEffectiveCodingPromptText', () => {
 
     // Global default responseOptions is 'agent' => Claude gets its question-tool guidance.
     expect(out).toContain('# Asking the user');
-    expect(out).not.toContain('<options>');
+    expect(out).toContain('<options>');
   });
 
   it('applies a profile override that disables session title updates while leaving options at the global default', async () => {
@@ -542,6 +541,6 @@ describe('resolveEffectiveCodingPromptText', () => {
     // Override wins only for title; response options inherit the global default.
     expect(out).not.toContain('# Session title');
     expect(out).toContain('# Asking the user');
-    expect(out).not.toContain('<options>');
+    expect(out).toContain('<options>');
   });
 });
