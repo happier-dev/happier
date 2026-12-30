@@ -18,7 +18,7 @@ import { ExternalActionRequesterInvocationV1Schema, openExternalActionInvocation
 import { decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
     PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PluginCollectionForgetRequestV1Schema, PluginCollectionMutationRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingListRequestV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-telemetry/manifest';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -422,6 +422,13 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 return { body: { rows: [{ rowId: 'kept', revision, content: encoded.content, projection: encoded.projection }],
                     changeCursor: 3, writerContractRef } };
             } });
+            homes.answer(serverId, `POST ${PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.sharedWithMe}`, { select: raw => {
+                const body = PluginCollectionSharingListRequestV1Schema.parse(raw);
+                if (body.query && (body.limit !== undefined || body.cursor !== undefined)) {
+                    return { status: 400, body: { error: 'collection_query_invalid' } };
+                }
+                return { body: { resources: [], nextCursor: null, changeCursor: 3 } };
+            } });
             let answer: ((value: unknown) => Promise<unknown>) | undefined;
             const request = { computer: { machineId, installationId }, approvedAsk: true,
                 caller: { surface: 'agent', authority: 'account_automation',
@@ -436,6 +443,8 @@ describe("an encrypted person's saved Capture choice on another person's compute
             expect(answer).toBeTypeOf('function');
             await expect(answer!({ kind: 'query', pluginId, collectionId, query: { ...query, includeWriterContractRef: true } }))
                 .resolves.toEqual({ rows: [{ rowId: 'kept', revision, value }], changeCursor: 3, writerContractRef });
+            await expect(answer!({ kind: 'sharedWithMe', pluginId, collectionId, query: { query: { ...query, limit: 1 } } }))
+                .resolves.toMatchObject({ rows: [], changeCursor: 3 });
         });
 
         it('reads 50 large rows in order through successive carrier-sized pages', async () => {

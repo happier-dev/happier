@@ -262,7 +262,10 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
                 }
                 const { query: { query, ...selection } } = operation;
                 return await readCollectionPage(query?.limit ?? selection.limit ?? PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1,
-                    limit => collection.sharing.sharedWithMe({ ...selection, limit, ...(query ? { query: { ...query, limit } } : {}) }, { signal }));
+                    limit => collection.sharing.sharedWithMe(
+                        query ? { ...selection, query: { ...query, limit } } : { ...selection, limit },
+                        { signal },
+                    ));
             });
         }
         if (request.nativeAccountData) return [...queryCollections].map(([pluginId, queries]) => ({ pluginId, kv: [], queries }));
