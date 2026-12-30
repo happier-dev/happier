@@ -5539,6 +5539,7 @@ describe('SessionView (direct sessions)', () => {
     const now = Date.now();
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
+      accessLevel: 'owner', access: createSessionAccessFixture('owner', { approveRuntimePermissions: false }),
       currentStorageState: 'machine_only',
       active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
       latestTurnId: 'turn-1', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
