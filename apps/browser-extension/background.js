@@ -1149,11 +1149,14 @@ export function createExtensionController(chromeApi) {
           assertSessionTabGroupLifecycle(groups);
           pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
           if (error instanceof EndedTabAttachment || !tab) throw error;
-          await Promise.resolve()
-            .then(() => chromeApi.tabs.remove(tab.id))
-            .catch(() => {
-              // Cleanup never replaces the original attach/open failure.
-            });
+          // A Chrome setup call can fail after a drag-out or Cancel has already ended the attachment.
+          attachment.signal.throwIfAborted();
+          if (pausedTabs.has(tab.id)) throw new EndedTabAttachment('user_revoked');
+          try {
+            await chromeApi.tabs.remove(tab.id);
+          } catch {
+            // Cleanup never replaces the original attach/open failure.
+          }
           throw error;
         } finally {
           attachment.finish();

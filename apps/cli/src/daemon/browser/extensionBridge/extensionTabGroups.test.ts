@@ -1362,6 +1362,47 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it.each([
+    ['group naming', 'group_exit'],
+    ['debugger attachment', 'group_exit'],
+    ['inventory save', 'user_revoked'],
+  ] as const)('keeps a tab taken back during failed Open (%s)', async (step, reason) => {
+    const ext = await connectExtension();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const failSetup = async () => {
+      started.resolve();
+      await finish.promise;
+      throw new Error('Chrome refused setup');
+    };
+    if (step === 'group naming') ext.mock.chrome.tabGroups.update.mockImplementationOnce(failSetup);
+    if (step === 'debugger attachment') ext.mock.chrome.debugger.attach.mockImplementationOnce(failSetup);
+    if (step === 'inventory save') ext.mock.chrome.storage.session.set.mockImplementationOnce(failSetup);
+
+    try {
+      const opening = Promise.allSettled([ext.open()]);
+      await started.promise;
+      const [tab] = ext.mock.tabs.values();
+      if (reason === 'user_revoked') {
+        ext.mock.emitDebuggerDetach(tab!.id, 'canceled_by_user');
+      } else {
+        tab!.groupId = -1;
+        ext.mock.emitTabUpdated(tab!.id, { groupId: -1 });
+      }
+      finish.resolve();
+
+      const result = await opening;
+      expect(ext.mock.tabs.has(tab!.id)).toBe(true);
+      expect(ext.controller.getAttachedTabs().has(tab!.id)).toBe(false);
+      expect(result).toMatchObject([{ status: 'rejected', reason: { code: reason } }]);
+      if (reason === 'user_revoked') {
+        await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: identity.browserSessionId }))
+          .resolves.toEqual({ ok: true });
+        expect([...ext.controller.getAttachedTabs().keys()]).toEqual([tab!.id]);
+      }
+    } finally { finish.resolve(); ext.dispose(); }
+  });
+
   it('reader: ends Attach with group_exit when Chrome moves the tab during debugger setup', async () => {
     const ext = await connectExtension();
     const setup = Promise.withResolvers<void>();
