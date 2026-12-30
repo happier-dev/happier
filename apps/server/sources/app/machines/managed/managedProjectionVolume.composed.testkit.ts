@@ -1,4 +1,5 @@
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -34,6 +35,9 @@ interface QueryMeasurement {
 /** Observe real Prisma I/O; domain logic, query results and transaction options stay intact. */
 const pluginIdsOf = (rows: readonly unknown[]) => rows.flatMap(row =>
     row && typeof row === 'object' && 'pluginId' in row && typeof row.pluginId === 'string' ? [row.pluginId] : []);
+
+/** The operation being measured; a transaction that other work starts meanwhile isn't part of its cost. */
+const measuredOperation = new AsyncLocalStorage<readonly QueryMeasurement[]>();
 
 export async function measure<T>(phase: string, operation: () => Promise<T>) {
     const queries: QueryMeasurement[] = [];
@@ -72,17 +76,17 @@ export async function measure<T>(phase: string, operation: () => Promise<T>) {
     });
     const snapshot = prisma.withSqliteReadSnapshot;
     const snapshotObservation = vi.spyOn(prisma, 'withSqliteReadSnapshot').mockImplementation(
-        (read, options) => snapshot(tx => read(observe(tx)), options),
+        (read, options) => snapshot(tx => read(measuredOperation.getStore() === queries ? observe(tx) : tx), options),
     );
     db.$transaction = new Proxy(original, {
         apply(target, receiver, args) {
             const callback: unknown = args[0];
-            if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
+            if (typeof callback !== 'function' || measuredOperation.getStore() !== queries) return Reflect.apply(target, receiver, args);
             return Reflect.apply(target, receiver, [async (tx: Tx) => callback(observe(tx)), ...args.slice(1)]);
         },
     });
     try {
-        return { value: await operation(), queries };
+        return { value: await measuredOperation.run(queries, async () => await operation()), queries };
     } finally {
         db.$transaction = original;
         snapshotObservation.mockRestore();
