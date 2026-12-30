@@ -1,3 +1,4 @@
+import { resolveWorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -531,8 +532,9 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         const originRunId = ingress.localActionContext?.executionRunWorkflowRunId;
         // Native approval replay carries the admitted Workflow on the Action context.
         const reportWorkflowRunId = args.context.executionRunWorkflowRunId ?? originRunId;
+        const expectedReading = request.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 ? request.input.expectedReading : undefined;
         const acceptsScriptReport = request.actionId === 'projects.script.run' && request.input.selection.kind === 'named'
-            && (!reportWorkflowRunId || request.input.report?.kind === 'reading');
+            && ((!reportWorkflowRunId && !expectedReading) || request.input.report?.kind === 'reading');
         const selectedExecutionDeclaration = (definition: ProjectDefinitionInspectOutput['definition'] & Pick<ProjectDefinitionInspectOutput, 'effectiveDefinition'>) => {
             if (definition.document?.status === 'invalid') throw coded('invalid_manifest');
             const manifest = definition.effectiveDefinition?.effectiveManifest ?? definition.document?.manifest ?? null;
@@ -544,6 +546,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 ? request.input.selection.kind === 'named' ? named?.source : request.input.selection.source : undefined;
             if (request.actionId === 'projects.script.run' && !source) throw coded('project_script_not_found');
             const report = acceptsScriptReport ? named?.report : undefined;
+            if (expectedReading && !report) throw coded('missing_report');
             return projectNativeJsonValueForTransport({ purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec',
                 command: source ?? (request.actionId === 'projects.compute.exec' ? { executable: request.input.executable, argv: request.input.argv,
                     ...(computeEnv ? { env: computeEnv } : {}) } : undefined),
@@ -979,6 +982,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const namedScript = request.actionId === 'projects.script.run' && request.input.selection.kind === 'named'
                 ? plan.manifest?.scripts?.[request.input.selection.name] : undefined;
             const report = acceptsScriptReport ? namedScript?.report : undefined;
+            if (expectedReading && !report) return { kind: 'failed', result: failure('missing_report') };
             let execution: 'primary' | 'portable' = 'primary';
             let memoryDemand = request.input.memoryDemand;
             if (request.actionId === 'projects.script.run') {
@@ -1450,8 +1454,14 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                                     reportCleanup: 'failed' as const,
                                 }));
                                 if (reading) {
+                                    const checked = expectedReading ? resolveWorkflowReadingV1(reading, expectedReading) : reading;
+                                    // A named Script check measures the requested look. Its incomplete tail cannot represent that look.
+                                    const settled = expectedReading && checked.kind === 'series' && checked.series.incompleteCurrentPeriod
+                                        ? { ...checked, series: { ...checked.series, provenance: { ...checked.series.provenance,
+                                            completeness: { ...checked.series.provenance.completeness, complete: false } } } }
+                                        : checked;
                                     const report: WorkflowRunnerReadingV1 = {
-                                        reading,
+                                        reading: settled,
                                         ...(revision === undefined ? {} : { revision }),
                                         environment: `${runtime.platform ?? process.platform}/${runtime.arch ?? process.arch}/${invocation.plan.executionEnvironmentEffectDigest}`,
                                         runner: runtime.machineId,

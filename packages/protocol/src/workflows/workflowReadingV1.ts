@@ -9,6 +9,8 @@ import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
 
 const name = z.string().check(z.minLength(1));
 const measurement = { measure: name, unit: name, subject: name };
+export const WorkflowReadingBasisV1Schema = lazyZodSchema(() => z.strictObject(measurement));
+export type WorkflowReadingBasisV1 = z.infer<typeof WorkflowReadingBasisV1Schema>;
 
 /** Saved source operands, including connection references in the Action's declared input fields. */
 export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.strictObject({
@@ -85,14 +87,14 @@ export function prepareWorkflowReadingInvocationV1(
 
 export function resolveWorkflowReadingV1(
   reading: WorkflowReadingV1,
-  binding: Pick<WorkflowReadingBindingV1, 'measure' | 'unit' | 'subject'>,
-  range: z.infer<typeof WorkflowMetricPeriodV1Schema>,
+  binding: WorkflowReadingBasisV1,
+  range?: z.infer<typeof WorkflowMetricPeriodV1Schema>,
 ): WorkflowReadingV1 {
   if (reading.kind === 'unavailable') return reading;
   if (reading.measure !== binding.measure) return { kind: 'unavailable', reason: 'measure_changed' };
   if (reading.unit !== binding.unit) return { kind: 'unavailable', reason: 'unit_changed' };
   if (reading.subject !== binding.subject) return { kind: 'unavailable', reason: 'subject_changed' };
-  if (reading.period.from !== range.from || reading.period.to !== range.to)
+  if (range && (reading.period.from !== range.from || reading.period.to !== range.to))
     return { kind: 'unavailable', reason: 'range_out_of_bounds' };
   return reading;
 }

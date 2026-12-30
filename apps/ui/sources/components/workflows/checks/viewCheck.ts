@@ -79,7 +79,7 @@ export function buildViewCheckCondition(side: CheckSide, limit: number, care = A
         ...(care.secondLimit === null ? {} : { severeThreshold: care.secondLimit }) };
 }
 
-function readCare(condition: Extract<WorkflowSeriesCondition, { kind: 'threshold' }>): CheckCare {
+export function readCare(condition: Extract<WorkflowSeriesCondition, { kind: 'threshold' }>): CheckCare {
     return { readings: condition.consecutiveReadings ?? 1, atLeast: condition.minimumSampleCount ?? null, secondLimit: condition.severeThreshold ?? null };
 }
 
@@ -89,10 +89,12 @@ export function isSecondLimitFurther(side: CheckSide, limit: number, secondLimit
 }
 
 /** The message's words around the number the check read; `write` puts the number's token where its language wants it. */
-export function buildCheckMessage(write: (value: string) => string, valueLabel: string): WorkflowActionTextBindingV1 {
-    const { ref, token } = bindWorkflowValueToken([], seriesResult(['periods', 'last', 'value']), valueLabel);
+export function buildCheckMessage(write: (value: string) => string, valueLabel: string,
+    valuePath: readonly (string | number)[] = ['periods', 'last', 'value']): WorkflowActionTextBindingV1 {
+    const value = seriesResult(valuePath);
+    const { ref, token } = bindWorkflowValueToken([], value, valueLabel);
     return { kind: 'text', document: { text: write(token), references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: valueLabel, token }] },
-        input: [seriesResult(['periods', 'last', 'value'])] };
+        input: [value] };
 }
 
 /** The words exactly as the notice step writes them for one reading. */
@@ -144,7 +146,7 @@ export function openHomeCheck(set: WorkflowTriggerSetV1, delivery: HostedDataVie
 
 export type ViewCheckMissing = 'limit' | 'second_limit' | 'machine' | 'schedule' | 'too_often';
 
-function missingLimit({ side, limit, care }: Pick<ViewCheckValue, 'side' | 'limit' | 'care'>): 'limit' | 'second_limit' | null {
+export function missingLimit({ side, limit, care }: Pick<ViewCheckValue, 'side' | 'limit' | 'care'>): 'limit' | 'second_limit' | null {
     if (limit === null) return 'limit';
     return care.secondLimit === null || isSecondLimitFurther(side, limit, care.secondLimit) ? null : 'second_limit';
 }

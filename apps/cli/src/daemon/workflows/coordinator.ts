@@ -1,3 +1,4 @@
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { declaresWorkflowReadingReportV1, omitWorkflowReadingReportInputV1, projectWorkflowReadingReportInputV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
@@ -52,7 +53,7 @@ import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation,
   type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowAuthoredResultReference, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -119,7 +120,7 @@ import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflow
 import {
   evaluateWorkflowCondition,
   captureWorkflowConditionRuntime,
-  readWorkflowAnomalySeries,
+  readWorkflowAnomalySeries, usesAddressedMetricReading,
   bindAutomationWorkflowInputs,
   evaluateWorkflowStopCondition,
   selectWorkflowResultPath,
@@ -3060,6 +3061,24 @@ async function executeSequenceBlock(
       await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always', supplementalInputValues);
     }
   } catch (error) {
+    if (error instanceof WorkflowLeafFailure && error.code === 'project_command_step_failed' && !reused && !context.signal?.aborted
+      && block.kind === 'action' && block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+      && declaresWorkflowReadingReportV1(block) && nextBlock?.kind === 'action' && nextBlock.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+      && isWorkflowSeriesCondition(nextBlock.onlyWhen) && usesAddressedMetricReading(nextBlock.onlyWhen)
+      && sameStrictJsonValue(nextBlock.onlyWhen.series.producer, { blockId: block.id, scope: { kind: 'current' } })) {
+      const readingRoot = await readWorkflowCheckRoot(context);
+      if (readingRoot && readingRoot.root.checkReading === undefined) {
+        const failed = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
+        const report = failed?.reading?.reading;
+        if (report?.kind === 'unavailable' && report.reason === 'command_failed') {
+          const { root, at } = readingRoot;
+          if (!root.checkReading) await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+            checkReading: { at, outcome: 'failed', reason: report.reason } });
+          throw new WorkflowLeafFailure('failed', error.code, error.collectable, error.resultFailureReason,
+            error.reasonMessage, error.failureCause);
+        }
+      }
+    }
     if (!(error instanceof WorkflowLeafFailure && error.collectable) || context.signal?.aborted
       || (!isPurposeCleanup && !runsAfterWorkflowFailure(nextBlock))) throw error;
     const failed = await context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) });
@@ -3136,6 +3155,7 @@ async function executeBlock(
 
 type WorkflowAlertNotice = Readonly<{
   copy?: Omit<Parameters<typeof formatWorkflowMetricNotice>[0], 'saved'>;
+  comparison?: Readonly<{ producer: WorkflowAuthoredResultReference['producer']; value: number }>;
   notice: WorkflowMetricNotice;
 }>;
 
@@ -3160,12 +3180,24 @@ function gotWorkflowAlert(reached: readonly HealthCheckAlertChannelV1[], { chann
     && (entry.destination === undefined || isDeepStrictEqual(entry.destination, destination)));
 }
 
+async function readWorkflowCheckRoot(context: ExecutionContext) {
+  const cause = context.automationCause;
+  if (cause?.kind !== 'trigger') return undefined;
+  const root = await context.deps.store.read(workflowInvocationKey({
+    runId: context.runId, blockId: '$root', scope: [], attempt: 0,
+  }));
+  if (!root) throw new WorkflowInputResolutionError('invalid_condition');
+  return { root, at: cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : cause.occurredAt };
+}
+
 function projectWorkflowCheckReading(
   at: number,
   evaluation: MetricAnomalyEvaluation | undefined,
   measured: Pick<CompleteMetricPeriod, 'period' | 'value'> | undefined,
+  incompletePeriod?: CompleteMetricPeriod['period'],
 ): WorkflowCheckReadingV1 {
-  const period = measured && evaluation?.kind !== 'incomplete' ? { period: measured.period } : {};
+  const selected = evaluation?.kind === 'incomplete' || !measured ? incompletePeriod : measured.period;
+  const period = selected ? { period: selected } : {};
   if (evaluation?.kind !== 'normal' && evaluation?.kind !== 'anomaly') {
     return { at, ...period, outcome: 'failed', reason: evaluation?.kind ?? 'incomplete' };
   }
@@ -3292,13 +3324,7 @@ async function executeBlockBody(
     const cause = context.automationCause;
     const notifies = block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
     if (isWorkflowSeriesCondition(condition) && (notifies || cause?.kind === 'trigger')) {
-      const root = cause?.kind === 'trigger' ? await context.deps.store.read(workflowInvocationKey({
-        runId: context.runId, blockId: '$root', scope: [], attempt: 0,
-      })) : undefined;
-      if (cause?.kind === 'trigger' && !root) throw new WorkflowInputResolutionError('invalid_condition');
-      const at = cause?.kind === 'trigger'
-        ? cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : cause.occurredAt
-        : undefined;
+      const { root, at } = await readWorkflowCheckRoot(context) ?? {};
       const recordingRoot = at !== undefined && root?.checkReading === undefined ? root : undefined;
       const series = await readWorkflowAnomalySeries(condition, notifies ? runtime : captureWorkflowConditionRuntime(runtime))
         .catch(async (error: unknown) => {
@@ -3310,6 +3336,8 @@ async function executeBlockBody(
         });
       const latest = series.periods.at(-1);
       let noticeCopy: WorkflowAlertNotice['copy'];
+      let noticeValue = latest?.value;
+      const incompletePeriod = usesAddressedMetricReading(condition) ? series.incompleteCurrentPeriod : undefined;
       let measured: Pick<CompleteMetricPeriod, 'period' | 'value'> | undefined = latest;
       let evaluation: MetricAnomalyEvaluation | undefined;
       if (!notifies || cause?.kind !== 'trigger' || !root) {
@@ -3334,6 +3362,7 @@ async function executeBlockBody(
           decision = folded;
           const reading = folded.latestReading;
           if ((folded.kind === 'deliver' || folded.kind === 'deliverRecovery') && reading) {
+            noticeValue = reading.value;
             const toNoticeReading = ({ periodFrom, periodTo, value }: typeof reading) => ({
               value: String(value), periodStart: periodFrom, periodEnd: periodTo,
             });
@@ -3372,18 +3401,20 @@ async function executeBlockBody(
         if (quietState || recordingRoot) {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
             ...(quietState ? { alertConditionStates: { [observationKey]: quietState } } : {}),
-            ...(recordingRoot && at !== undefined ? { checkReading: projectWorkflowCheckReading(at, evaluation, measured) } : {}) });
+            ...(recordingRoot && at !== undefined ? { checkReading: projectWorkflowCheckReading(at, evaluation, measured, incompletePeriod) } : {}) });
         }
       }
       if (!notifies && recordingRoot && at !== undefined) {
         await context.deps.store.commitFact({ key: recordingRoot.key, lifecycle: recordingRoot.lifecycle,
-          checkReading: projectWorkflowCheckReading(at, evaluation, measured) });
+          checkReading: projectWorkflowCheckReading(at, evaluation, measured, incompletePeriod) });
       }
       const pointPeriodEnd = noticeCopy?.latest.periodEnd ?? latest?.period.to;
       if (notifies && matched) {
         const limit = condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined;
         const curve = pointPeriodEnd === undefined ? undefined : buildWorkflowMetricNoticeCurveV1(series.periods, pointPeriodEnd, limit);
-        alertNotice = { copy: noticeCopy, notice: { kind: recovery ? 'recovery' : 'crossing', curve } };
+        alertNotice = { copy: noticeCopy, notice: { kind: recovery ? 'recovery' : 'crossing', curve },
+          ...(usesAddressedMetricReading(condition) && noticeValue !== undefined
+            ? { comparison: { producer: condition.series.producer, value: noticeValue } } : {}) };
       }
     } else matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
     if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
@@ -4699,7 +4730,16 @@ async function executeActionBlock(
         ? { ...authoredBinding, optional: true as const }
         : authoredBinding;
       try {
-        input[field] = await resolveWorkflowActionFieldBinding(binding, runtime, context.originSessionId,
+        const comparison = field === 'message' && binding.kind === 'text' ? alertNotice?.comparison : undefined;
+        // A Watch message names the value that crossed, even when a report includes more recent periods.
+        const fieldRuntime = comparison ? {
+          ...runtime,
+          resolveResultPath: (producer, path, missingPathCode, projection) =>
+            sameStrictJsonValue(producer, comparison.producer) && sameStrictJsonValue(path, [WORKFLOW_READING_RESULT_FIELD_V1, 'value'])
+              ? Promise.resolve(comparison.value)
+              : runtime.resolveResultPath!(producer, path, missingPathCode, projection),
+        } satisfies WorkflowValueResolutionRuntime : runtime;
+        input[field] = await resolveWorkflowActionFieldBinding(binding, fieldRuntime, context.originSessionId,
           binding.kind === 'text' ? readWorkflowActionFieldTextEncodingV1(schema, field) : undefined);
       } catch (error) {
         if (!(error instanceof WorkflowInputResolutionError)) throw error;

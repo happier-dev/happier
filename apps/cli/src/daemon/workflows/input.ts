@@ -1,3 +1,5 @@
+import { WorkflowAddressedReadingV1Schema, type WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -5,7 +7,7 @@ import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactIma
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
-import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesUnavailableV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowSeriesCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -33,7 +35,7 @@ export type WorkflowInputResolutionErrorCode =
   | 'workflow_session_context_unavailable'
   | 'workflow_discussion_context_unavailable'
   | 'workflow_input_too_large'
-  | WorkflowMetricSeriesUnavailableV1['unavailable'];
+  | Extract<WorkflowReadingV1, { kind: 'unavailable' }>['reason'];
 
 export class WorkflowInputResolutionError extends Error {
   readonly code: WorkflowInputResolutionErrorCode;
@@ -461,8 +463,29 @@ async function evaluateWorkflowConditionLeaf(
 }
 
 /** The notification leaf consumes this typed result and its exact observed period. */
-export async function readWorkflowAnomalySeries(condition: WorkflowSeriesCondition, runtime: WorkflowValueResolutionRuntime) {
+export function usesAddressedMetricReading(condition: WorkflowSeriesCondition): boolean {
+  return sameStrictJsonValue(condition.series.path, [WORKFLOW_READING_RESULT_FIELD_V1]);
+}
+
+export async function readWorkflowAnomalySeries(
+  condition: WorkflowSeriesCondition, runtime: WorkflowValueResolutionRuntime,
+): Promise<WorkflowMetricSeriesV1> {
   const source = await resolveConditionValue(condition.series, runtime);
+  if (usesAddressedMetricReading(condition)) {
+    const report = WorkflowAddressedReadingV1Schema.safeParse(source);
+    if (report.success) {
+      const reading = report.data.reading;
+      if (reading.kind === 'unavailable') throw new WorkflowInputResolutionError(reading.reason);
+      if (reading.kind === 'series') return reading.series;
+      const complete = reading.coverage === 'complete';
+      return {
+        periods: complete ? [{ period: reading.period, value: reading.value,
+          ...(reading.samples ? { sampleCount: reading.samples.observed } : {}) }] : [],
+        ...(complete ? {} : { incompleteCurrentPeriod: reading.period }),
+        provenance: { queryRef: report.data.source.invocation, completeness: { complete } },
+      };
+    }
+  }
   const series = WorkflowMetricSeriesV1Schema.safeParse(source);
   if (!series.success) {
     const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(source);

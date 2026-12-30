@@ -51,7 +51,7 @@ import { readProjectManifest } from './projectManifestFile';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/registerProjectFiniteRpcHandlers';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
@@ -329,7 +329,11 @@ describe('authenticated finite Project Action owner', () => {
             handlers.set(method, (request, ingress) => handler(request as TRequest, ingress));
         } };
         let invocationApprovalRequired = false;
-        const createReceiverExecutor = async (current: ProjectFiniteActionRuntime, ingress: RpcHandlerContext) => {
+        const createReceiverExecutor = async (
+            current: ProjectFiniteActionRuntime,
+            ingress: RpcHandlerContext,
+            notificationsNotifyMe?: ActionExecutorDeps['notificationsNotifyMe'],
+        ) => {
             const credentials = current.accountAuthorization
                 ? readRequesterAccountActionContext(current.accountAuthorization)?.credentials : current.credentials;
             if (!credentials) throw new Error('Expected the fixture requester credentials');
@@ -347,6 +351,7 @@ describe('authenticated finite Project Action owner', () => {
                     externalActionMachineInstallationId: 'installation',
                     externalActionMachineRequestPrivateKey: receivingInstallation.secretKey }).machinePoolAction,
                 projectAction: createFiniteActionWithCapturedRequester(current, ingress),
+                ...(notificationsNotifyMe ? { notificationsNotifyMe } : {}),
             }).executor;
         };
         const registerReceiver = (currentRegistrar: RpcHandlerRegistrar, receiverRuntime: ProjectFiniteActionRuntime = runtime) =>
@@ -4640,7 +4645,8 @@ describe('authenticated finite Project Action owner', () => {
         await expect.poll(() => h.runtime.workerAdmission.dependencies()).toEqual([]);
     });
 
-    it.skipIf(process.platform === 'win32')('evaluates a reopened Workflow reading produced by a named Script on its worker', async () => {
+    it.skipIf(process.platform === 'win32').each(['goal', 'crossing', 'series', 'series_incomplete', 'partial', 'unit_changed', 'command_failed'] as const)(
+      'evaluates a reopened Workflow reading from a named Script on its worker for %s', async mode => {
         const { createWorkflowCoordinator } = await import('@/daemon/workflows/coordinator');
         const { DurableWorkflowCoordinatorStore } = await import('@/daemon/workflows/production');
         const { createWorkflowRunStorageTestkit } = await import('@/daemon/workflows/workflowRunStorage.testkit');
@@ -4652,12 +4658,20 @@ describe('authenticated finite Project Action owner', () => {
         const { WorkflowAddressedReadingV1Schema } = await import('@happier-dev/protocol/workflows/workflowReadingV1');
         const { evaluateWorkflowGoalV1 } = await import('@happier-dev/protocol/workflows/workflowGoalEvaluationV1');
 
+        const { NOTIFICATION_NOTIFY_ME_ACTION_ID: notify } =
+            await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationRunCause');
+        const { buildMentionRefForKindV1, MENTION_KIND_V1 } =
+            await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
         const actionId = 'projects.script.run';
         const runId = 'worker-benchmark';
         const rootRecordId = 'root';
         const h = await harness({ version: 1, scripts: { checked: {
             execution: 'portable', report: { kind: 'reading' },
-            source: { kind: 'command', command: 'cat ./benchmark.json > "$HAPPIER_SCRIPT_REPORT_PATH"' },
+            source: { kind: 'command', command: mode === 'command_failed'
+                ? 'exit 1'
+                : 'cat ./benchmark.json > "$HAPPIER_SCRIPT_REPORT_PATH"' },
         } } }, 1, 'source-machine', ownerToken);
         const accountId = h.runtime.accountId;
         const machineId = h.runtime.machineId;
@@ -4665,34 +4679,56 @@ describe('authenticated finite Project Action owner', () => {
         const period = { from: 100, to: 200 };
         const reading = { kind: 'value', measure: 'latency', unit: 's', subject: 'checkout', period,
             coverage: 'complete', samples: { observed: 34, expected: 34 } };
-        const commitReading = async (directory: string, value: number) => {
-            await writeFile(join(directory, 'benchmark.json'), JSON.stringify({ ...reading, value }));
+        const workerReading = mode === 'series' || mode === 'series_incomplete' ? {
+            kind: 'series', measure: reading.measure, unit: reading.unit, subject: reading.subject,
+            period: { from: 0, to: mode === 'series_incomplete' ? 300 : period.to },
+            series: { periods: [{ period: { from: 0, to: 100 }, value: 1 }, { period, value: 3, sampleCount: 34 }],
+                ...(mode === 'series_incomplete' ? { incompleteCurrentPeriod: { from: 200, to: 300 } } : {}),
+                provenance: { queryRef: 'benchmark', completeness: { complete: true } } },
+        } : { ...reading, value: 3,
+            unit: mode === 'unit_changed' ? 'ms' : reading.unit,
+            coverage: mode === 'partial' ? 'partial' : reading.coverage };
+        const commitReading = async (directory: string, report: typeof workerReading | (typeof reading & { value: number })) => {
+            await writeFile(join(directory, 'benchmark.json'), JSON.stringify(report));
             runScmExecutable(directory, 'git', ['init', '--quiet']);
             runScmExecutable(directory, 'git', ['add', '--', 'benchmark.json']);
             runScmExecutable(directory, 'git', ['-c', 'user.name=Workflow test',
                 '-c', 'user.email=workflow@example.test', 'commit', '--quiet', '-m', 'benchmark']);
             return runScmExecutable(directory, 'git', ['rev-parse', 'HEAD']);
         };
-        const primaryRevision = await commitReading(h.root, 1);
+        const primaryRevision = await commitReading(h.root, { ...reading, value: 1 });
         let workerRevision: string | undefined;
         const prepareDequeue = h.runtime.prepareDequeue;
         Object.assign(h.runtime, { prepareDequeue: async (...args: Parameters<NonNullable<typeof prepareDequeue>>) => {
             await prepareDequeue?.(...args);
-            workerRevision = await commitReading(target.rootPath, 3);
+            workerRevision = await commitReading(target.rootPath, workerReading);
         } });
 
         const authorization = { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const };
         const executionTarget = { kind: 'session' as const };
         const workspace = { machineId, directory: target.rootPath, checkoutRootPath: target.rootPath };
+        const result = { kind: 'result' as const, producer: { blockId: 'benchmark', scope: { kind: 'current' as const } } };
+        const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+        const label = 'value';
+        const token = formatInlineReferenceTokenV1({ label, ref });
         const accepted = await materializeWorkflowAcceptedSnapshotV1({
             definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'benchmark', actionId, report: { kind: 'reading' },
                 input: { workspace: { kind: 'literal', value: h.address },
-                    selection: { kind: 'literal', value: { kind: 'named', name: 'checked' } } } }],
-                finalOutput: { kind: 'result', producer: { blockId: 'benchmark', scope: { kind: 'current' } }, path: ['reading'] } },
+                    selection: { kind: 'literal', value: { kind: 'named', name: 'checked' } },
+                    ...(mode === 'goal' ? {} : { expectedReading: { kind: 'literal', value: { measure: reading.measure, unit: reading.unit, subject: reading.subject } } }) } },
+                ...(mode === 'goal' ? [] : [{
+                    kind: 'action', id: 'notice', actionId: notify,
+                    onlyWhen: { kind: 'threshold', series: { ...result, path: ['reading'] }, threshold: 2,
+                        direction: 'above', seasonality: 'none', cooldownMs: 0, consecutiveReadings: 1, minimumSampleCount: 34 },
+                    input: { message: { kind: 'text', document: { text: `Checkout: ${token} seconds`,
+                        references: [{ kind: MENTION_KIND_V1.workflowInput, token, ref, label }] },
+                    input: [{ ...result, path: ['reading', 'value'] }] } },
+                }])],
+                ...(mode === 'goal' ? { finalOutput: { ...result, path: ['reading'] } } : {}) },
             context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget,
                 workspaceTarget: { project: workspace }, authorization, origin: { kind: 'direct' } },
             admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
-                readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) },
+                readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(id === notify ? notify : actionId))) },
         });
         if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
 
@@ -4711,14 +4747,18 @@ describe('authenticated finite Project Action owner', () => {
             storage, revision: storage.run().revision, checkpoint,
             encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } } });
         const store = await openStore();
-        const executor = await h.createReceiverExecutor(h.runtime, h.context);
+        const messages: string[] = [];
+        const executor = await h.createReceiverExecutor(h.runtime, h.context, async ({ message }) => {
+            messages.push(message);
+            return { attemptedChannels: 1, deliveredChannels: 1 };
+        });
         const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
             executeStep: async () => { throw new Error('Named Script has no Agent step'); },
             resolveWorkspace: async () => ({ ok: true, workspace }),
             action: { executor, buildContext: async request => ({
                 ...buildWorkflowActionContext(request), serverId: 'home', serverIdentityId: 'home',
                 machineAdmission: h.context.machineAdmission, verifyMachineAdmissionCurrent: h.context.verifyMachineAdmissionCurrent,
-                actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'], [notify]: ['agent'] } }),
                 externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: target.rootPath } },
             }), observeRun: async () => { throw new Error('Named Script has no Agent Run'); },
                 observeOperation: async (operation, observation) => {
@@ -4729,7 +4769,11 @@ describe('authenticated finite Project Action owner', () => {
                 } },
         });
 
-        const running = coordinator.run({ ...accepted.snapshot, runId });
+        const automationCause = mode === 'goal' ? undefined : AutomationRunCauseSchema.parse({
+            kind: 'trigger', triggerKind: 'schedule', triggerId: 'watch-checkout', triggerRevision: 1,
+            occurredAt: 300, evidence: { scheduledFor: 300 }, occurrenceKey: 'A'.repeat(43),
+        });
+        const running = coordinator.run({ ...accepted.snapshot, runId, automationCause });
         try {
             h.continueCopy();
             await Promise.race([h.firstSpawn, running.then(result => { throw new Error(JSON.stringify(result)); })]);
@@ -4740,20 +4784,37 @@ describe('authenticated finite Project Action owner', () => {
             pty.exit(process.status ?? 1);
             expect(process.error).toBeUndefined();
             const settled = await running;
-            expect(settled).toMatchObject({ state: 'succeeded' });
-            if (settled.state !== 'succeeded') throw new Error(JSON.stringify(settled));
+            const failure = mode === 'unit_changed' || mode === 'command_failed';
+            expect(settled.state, JSON.stringify(settled)).toBe(failure ? 'failed' : 'succeeded');
+            const reopenedStore = await openStore();
+            if (mode !== 'goal') {
+                const root = await reopenedStore.readInvocationBindingRow(rootRecordId);
+                const crossing = mode === 'crossing' || mode === 'series';
+                expect(root?.progress.checkReading).toMatchObject(crossing
+                    ? { at: 300, period, outcome: 'crossed', value: 3, limits: [2] }
+                    : { at: 300, outcome: 'failed', reason: mode === 'partial' || mode === 'series_incomplete' ? 'incomplete' : mode });
+                expect(root?.progress.alertConditionStates?.notice?.signal).toBe(crossing ? 'active' : undefined);
+                expect(messages).toEqual(crossing ? ['Checkout: 3 seconds'] : []);
+            }
 
-            const rows = await store.listByLifecycle({ runId, lifecycles: ['completed'] });
+            const rows = await store.listByLifecycle({ runId, lifecycles: [mode === 'command_failed' ? 'failed' : 'completed'] });
             const recordId = rows.find(row => row.blockId === 'benchmark')?.recordId;
             if (!recordId) throw new Error('Missing completed benchmark invocation');
-            const reopened = await (await openStore()).readInvocationBindingRow(recordId);
+            const reopened = await reopenedStore.readInvocationBindingRow(recordId);
             const report = WorkflowAddressedReadingV1Schema.parse(reopened?.progress.reading);
             if (!('revision' in report.source) || report.source.revision === undefined) throw new Error('Expected the named script execution source');
             const address = { runId, invocationRecordId: recordId, invocationAttempt: '0' };
             expect(workerRevision).toBeTruthy();
             expect(workerRevision).not.toBe(primaryRevision);
-            expect(report).toMatchObject({ reading: { ...reading, value: 3 },
+            const expectedReport = mode === 'series_incomplete' && 'series' in workerReading ? {
+                ...workerReading,
+                series: { ...workerReading.series, provenance: { queryRef: 'benchmark', completeness: { complete: false } } },
+            } : workerReading;
+            expect(report).toMatchObject({ reading: mode === 'command_failed'
+                ? { kind: 'unavailable', reason: 'command_failed' } : mode === 'unit_changed' ? { kind: 'unavailable', reason: 'unit_changed' } : expectedReport,
                 source: { invocation: address, revision: workerRevision, runner: machineId } });
+            if (mode !== 'goal') return;
+            if (settled.state !== 'succeeded') throw new Error(JSON.stringify(settled));
             expect(settled.finalOutput).toEqual(report);
             expect(evaluateWorkflowGoalV1({
                 conditions: [{ kind: 'measure', id: 'latency', name: 'Checkout latency',

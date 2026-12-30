@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { CommandSuccessExitCodesV1Schema } from '../workflows/commandOutputV1.js';
+import { WorkflowReadingBasisV1Schema } from '../workflows/workflowReadingV1.js';
 import { WorkflowReadingReportDeclarationV1Schema } from '../workflows/workflowReportDeclarationV1.js';
 import { ProjectMemoryDemandV1Schema, ProjectNativeRefV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../workspaces/projectWorkerPreferencesV1.js';
@@ -22,4 +23,6 @@ export const ProjectScriptRunInputV1Schema = lazyZodSchema(() => z.strictObject(
   memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
   successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
   report: z.optional(WorkflowReadingReportDeclarationV1Schema),
-}));
+  expectedReading: z.optional(WorkflowReadingBasisV1Schema),
+}).check(z.refine(input => input.expectedReading === undefined || input.selection.kind === 'named',
+  { path: ['expectedReading'], message: 'A checked reading needs a named script' })));
