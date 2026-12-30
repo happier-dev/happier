@@ -245,7 +245,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { buildDiscussionModelSessionCreationProofPayloadV1, loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readProvenAuthorizationRecipientV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { modelParticipantLaunchesEqual, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { isSessionStopChildRootV1, isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { isDeploymentActionIdV1, isDeploymentBackupEvidenceActionIdV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
@@ -660,7 +660,7 @@ export async function readReviewedSessionActionCreation(input: Readonly<{
     if (!roster.success || roster.data.discussionId !== discussionId || roster.data.ownerAccountId !== input.authorization.binding.accountId) return refuseDiscussion('discussion_resource');
     const slot = roster.data.participants.find(participant => participant.participant.kind === 'model'
       && participant.participant.participantSlotId === derived.reviewer.participantSlotId);
-    if (!slot || !('launch' in slot) || slot.answerPolicy !== 'when_addressed') return refuseDiscussion('discussion_slot');
+    if (!slot || !('launch' in slot) || isDiscussionCrewParticipantLaunch(slot.launch) || slot.answerPolicy !== 'when_addressed') return refuseDiscussion('discussion_slot');
     return derived.matchesLaunch({ ...slot.launch, executionTarget: { ...slot.launch.executionTarget,
       serverId: derived.executionTarget.serverId } })
       && !input.signal?.aborted ? admitted(derived.root, derived.spawn ?? params, slot.launch) : refuseDiscussion('discussion_launch');

@@ -9,7 +9,7 @@ export { DiscussionAccountParticipantRefV1Schema, DiscussionSessionParticipantRe
 export type { DiscussionAccountParticipantRefV1, DiscussionSessionParticipantRefV1, DiscussionParticipantRefV1,
   DiscussionAddressingV1, DiscussionMessageAddressingV1 } from './references.js';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema } from './access.js';
-import { DiscussionModelParticipantDisplayV1Schema, DiscussionModelParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
+import { DiscussionModelParticipantDisplayV1Schema, DiscussionModelParticipantLaunchV1Schema, DiscussionReservedParticipantLaunchV1Schema } from './modelParticipantLaunch.js';
 import { AuthoredAgentParticipantSelectionV1Schema } from './executableParticipants.js';
 export { DiscussionModelParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 
@@ -48,7 +48,7 @@ export const DiscussionAgentParticipantTargetV1Schema = lazyZodSchema(() => z.ex
 }));
 export const DiscussionModelParticipantV1Schema = lazyZodSchema(() => z.strictObject({
   participant: DiscussionModelParticipantRefV1Schema,
-  launch: DiscussionModelParticipantLaunchV1Schema,
+  launch: DiscussionReservedParticipantLaunchV1Schema,
   sessionId: z.nullable(DiscussionSessionParticipantRefV1Schema.shape.sessionId),
   answerPolicy: DiscussionAnswerPolicyV1Schema,
   createdAt: z.number().check(z.int()),

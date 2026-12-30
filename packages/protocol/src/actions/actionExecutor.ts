@@ -574,7 +574,7 @@ import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionInviteInputV1Schema, Disc
   DiscussionParticipantRemoveInputV1Schema, DiscussionDetailsResultV1Schema } from '../discussions/actions.js';
 import { DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionParticipantsListResponseV1Schema,
   type DiscussionOwnedSessionV1 } from '../discussions/participants.js';
-import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { executeDiscussionSecondOpinionV1 } from './executor/discussionSecondOpinion.js';
 import {
   SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1,
@@ -8449,6 +8449,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
             const modelParticipant = reservation.data.modelParticipant;
             if (reservation.data.discussionId !== invite.discussionId || !modelParticipant
+              || isDiscussionCrewParticipantLaunch(modelParticipant.launch)
               || modelParticipant.participant.participantSlotId !== invite.participant.participantSlotId) {
               return invalidActionOutputFailure();
             }

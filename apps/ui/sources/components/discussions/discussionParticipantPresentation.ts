@@ -1,6 +1,6 @@
 import type { DiscussionTextMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
-import { projectDiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { resolveModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
 import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
@@ -24,13 +24,13 @@ export function resolveDiscussionParticipantPresentation(
     const privateSession = address !== null && !isSessionVisible(address);
     const sessionLabel = t('session.collaboration.discussion.participants.session');
     if ('sessionId' in participant) {
-        const launch = 'launch' in participant ? participant.launch : null;
+        const launch = 'launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch) ? participant.launch : null;
         const modelLabel = t('session.collaboration.discussion.participants.model');
         if (privateSession) {
             return { label: sessionLabel, details: [sessionLabel], agentId: null, machineId: null, serverId, privateSession };
         }
         const display = 'display' in participant ? resolveModelParticipantDisplay(participant.display)
-            : resolveModelParticipantDisplay(projectDiscussionModelParticipantDisplayV1(participant.launch), null, participant.launch.title?.trim() || null);
+            : resolveModelParticipantDisplay(projectDiscussionModelParticipantDisplayV1(participant.launch), null, launch?.title?.trim());
         const namedModel = display.modelLabel !== t('agentInput.model.useCliSettings');
         return {
             label: display.name ?? (namedModel ? display.modelLabel : display.agentLabel),
@@ -74,7 +74,7 @@ export function labelDiscussionAgentMentions(
         || !participants.some(row => 'sessionId' in row && row.sessionId !== null)) return content;
     const labels = new Map<string, string>();
     // Every member reads this label, so it leaves out the title an Agent was started with, as their roster does.
-    const untitled = participants.map(row => 'launch' in row ? { ...row, launch: { ...row.launch, title: undefined } } : row);
+    const untitled = participants.map(row => 'launch' in row && !isDiscussionCrewParticipantLaunch(row.launch) ? { ...row, launch: { ...row.launch, title: undefined } } : row);
     const presentations = resolveDiscussionParticipantPresentations(untitled, serverId, [], isSessionVisible);
     for (const [index, row] of participants.entries()) {
         const presentation = presentations[index]!;

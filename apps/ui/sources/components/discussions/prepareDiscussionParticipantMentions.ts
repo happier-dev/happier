@@ -1,4 +1,5 @@
 import type { DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { isDiscussionCrewParticipantLaunch, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionExecutableParticipantInviteOutcome } from '@/sync/api/discussions/discussionActions';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import type { DiscussionComposerValue } from './DiscussionComposer';
@@ -50,14 +51,14 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
             }
         }
         const sessions = new Map<string, string>();
-        const toLaunch: DiscussionModelParticipantV1[] = [];
+        const toLaunch: (Omit<DiscussionModelParticipantV1, 'launch'> & Readonly<{ launch: DiscussionModelParticipantLaunchV1 }>)[] = [];
         for (const slot of slots) {
             if (!input.isCurrent()) return refuse('canceled');
             const participant = participantBySlot.get(slot);
             if (!participant) return refuse('discussion_invalid_mention');
             if (participant.sessionId) { sessions.set(slot, participant.sessionId); continue; }
-            if (!('launch' in participant)) return refuse('discussion_invalid_mention');
-            toLaunch.push(participant);
+            if (!('launch' in participant) || isDiscussionCrewParticipantLaunch(participant.launch)) return refuse('discussion_invalid_mention');
+            toLaunch.push({ ...participant, launch: participant.launch });
         }
         for (const { participant: { participantSlotId: slot }, launch, answerPolicy } of toLaunch) {
             const started = await input.inviteExecutable({ kind: 'model', launch }, { participantSlotId: slot, answerPolicy });

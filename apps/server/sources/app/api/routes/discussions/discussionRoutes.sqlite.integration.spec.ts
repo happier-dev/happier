@@ -748,6 +748,29 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         } finally { await app.close(); }
     });
 
+    it("refuses to write a Crew slot through the Home invite route", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const { app } = createApp(owner.id);
+        try {
+            const created = await app.inject({ method: "POST", url: DISCUSSION_HTTP_PATHS_V1.collection, payload: {
+                creationLocalId: crypto.randomUUID(), titleContent: plainTitle("Crew"),
+                firstMessage: { localId: crypto.randomUUID(), content: plainBody("Hello"), mentionedAccountIds: [] },
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const url = (path: string) => path.replace(":discussionId", created.json().discussion.id);
+            const refused = await app.inject({ method: "POST", url: url(DISCUSSION_HTTP_PATHS_V1.invite), payload: {
+                participant: { kind: "model", participantSlotId: crypto.randomUUID(), launch: {
+                    kind: "crew_member", crewId: crypto.randomUUID(), crewRowId: crypto.randomUUID(),
+                    display: { name: "Reviewer", agentIdentity: { pluginId: "happier.agent.claude", localId: "claude" } },
+                } },
+            } });
+            expect(refused.statusCode, refused.body).toBe(400);
+            const roster = await app.inject({ method: "GET", url: url(DISCUSSION_HTTP_PATHS_V1.participants) });
+            expect(roster.statusCode, roster.body).toBe(200);
+            expect(roster.json().participants).toEqual([]);
+        } finally { await app.close(); }
+    });
+
     it("reserves and removes a strict model slot through the actual participant HTTP owner", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const { app } = createApp(owner.id);

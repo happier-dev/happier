@@ -1,5 +1,6 @@
 import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
+import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
@@ -659,7 +660,7 @@ function useDiscussionRosterAgentSections(
       if ('sessionId' in participant) {
         const slotId = participant.participant.participantSlotId;
         const view = modelViewBySlotId?.get(slotId) ?? null;
-        const launch = 'launch' in participant ? participant.launch : null;
+        const launch = 'launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch) ? participant.launch : null;
         const machineId = presentation.machineId;
         // Said inside a sentence: a machine still loading reads "this machine", never "Loading…".
         const shownMachine = view?.display.machineLabel;
@@ -937,7 +938,7 @@ function DiscussionAgentMenu(
             category,
           }]
         : []),
-      ...(management && unstarted && 'launch' in participant
+      ...(management && unstarted && 'launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch)
         ? [{
             id: RESTART_ID,
             testID: `${props.testID}:restart`,
@@ -1003,7 +1004,7 @@ function DiscussionAgentMenu(
           return;
         }
         if (id === RESTART_ID) {
-          if ('launch' in participant && participant.participant.kind === 'model')
+          if ('launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch))
             void management.inviteExecutable(
               { kind: 'model', launch: participant.launch },
               { participantSlotId: participant.participant.participantSlotId, answerPolicy: participant.answerPolicy },

@@ -292,3 +292,32 @@ describe('Discussion model participant Action composition', () => {
     expect(effects).toBe(0);
   });
 });
+
+describe('Crew participant roster', () => {
+  const display = { name: 'Crew Reviewer', agentIdentity: launch.agentTarget.identity };
+  const crewLaunch = { kind: 'crew_member', crewId: 'crew', crewRowId: 'row', display } as const;
+  const participant = { kind: 'model', participantSlotId: 'crew-slot' } as const;
+  const slot = { participant, sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 } as const;
+
+  it.each([{ launch: crewLaunch }, { display }])('reads a Crew slot and its policy through the Action ($launch)', async projection => {
+    const roster = { discussionId: 'discussion', ownerAccountId: 'owner',
+      access: 'owner', grants: [], participants: [{ ...slot, ...projection }] };
+    const executor = createActionExecutor({
+      discussionAction: async () => roster,
+    } as ActionExecutorDeps);
+    expect(await executor.execute('discussion.participants.list', { discussionId: 'discussion' }, context))
+      .toEqual({ ok: true, result: roster });
+  });
+
+  it('refuses to write a Crew slot through the Action before calling Home', async () => {
+    let calls = 0;
+    const executor = createActionExecutor({
+      discussionAction: async () => { calls++; return grantResult; },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('discussion.invite', {
+      discussionId: 'discussion', participant: { ...participant, launch: crewLaunch },
+    }, context);
+    expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(calls).toBe(0);
+  });
+});

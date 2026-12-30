@@ -1,12 +1,13 @@
 import * as React from 'react';
 import type { DiscussionAnswerPolicyV1, DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
+import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
+import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import type { ResourceCallerAccessV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { randomUUID } from '@/platform/randomUUID';
-import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveExecutableModelParticipantDisplay, resolveModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
@@ -64,6 +65,7 @@ export type DiscussionParticipantManagementOperation =
     | Readonly<{ kind: 'failed'; action: Action; errorCode: string; missingAccountIds?: readonly string[] }>;
 const IDLE = Object.freeze({ kind: 'idle' } as const);
 export type DiscussionModelParticipantBirth =
+    | Readonly<{ kind: 'reserved' }>
     | Readonly<{ kind: 'starting' }>
     | Readonly<{ kind: 'started'; session: Readonly<{ serverId: string; sessionId: string }> }>
     | Readonly<{ kind: 'failed'; errorCode: string; sessionStart?: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>
@@ -72,6 +74,7 @@ export type DiscussionModelParticipantViewModel = Readonly<{
     participantSlotId: string;
     display: ReturnType<typeof resolveExecutableModelParticipantDisplay>;
     birth: DiscussionModelParticipantBirth;
+    crewMember?: Readonly<{ crewId: string; crewRowId: string; name: string }>;
     canRetry: boolean;
 }>;
 
@@ -331,7 +334,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             : 'sessionId' in participant ? participant.sessionId : null;
         return sessionId ? { serverId: accountLifetime.scope.serverId, sessionId } : null;
     }, [accountLifetime]);
-    const namesMachine = roster?.participants.some(participant => 'launch' in participant) === true;
+    const namesMachine = roster?.participants.some(participant => 'launch' in participant && !isDiscussionCrewParticipantLaunch(participant.launch)) === true;
     const machines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', namesMachine, true, 'name');
     const modelParticipants = React.useMemo<readonly DiscussionModelParticipantViewModel[]>(() => {
         if (!roster || !accountLifetime?.isCurrent()) return [];
@@ -340,8 +343,11 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             if (!('sessionId' in participant)) return [];
             const participantSlotId = participant.participant.participantSlotId;
             const attempt = currentResult?.modelAttempt?.participantSlotId === participantSlotId ? currentResult.modelAttempt : null;
+            const launch = 'launch' in participant ? participant.launch : undefined;
+            const crew = launch && isDiscussionCrewParticipantLaunch(launch) ? launch : undefined;
             let birth: DiscussionModelParticipantBirth;
             if (participant.sessionId) birth = { kind: 'started', session: { serverId: accountLifetime.scope.serverId, sessionId: participant.sessionId } };
+            else if (crew && (!attempt || operation.kind === 'succeeded')) birth = { kind: 'reserved' };
             else if (!attempt || operation.kind === 'idle' || operation.action !== 'invite') birth = { kind: 'unknown', reason: 'not_observed' };
             else if (operation.kind === 'working') birth = { kind: 'starting' };
             else if (operation.kind === 'failed') birth = { kind: 'failed', errorCode: operation.errorCode,
@@ -352,9 +358,12 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             const canRetry = 'launch' in participant && !unsettled && (birth.kind === 'unknown'
                 || birth.kind === 'failed' && birth.sessionStart?.retryable !== false)
                 && input.summary?.capabilities.manageAccess === true;
-            const display = 'launch' in participant ? resolveExecutableModelParticipantDisplay(participant.launch, machines ?? [])
-                : resolveModelParticipantDisplay(participant.display);
-            return [{ participantSlotId, display, birth, canRetry }];
+            const display = 'display' in participant ? resolveModelParticipantDisplay(participant.display)
+                : isDiscussionCrewParticipantLaunch(participant.launch)
+                    ? resolveModelParticipantDisplay(projectDiscussionModelParticipantDisplayV1(participant.launch))
+                    : resolveExecutableModelParticipantDisplay(participant.launch, machines ?? []);
+            return [{ participantSlotId, display, birth, canRetry,
+                ...(crew ? { crewMember: { crewId: crew.crewId, crewRowId: crew.crewRowId, name: crew.display.name } } : {}) }];
         });
     }, [accountLifetime, currentResult, input.summary?.capabilities.manageAccess, machines, operation, roster]);
     const currentLoad = load?.accountLifetime === accountLifetime && load.discussionId === discussionId && live ? load : null;

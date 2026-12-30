@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { normalizeSessionCreationLaunchIdentityV1 } from '../sessions/creation/sessionCreationCorrespondenceV1.js';
+import { DiscussionIdSchema } from './references.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -14,11 +15,36 @@ export type DiscussionModelParticipantLaunchV1 = z.infer<typeof DiscussionModelP
 export const DiscussionModelParticipantDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   agentIdentity: asProtocolZod(PluginContributionIdentityV1Schema),
   modelId: z.optional(z.string()),
+  name: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export type DiscussionModelParticipantDisplayV1 = z.infer<typeof DiscussionModelParticipantDisplayV1Schema>;
 
+/** A saved Crew row is opened by Session Start, using the inviter's Account. */
+export const DiscussionCrewParticipantLaunchV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('crew_member'),
+  crewId: DiscussionIdSchema,
+  crewRowId: DiscussionIdSchema,
+  display: z.strictObject({
+    ...DiscussionModelParticipantDisplayV1Schema.shape,
+    name: z.string().check(z.trim(), z.minLength(1)),
+  }),
+}));
+export type DiscussionCrewParticipantLaunchV1 = z.infer<typeof DiscussionCrewParticipantLaunchV1Schema>;
+
+export const DiscussionReservedParticipantLaunchV1Schema = lazyZodSchema(() => z.union([
+  DiscussionModelParticipantLaunchV1Schema, DiscussionCrewParticipantLaunchV1Schema,
+]));
+export type DiscussionReservedParticipantLaunchV1 = z.infer<typeof DiscussionReservedParticipantLaunchV1Schema>;
+
+export function isDiscussionCrewParticipantLaunch(
+  launch: unknown,
+): launch is DiscussionCrewParticipantLaunchV1 {
+  return typeof launch === 'object' && launch !== null && 'kind' in launch && launch.kind === 'crew_member';
+}
+
 /** The shared roster names the executable contribution and selected model. */
-export function projectDiscussionModelParticipantDisplayV1(launch: DiscussionModelParticipantLaunchV1): DiscussionModelParticipantDisplayV1 {
+export function projectDiscussionModelParticipantDisplayV1(launch: DiscussionReservedParticipantLaunchV1): DiscussionModelParticipantDisplayV1 {
+  if (isDiscussionCrewParticipantLaunch(launch)) return launch.display;
   const modelId = readAuthoredSessionModelSelection(launch)?.ref.modelId ?? launch.configuration?.model.value ?? undefined;
   return { agentIdentity: launch.agentTarget.identity, ...(modelId === undefined ? {} : { modelId }) };
 }
