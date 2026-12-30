@@ -20,6 +20,10 @@ import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurre
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createSessionTranscriptFollowLeaseRegistry } from '@/api/session/followSessionTranscript';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { SESSION_SEND_PRESENTATION } from '@/cli/commands/session/sendPresentation';
 import { createSettledTranscriptHistoryFollow } from '@/api/session/createServerBackedSessionTranscriptStore';
@@ -451,6 +455,87 @@ describe('original CLI Session Action delivery', () => {
             expect(await following).toMatchObject({
                 ok: false, errorCode: 'machine_offline', error: expect.stringMatching(/computer.*offline/i),
             });
+        });
+    });
+
+    it('follows encrypted transcript rows only with the admitted Session key', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-token-follow-' }, async () => {
+            const sessionId = 'c123456789012345678901234';
+            const anotherSessionId = 'c223456789012345678901234';
+            const accountId = 'requester';
+            const serverIdentityId = 'srv_home';
+            const actionId = 'transcript.follow';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+            const key = new Uint8Array(32).fill(35);
+            const ctx = { encryptionKey: key, encryptionVariant: 'dataKey' as const };
+            const ownerKey = new Uint8Array(32).fill(22);
+            const recipient = nacl.box.keyPair.fromSecretKey(ownerKey).publicKey;
+            const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'e2ee', share: null,
+                metadataLayoutVersion: 1,
+                metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    material: { type: 'dataKey', machineKey: ownerKey, publicKey: recipient },
+                    ownerMetadata: { v: 1 }, randomBytes: length => new Uint8Array(length).fill(24),
+                }),
+                agentState: encryptSessionPayload({ ctx, payload: { controlledByUser: false } }), agentStateVersion: 2,
+                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+                    dataKey: key, recipientPublicKey: recipient, randomBytes: length => new Uint8Array(length).fill(23) })).toString('base64') });
+            const row = { id: 'answer', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
+                content: { t: 'encrypted', c: encryptSessionPayload({ ctx, payload: {
+                    role: 'agent', content: { type: 'text', text: 'answer from the encrypted Session' },
+                } }) } };
+            const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
+                targets: { sessions: [sessionId], machines: [] } };
+            const authorize = (target: string) => ({
+                ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token, binding: {
+                    accountId, principalId: accountId, serverIdentityId, accountEncryptionMode: 'e2ee',
+                    credentialId: '11111111-1111-4111-8111-111111111111', grant, actionId, requestId: 'follow-request',
+                    machineId: 'token-machine', installationId: 'token-installation', custodianAccountId: accountId,
+                    requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId: target },
+                } }),
+                requesterHttpProjection: { accountId, serverId: serverIdentityId, serverIdentityId,
+                    serverHttpBaseUrl: 'https://home.test', accountEncryptionMode: 'e2ee' as const,
+                    isCurrent: async () => true, createRequestHeaders: async () => ({ authorization: `Bearer ${token}` }) },
+            });
+            vi.stubGlobal('fetch', async () => Response.json({ features: { sessions: { enabled: true } }, capabilities: {} }));
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                    mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                } };
+                if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+                if (path === `/v2/sessions/${anotherSessionId}`) return { status: 200, data: { session: { ...session, id: anotherSessionId } } };
+                if (path === `/v1/sessions/${sessionId}/messages`) return { status: 200, data: {
+                    messages: [row], hasMore: false, nextBeforeSeq: null, nextAfterSeq: 1,
+                } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            network.observe = () => createApiSessionSocketStub();
+            const registry = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 60_000 });
+            const executor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null }, transcriptFollowLeaseRegistry: registry,
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+            const follow = (authorization: ReturnType<typeof authorize>, id = sessionId) => executor.execute(actionId,
+                { sessionId: id, cursor: '0', leaseId: 'token-follow', projection: 'openedMessagesV1',
+                    agentStateVersion: -1, sharedMetadataVersion: -1 }, { surface: 'rpc', externalActionExecutionAuthorization: authorization });
+            const authorization = authorize(sessionId);
+            const custody = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true, exactSessionKey: key });
+            try {
+                const bearerOnly = await follow(authorize(sessionId));
+                expect(bearerOnly).toMatchObject({ ok: false, errorCode: 'client_required' });
+                expect(await follow(authorization, anotherSessionId)).toMatchObject({ ok: false, errorCode: 'client_required' });
+                const answer = await follow(authorization);
+                expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true,
+                    result: { projection: 'openedMessagesV1', nextCursor: '1',
+                        agentState: { version: 2, value: { controlledByUser: false } },
+                        sharedMetadata: { version: 1, value: { v: 1 } },
+                        items: [{ id: row.id, seq: row.seq,
+                        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'answer from the encrypted Session' } } },
+                    }] } });
+            } finally {
+                custody?.dispose();
+                await registry.dispose();
+            }
         });
     });
 

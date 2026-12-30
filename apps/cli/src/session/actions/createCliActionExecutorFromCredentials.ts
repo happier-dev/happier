@@ -164,7 +164,7 @@ import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresDetachedRunLaunchRequester, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
-import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization, readRequesterActionCredentialRefusal, requireAccountKeysForClientActions } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization, readRequesterActionCredentialRefusal, readRequesterApiTokenExactSessionMaterial, requireAccountKeysForClientActions } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
 import { ManagedResourceTargetV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachineRead } from '@/machines/managed/readManagedMachine';
@@ -1388,15 +1388,18 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               params.resolveComposerAttachmentSendPreparation,
           }
         : {}),
-      resolveTranscriptStore: async (sessionId, signal) => {
+      resolveTranscriptStore: async (sessionId, context) => {
         const [{ createServerBackedSessionTranscriptStore }, { fetchOpenedSessionStateFromServer }] = await Promise.all([
           import('@/api/session/createServerBackedSessionTranscriptStore'), import('@/api/session/snapshotSync'),
         ]);
+        const signal = context?.signal;
+        const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId);
         const serverFeaturesSnapshot = await resolveServerFeaturesSnapshotForCredentials(credentials);
         const transport = await resolveSessionTransportContext({
           reason: 'session-action',
           credentials,
           idOrPrefix: sessionId,
+          ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
           ...(signal ? { signal } : {}),
           ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}),
         });
@@ -1407,7 +1410,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           transport.rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
           && readSessionAccessProjectionRoleV1(transport.rawSession) === 'recipient'
             ? { metadataAuthority: 'shared_editor' as const, accountEncryptionCurrentness: null }
-            : { credentials, accountEncryptionCurrentness: transport.accountEncryptionCurrentness };
+            : exactSessionMaterial
+              ? { metadataAuthority: 'session_key' as const, accountEncryptionCurrentness: null }
+              : { credentials, accountEncryptionCurrentness: transport.accountEncryptionCurrentness };
         return createServerBackedSessionTranscriptStore({
           token: credentials.token,
           sessionId: transport.sessionId,
