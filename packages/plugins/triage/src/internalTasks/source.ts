@@ -423,9 +423,14 @@ async function invokeWrite(operation: () => Promise<HostWriteResult | ActionAppr
 function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResult): TriageTaskWriteResultV1 {
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' };
   if (result.status === 'applied') return { kind: 'applied', observation: observation(result.todo, result) };
+  return internalTaskWriteFailureV1(result);
+}
+type HostWriteFailure = Exclude<HostWriteResult, { status: 'applied' }>;
+/** What stopped a write of the host's own Task Actions, with the reason its owner gave. */
+export function internalTaskWriteFailureV1(result: HostWriteFailure): Exclude<TriageTaskWriteResultV1, { kind: 'applied' }> {
   if (result.status === 'uncertain') return { kind: 'uncertain', failure: UNAVAILABLE };
   if (result.status === 'refused') return { kind: 'refused', reason: result.reason };
-  return { kind: 'failed', failure: UNAVAILABLE };
+  return { kind: 'failed', failure: result.status === 'failed' ? { class: 'transient', code: result.reason } : UNAVAILABLE };
 }
 
 export async function createInternalTask(input: TriageTaskCreateInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {

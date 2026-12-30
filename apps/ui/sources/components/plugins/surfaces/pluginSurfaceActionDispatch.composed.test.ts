@@ -5336,6 +5336,21 @@ describe('Account Action placement through the executable dispatcher', () => {
             .toEqual([expect.objectContaining({ t: 'plain', v: expect.objectContaining(draft.fields) })]);
     });
 
+    it('names an offline Home when only the Task request finds out', async () => {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const home = rpcHomes.get('server-client-action')!;
+        const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        network.setHttpResponder(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname.startsWith('/v1/kv') || pathname.startsWith('/v1/tasks')) throw new TypeError('Failed to fetch', { cause: refused });
+            return createEmptyAccountBootstrapHttpResponse(pathname, init);
+        });
+        expect(await createFrontDoorActionExecute().confirmed('tasks.internal.edit',
+            { fields: { title: 'Keep my edit' }, taskId: 'draft-target', expectedVersion: 1 },
+            { serverId: home.id, expectedAccountId: home.accountId, surface: 'ui', authority: 'present_user' },
+        )).toMatchObject({ ok: true, result: { status: 'failed', reason: 'server_unreachable' } });
+    });
+
     it('retains the Account refusal proof through the HTTP carrier and client invocation', async () => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { createPluginSurfaceActionFailureError, projectClientActionInvocationFailure } = await import('./actionFailure');

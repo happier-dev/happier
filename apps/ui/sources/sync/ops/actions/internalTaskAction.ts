@@ -7,9 +7,11 @@ import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKv
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { sync } from '@/sync/sync';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { randomUUID } from '@/platform/randomUUID';
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 function captureActiveTaskAccount(signal?: AbortSignal) {
@@ -34,6 +36,19 @@ function captureActiveTaskAccount(signal?: AbortSignal) {
   return { scope: lifetime.scope, credentials, request, requireCurrent };
 }
 
+/** The Task operation reports a failed request by its code, so an unreachable Home gets its own. */
+function nameUnreachableHome(request: ServerFetch, credentials: AuthCredentials): ServerFetch {
+  const named: ServerFetch = async (path, init, options) => {
+    try { return await request(path, init, options); }
+    catch (error) {
+      const code = readServerUnreachableFetchCode(error);
+      throw code === null ? error : Object.assign(new TypeError('Failed to fetch', { cause: error }), { code });
+    }
+  };
+  bindAccountEncryptionObservation(named, readAccountEncryptionObservationBinding(request, credentials) ?? undefined);
+  return named;
+}
+
 export async function executeInternalTaskHostAction(args: Readonly<{
   actionId: InternalTaskActionId; input: unknown; shares?: ItemSharesV1; signal?: AbortSignal;
 }>, admittedAccount?: LazyActionAccountContext): Promise<InternalTaskActionOutput> {
@@ -44,7 +59,7 @@ export async function executeInternalTaskHostAction(args: Readonly<{
   } : captureActiveTaskAccount(args.signal);
   if (!account) return { status: 'unavailable' };
   const { scope, ...transport } = account;
-  const options = { ...transport, ...scope, signal: args.signal };
+  const options = { ...transport, request: nameUnreachableHome(transport.request, transport.credentials), ...scope, signal: args.signal };
   return executeInternalTaskAction({ ...args, scope, requireCurrent: transport.requireCurrent, createId: randomUUID,
     port: createTodoAccountKvTransport(options),
     resources: createUiTaskResourceOptions(options),

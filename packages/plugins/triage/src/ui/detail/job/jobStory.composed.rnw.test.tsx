@@ -35,6 +35,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
   let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
   let lists = 0;
   let refuseEdit = false;
+  let offline = false;
   const opens: unknown[] = [];
   const edits: Writes = [];
   const creates: Writes = [];
@@ -77,12 +78,21 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       { dataClient: dataClient as PluginUiDataClient }),
     surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
-    handlers: { openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
+    handlers: { presentActionFailure: async ({ failure }) => ({
+      reason: failure.errorCode === 'server_unreachable' ? 'Can’t reach this Home' : null, nextStep: null, technicalDetails: [],
+    }), openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
       if (action === 'tasks.internal.list') {
         lists += 1;
         return list();
       }
       if (action === 'tasks.internal.delete') return { kind: 'approval_request_created', artifactId: 'review', actionId: action };
+      if (offline) {
+        const unreachable = { status: 'failed', reason: 'server_unreachable' };
+        if (action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) return unreachable;
+        const { entryRef: { source: _source, ...localRef }, fields } = TriageEditTaskActionInputV1Schema.parse(input);
+        return editInternalTask({ v: 1, instance, localRef, fields }, { accountScope: scope, signal: new AbortController().signal,
+          services: { actions: { execute: async () => unreachable } } } as unknown as TriageDataActionContext);
+      }
       if (action === 'tasks.internal.create') {
         const request = input as { fields: { title: string; parentId: { entryId: string } } };
         creates.push(request);
@@ -108,7 +118,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, edits, creates, refuseEdits: () => { refuseEdit = true; },
+  return { listReads: () => lists, opens, edits, creates, refuseEdits: () => { refuseEdit = true; }, goOffline: () => { offline = true; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
 
@@ -232,6 +242,29 @@ it('leaves a deletion to its review instead of calling it a failed save', async 
     await act(async () => { remove.click(); });
     expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
     expect(section('triage-job-sub-tasks').textContent).not.toMatch(/could not save|couldn’t be saved/i);
+  } finally { await ui.dispose(); }
+});
+
+it.each(['a new name', 'a new Task'])('says that the Home is out of reach and keeps %s', async what => {
+  const ui = await openStory(build, [job, build, review]);
+  try {
+    ui.goOffline();
+    if (what === 'a new name') {
+      await pressLabel(`More for ${review.title}`);
+      const rename = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(node => /Rename/.test(node.textContent ?? ''))!;
+      await act(async () => { rename.click(); });
+    } else {
+      await pressLabel('Add a Task');
+    }
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="New name"], input[aria-label="Name of the Task"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Try it twice');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await pressLabel(what === 'a new name' ? 'Save' : 'Add');
+    expect(section('triage-job-sub-tasks').textContent).toContain('Can’t reach this Home');
+    expect(section('triage-job-sub-tasks').textContent).not.toMatch(/could not save|couldn’t be saved/i);
+    expect(field.isConnected && field.value).toBe('Try it twice');
   } finally { await ui.dispose(); }
 });
 

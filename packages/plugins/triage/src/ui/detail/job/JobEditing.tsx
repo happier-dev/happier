@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { Banner, Button, Form, IconButton, Icon, Row, Stack } from '@happier-dev/plugin-ui';
-import type { TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
-import { taskWriteMessage } from '../../taskWriteMessage.js';
+import { Button, Form, IconButton, Icon, Row, Stack } from '@happier-dev/plugin-ui';
+import { triageTaskWriteInvocationFailureV1 } from '../../../actions/taskWriteFailure.js';
+import { internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
+import type { TaskWritePresentationResult } from '../../taskWriteMessage.js';
+import { TaskWriteNotice } from '../TaskWriteNotice.js';
 import type { TriageJobPhase, TriageJobTask } from './jobModel.js';
 import type { useTriageJobEdits } from './useTriageJobEdits.js';
 import type { TriageJobWords } from './jobWords.js';
@@ -28,13 +30,13 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords): Triage
   const { text } = words;
   const [naming, setNaming] = React.useState<Naming | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const [failure, setFailure] = React.useState<string | null>(null);
+  const [failure, setFailure] = React.useState<TaskWritePresentationResult | null>(null);
   const run = (write: () => Promise<unknown>, then?: () => void) => {
     setBusy(true); setFailure(null);
     void write().then(result => {
-      const said = readJobWriteFailure(result, words);
-      if (said === null) then?.(); else setFailure(said);
-    }, () => setFailure(text('plugins.triage.tasks.job.writeFailed', 'This couldn’t be saved. Try again.'))).finally(() => setBusy(false));
+      const stopped = readJobWriteFailure(result);
+      if (stopped === null) then?.(); else setFailure(stopped);
+    }, error => setFailure(triageTaskWriteInvocationFailureV1(error))).finally(() => setBusy(false));
   };
   const field = naming === null ? null : (
     <NameField key={naming.kind === 'rename' ? naming.task.key : naming.kind} words={words} busy={busy}
@@ -53,24 +55,23 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords): Triage
     remove: (task, phase) => run(() => phase ? edits.deletePhase(task) : edits.deleteTask(task)),
     foot: field === null && failure === null ? null : <Stack gap="small">
       {field}
-      {failure === null ? null : <Banner tone="warning" title={failure} />}
+      <TaskWriteNotice result={failure} context={{ sourceName: 'Happier', operation: 'edit' }} />
     </Stack>,
   };
 }
 
-/** `null` when the write landed or the person declined its confirmation; otherwise what stopped it, in words. */
-function readJobWriteFailure(result: unknown, words: TriageJobWords): string | null {
+/** `null` when the write landed or the person declined its confirmation; otherwise what stopped it. */
+function readJobWriteFailure(result: unknown): TaskWritePresentationResult | null {
   if (result === null || typeof result !== 'object') return null;
   // Its review waits for the person; nothing has been refused.
   if (isPluginActionApprovalRequestCreated(result)) return null;
   if ('kind' in result) {
-    const settled = result as TriageTaskWriteResultV1;
-    return settled.kind === 'applied' ? null : taskWriteMessage(words.text, settled);
+    const settled = result as TaskWritePresentationResult;
+    return settled.kind === 'applied' ? null : settled;
   }
-  const { status, reason } = result as Readonly<{ status?: unknown; reason?: unknown }>;
+  const { status } = result as Readonly<{ status?: unknown }>;
   if (status === 'applied' || status === 'deleted' || status === 'cancelled') return null;
-  if (status === 'uncertain') return words.text('plugins.triage.tasks.job.unsure', 'It isn’t certain yet whether this was saved. The page shows it as soon as it is.');
-  return taskWriteMessage(words.text, { kind: 'refused', reason: typeof reason === 'string' ? reason : String(status) } as TriageTaskWriteResultV1);
+  return internalTaskWriteFailureV1(result as Parameters<typeof internalTaskWriteFailureV1>[0]);
 }
 
 function NameField(props: Readonly<{
