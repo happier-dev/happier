@@ -33,23 +33,19 @@ import {
 import type { SemanticTranscriptItem } from './transcript/semanticTranscriptItem';
 import type { HostExternalSessionsAuthorService } from '@/session/external/privateContract';
 import type { PluginSubagentsHostService } from '@/session/subagents/pluginSubagentsService';
-import { getSessionTranscript } from './getSessionTranscript';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { hasPluginSessionAccess, projectPluginSessionAccessIdentity } from '@happier-dev/protocol/sessions/pluginAccess';
 import type { PluginSessionAccess, PluginSessionAccessScope } from '@happier-dev/protocol';
 import { projectPluginSessionPlacement } from './pluginSessionDestination';
-import { readSessionProjectedTurnStatus } from '@/session/query/detectSessionTurnInFlight';
 import { observePluginSessionInventory, pluginSessionRuntimeAvailability as runtimeAvailability,
   type ObservedPluginSession } from './pluginSessionsInventoryObservation';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readCurrentMessageActionReferenceRowV1, resolveServerMessageActionReferenceV1 } from '@/api/session/messageActionReference';
 import { configuration } from '@/configuration';
 import { decodeSessionMediaImagePixels } from '@/session/media/imageInspection';
 import { normalizeSessionMediaMimeType, sniffSessionMediaMimeType } from '@/session/media/mime';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
-import { messageAttachmentToStructuredImageInput, sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { SessionImageReadReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 export type { PluginSessionAccess, PluginSessionAccessScope } from '@happier-dev/protocol';
 
@@ -659,9 +655,11 @@ export function createPluginSessionsInventory(
       // The authorizing read already opened this Session's presentation metadata, with its recovery history.
       const { credentials, metadata, raw, crypto } = await readAuthorizedSession(sessionId, 'read', signal);
       if (typeof metadata?.path !== 'string') throw invalid();
+      const { messageAttachmentToStructuredImageInput, sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } = await import('@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths');
       const image = 'message' in selected ? await runWithServerHttpBaseUrl(params.serverUrl ?? resolveServerHttpBaseUrl(), async () => {
         if (!crypto) throw invalid();
         const reference = selected.message;
+        const { readCurrentMessageActionReferenceRowV1, resolveServerMessageActionReferenceV1 } = await import('@/api/session/messageActionReference');
         const admitted = await resolveServerMessageActionReferenceV1({ token: credentials.token, reference, signal });
         if (admitted.status !== 'available') throw invalid();
         const row = await readCurrentMessageActionReferenceRowV1({ credentials, token: credentials.token,
@@ -810,6 +808,7 @@ export function createPluginSessionsInventory(
         const observe = async () => {
           try {
             // Authorize before subscribing, then subscribe before the baseline read.
+            const { readSessionProjectedTurnStatus } = await import('@/session/query/detectSessionTurnInFlight');
             const credentials = await assertSessionAccess(sessionId, 'read', signal);
             if (!isWatching()) return;
             source = openSessionEventSource({
@@ -850,6 +849,7 @@ export function createPluginSessionsInventory(
                 }
                 let hasMore = includeMessages;
                 while (hasMore && isWatching()) {
+                  const { getSessionTranscript } = await import('./getSessionTranscript');
                   const page = await getSessionTranscript({
                     credentials: session.credentials,
                     idOrPrefix: sessionId,

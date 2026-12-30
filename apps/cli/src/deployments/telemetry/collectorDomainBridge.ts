@@ -1,9 +1,6 @@
 import { homedir } from 'node:os';
 import { observeNativeCaddyContainer, createNativeCaddyAdminExchange, type NativeDockerEngineFacts } from '@happier-dev/cli-common/machineSetup';
 import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
-import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
-import { createProjectNativeInvocationCustody } from '@/workspaces/projectSetup/projectSetupExecution';
-import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { acquirePrivateServiceContainerBridge, readPrivateServiceContainerRelayHost, type PrivateServiceContainerBridge } from '../targets/ownServer/privateServiceContainerBridge';
 import { readCaddyTelemetryCollectorBridges } from '../targets/ownServer/caddyRouteMaterialization';
 
@@ -17,6 +14,9 @@ export type InstalledCollectorCaddy = CollectorDomainNative & Readonly<{ configu
  * The persisted route contains the relay alias required after restart.
  */
 export async function readInstalledCollectorCaddy(signal: AbortSignal): Promise<InstalledCollectorCaddy | null> {
+    const { createProjectNativeIo } = await import('@/workspaces/projectSetup/projectNativeIo');
+    const { createProjectNativeInvocationCustody } = await import('@/workspaces/projectSetup/projectSetupExecution');
+    const { readNativeComposeEngine, retainNativeDockerContainerRemoval } = await import('@/daemon/local/services/launch/nativeComposeEngine');
     const custody = createProjectNativeInvocationCustody({ signal });
     const release = async () => { try { await custody.release(); } finally { custody.dispose(); } };
     try {

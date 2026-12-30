@@ -8,6 +8,7 @@ import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '../sources/generatedBundled
 import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '../sources/generatedBundledPlugins';
 import { readAdmittedPluginRegistryStateSync, resolveBundledPluginMachineEnablement } from '@/plugins/store/registry/admittedState';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { readPackagedContributionRegistry, type ProcessRoleContributions } from './packagedRegistry';
 
 let daemonRuntimeContributionRegistry: ResolvedContributionRegistry | null = null;
 let daemonRuntimePluginEnablement: Readonly<Record<string, ResolvedPluginEnablement>> | undefined;
@@ -116,4 +117,12 @@ export function getDaemonRuntimeContributionRegistryForPlugins(pluginIds: readon
     resolveBuiltInContributions({ pluginIds, contributionDomain: 'daemonRuntime', pluginEnablementById }),
   );
   return applyDaemonRuntimeAdmission(declarations, pluginEnablementById);
+}
+
+/** The classifier consumes only these daemon families, which also exist in the full packaged projection. */
+export function getDaemonRuntimeProcessRoleContributions(): ProcessRoleContributions {
+  if (daemonRuntimeContributionRegistry) return daemonRuntimeContributionRegistry;
+  const enablement = readDaemonRuntimePluginEnablement();
+  const packaged = Object.values(enablement).every(fact => fact.enabled) ? readPackagedContributionRegistry() : undefined;
+  return packaged ?? getDaemonRuntimeContributionRegistry();
 }

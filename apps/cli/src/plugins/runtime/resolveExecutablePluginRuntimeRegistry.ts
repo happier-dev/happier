@@ -1,6 +1,5 @@
 import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { declareMachineMcpEvents, readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -29,9 +28,6 @@ import { createAccountMachineSourceDeclarationReader } from './invocation/action
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { createProductionPluginSettingsHostFactory } from './invocation/services/settingsHost';
 import { createPluginInvocationHostEventsService, createStablePluginEventsBroker, type DeclaredEventHandler, type DeclaredEventSubscriptionRegistration } from './invocation/services/events';
-import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
-import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
-import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOperation';
 import { bindMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
 import { prepareMemberReviewLaunch } from '@/daemon/agentRuntime/memberReviewPlacement';
 import type { ExecutionRunLaunchInput, ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
@@ -44,7 +40,7 @@ import { createCommittedContributedActionDefinitionLister, createCommittedContri
 import type { PluginReloadController } from './reload/controller';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { resolveProjectNativeAdapter, type ProjectNativeAdapterResolutionV1 } from './lifecycle/contributions/targetProjectNativeAdapters';
+import type { ProjectNativeAdapterResolutionV1 } from './lifecycle/contributions/targetProjectNativeAdapters';
 import type { ProjectNativeAdapterRoleV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import type { ResolvedPluginExecutable } from './invocation/services/exec';
 import { authorizePluginExecLaunchForHost } from './invocation/services/exec';
@@ -57,7 +53,6 @@ import type { PluginUiReadStoredImageResultV1 } from '@happier-dev/protocol/plug
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionPresentationMetadataView, resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
-import { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { SharedManagedProviderGatewayBinding } from './invocation/services/managedServicesAdapter';
@@ -100,12 +95,9 @@ import {
 import { createMcpSignInConnectedAccountRegistration } from '@/mcp/oauth/mcpSignInRuntime';
 import { assembleAutomationRuntime } from './composition/automationAssembly';
 import { createCliHealthCheckSourceSnapshotReader, createCliSavedEnvironmentHealthCheckDefinitionsReader } from '@/session/actions/workflowTriggers';
-import { readSavedEnvironmentHealthResults } from '@happier-dev/plugins-machine-services/health-results';
 import { createSavedHealthChecksHost } from '@/deployments/healthChecks/savedHealthChecks';
-import { closeRemovedEnvironmentNoticesForHost } from '@/deployments/deploymentServiceHealthNotices';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { publishSavedServiceHealthResult } from '@/deployments/healthChecks/publishServiceHealth';
 import { createPluginWebhookHeartbeatClient } from './webhooks/heartbeatClient';
 import { createPluginWebhookDaemonPost } from './webhooks/daemonHttp';
 import {
@@ -173,7 +165,6 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createDeploymentTelemetryHost } from '@/deployments/telemetry/collectorHost';
 import { createCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from '@/deployments/telemetry/readCollectorDatabaseBindings';
-import { readInstalledCollectorCaddy } from '@/deployments/telemetry/collectorDomainBridge';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { SessionExecutionTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { QualifiedConnectedAccountPurposeBindingsV1, ConnectedAccountRequestAuthUseV1, ProviderRuntimeBindingBasisV1, PluginContributionIdentityV1, PluginMachineExecutionOriginV1, PluginMachineMaterializationRefV1, TargetActionApprovalReplayPlacementV1, NormalizedPluginAccountCollectionContractV1, PluginCollectionCandidatePreparationBindingV1, PluginCollectionContractRefV1, PluginReleaseRefV1, PluginUiArtifactDigestV1, PluginResourceContextV1, PluginActionPresentUserGatePolicy } from '@happier-dev/protocol';
@@ -235,7 +226,7 @@ import { createTargetSecretSources, type SecretSourceCallOptionsV1 } from './lif
 import { assertVoiceSpeechHttpRecipient, assertVoiceSpeechPlaintextDestinationLocal } from './lifecycle/contributions/voiceSpeechHttpPolicy';
 import { projectTargetProviderRuntimes } from './lifecycle/contributions/targetProviders';
 import { buildTargetActionInvocationRegistry } from './invocation/buildTargetActionRegistry';
-import { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
+import type { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createDeploymentDatabasesInvocationServicesForHost } from '@/deployments/targets/createDeploymentDatabasesInvocationServicesForHost';
 import { createDynamicResourceActionBinding } from './invocation/services/resourceActions';
 import { executeContributedAction, isGuestAgentPluginChild, type ClientContributedActionExecutor } from './invocation/actions/executeContributedAction';
@@ -264,7 +255,6 @@ import { isRestrictedDeploymentCarrierCodecV1 } from '@happier-dev/protocol/sess
 import { DatabaseAccessReadResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createPluginSessionsInventory } from '@/session/services/pluginSessionsInventory';
 import { executePluginSessionMessageAction } from '@/session/services/executePluginSessionMessageAction';
-import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
 import {
     createCurrentGlobalExternalSessionsAuthorBinding,
     createCurrentGlobalExternalSessionsAuthorService,
@@ -297,7 +287,6 @@ import { projectContributedActionExecuteResult, type InvokeContributedAction } f
 import { createRequesterActionsHostExecutor } from './invocation/services/requesterActions';
 import type { StableTargetedContributionsOwner } from './invocation/services/targetedContributions';
 import { createManifestTargetedContributionsService, mergeTargetedContributionManifestDeclarations, resolveManifestTargetedContributions, type TargetedContributionManifestSnapshot } from '@happier-dev/cli-common/plugins/registration';
-import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { invokeAccountMachineSourceAction, resolveAccountMachineSourceActionMachine } from './invocation/actions/accountMachineActionTransport';
 import {
     createStablePluginDaemonDatabaseHost,
@@ -330,8 +319,7 @@ import type {
     QualifiedConnectedAccountEstablishedRuntimeOwner,
 } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import {
-    createRetainedRunnerPluginResources,
-    createStablePluginResourcesOwner,
+    type createStablePluginResourcesOwner,
     type ResolveSessionResourceAccess,
     type ResourceGeneration,
     type ResourceSessionAccessWitness,
@@ -343,7 +331,6 @@ import {
     type PluginUiResourceWatchPollResult,
 } from './invocation/services/uiResourceWatch';
 import {
-    resolveStablePluginStructuredMessageConsumer,
     type StablePluginStructuredMessageResolution,
 } from './invocation/services/structuredMessageConsumer';
 
@@ -353,7 +340,6 @@ import {
     type DeclaredTransportConnector,
     type StablePluginMcpFinalPolicyEffect,
 } from './invocation/services/mcp';
-import { createStableDeclaredMcpTransportConnector } from './invocation/services/mcpDeclaredTransport';
 import { createPluginInvocationPresentation } from './invocation/services/interactions';
 import {
     createPluginInvocationLifetime,
@@ -405,8 +391,6 @@ import type {
 import type { StablePluginManagedDependenciesHost } from './invocation/services/managedDependencies';
 import { composeProviderBindingProcessAccess } from './providerBindings/invocationAccess';
 import {
-    loadAttestedRunnerAgentRuntimeLeaf,
-    verifyRunnerAgentBindingAgainstGeneration,
     type RetainedRunnerAgentServiceBinding,
 } from './runner/loadRetainedAgentRuntimeLeaf';
 import { isRunnerPinnedDevelopmentAgentSource } from './retainedPluginSourceAttestation';
@@ -452,12 +436,6 @@ import { createPluginAgentCliReadinessService } from './context/agents';
 import {
     createPluginExecSystemToolResolver,
 } from './exec/system/tools/resolveGrant';
-import {
-    createAgentCliHostResolutionEnvironment,
-    createDeclaredAgentCliSystemToolService,
-    prepareDeclaredAgentCliSystemToolService,
-    readMemberAgentCliLaunchContext,
-} from './exec/system/tools/agentCliBinding';
 import { readInvocationMemberAgentCliLaunch } from './exec/system/tools/memberAgentCliLaunch';
 import type {
     BoundAgentCliLaunchSpec,
@@ -543,7 +521,6 @@ import {
     createPluginHostedMcpServerHandle,
     createPluginHostedMcpServerRegistry,
 } from '@/mcp/createPluginHostedMcpServerHandle';
-import { startPluginHostedMcpLoopbackServer } from '@/mcp/hosted/startPluginHostedMcpLoopbackServer';
 import type { PluginHostedMcpServerSpec } from '@/mcp/hosted/runtimeTypes';
 import type {
     McpSessionResolutionInput,
@@ -840,9 +817,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ]);
     const packagedRuntimeRoot = resolveAuthoritativePackagedRuntimeCustody();
     const mcpEventMachineId = params?.connectMcpEventServer && !params.accountExecution ? params.resolveCurrentMachineId?.() : null;
-    const mcpEventSources = mcpEventMachineId ? readDeclaringMachineMcpEventSources(getActiveAccountSettingsSnapshot(), mcpEventMachineId) : [];
+    const mcpEventSettings = mcpEventMachineId ? getActiveAccountSettingsSnapshot() : null;
+    const eventDeclarations = mcpEventMachineId ? await import('@/mcp/events/declaredMachineMcpEvents') : null;
+    const mcpEventSources = mcpEventMachineId && eventDeclarations
+        ? eventDeclarations.readDeclaringMachineMcpEventSources(mcpEventSettings, mcpEventMachineId) : [];
     const cliRoot = mcpEventSources.length > 0 ? packagedRuntimeRoot?.root ?? dirname(resolveCliRuntimeAssetPath('package.json')) : null;
-    const machineMcpEvents = cliRoot ? declareMachineMcpEvents({
+    const machineMcpEvents = cliRoot && eventDeclarations ? eventDeclarations.declareMachineMcpEvents({
         sources: mcpEventSources, cliRoot, version: configuration.currentCliVersion,
         readHistoryGapTransport: (...args) => automationAssembly.readMcpHistoryGapTransport(...args),
         acknowledgeHistoryGap: (...args) => automationAssembly.acknowledgeMcpHistoryGap(...args),
@@ -1531,7 +1511,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         })];
     });
     resourcesOwner = resourceGenerations.size > 0 || dynamicResourceProducers.length > 0
-        ? await createStablePluginResourcesOwner({
+        ? await (await import('./invocation/services/resources')).createStablePluginResourcesOwner({
             registry: {
                 resources: committedResourceContributes.flatMap((resource) => {
                     if (resource.pluginId === undefined) return [];
@@ -2662,11 +2642,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         );
         const previous = currentGlobalExternalSessions;
         try {
+            const { createAgentExternalSessionsExecutionSurface } = await import('@/agent/runtime/registry/agentExternalSessionsExecutionSurface');
             const next = await createCurrentGlobalExternalSessionsAuthorService({
                 agents,
-                readConfiguredSettings: signal => readConfiguredExternalSessionSettings({
-                    agents, registry: runtimeRegistry, signal, readAmbientReleasedSettings: readAmbientReleasedAgentSettings,
-                }),
+                async readConfiguredSettings(signal) {
+                    const { readConfiguredExternalSessionSettings } = await import('@/session/external/configuredSourceSettings');
+                    return readConfiguredExternalSessionSettings({
+                        agents, registry: runtimeRegistry, signal, readAmbientReleasedSettings: readAmbientReleasedAgentSettings,
+                    });
+                },
                 // activeAgents already holds current activated runtime leases;
                 // project their executable facts without re-entering publication.
                 resolveCatalogEntry: async (agentId) => projectActivatedAgentContributions(
@@ -2902,18 +2886,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const delegate = systemToolServicesByPluginId.get(pluginId);
         if (!delegate) return undefined;
         return Object.freeze({
-            resolve(request: Parameters<typeof delegate.resolve>[0]) {
+            async resolve(request: Parameters<typeof delegate.resolve>[0]) {
                 const agent = authoritativeContributes.agents.find(candidate =>
                     candidate.pluginId === pluginId && candidate.catalogEntry?.agentCliSystemTool?.toolId === request.toolId);
                 if (!agent) return delegate.resolve(request);
+                const definitions = projectPluginSystemToolContributions(
+                    systemToolDefinitionsByPluginId.get(pluginId) ?? Object.freeze([]),
+                );
+                const { createAgentCliHostResolutionEnvironment, createDeclaredAgentCliSystemToolService } =
+                    await import('./exec/system/tools/agentCliBinding');
                 return createDeclaredAgentCliSystemToolService({
                     agentId: agent.id,
                     localAgentId: agent.identity?.localId ?? agent.id,
                     binding: agent.catalogEntry?.agentCliSystemTool,
                     runtimeSpec: agent.runtimeSpec,
-                    definitions: projectPluginSystemToolContributions(
-                        systemToolDefinitionsByPluginId.get(pluginId) ?? Object.freeze([]),
-                    ),
+                    definitions,
                     processEnv: createAgentCliHostResolutionEnvironment({ happyHomeDir: params?.happyHomeDir }),
                     delegate,
                 }).resolve(request);
@@ -3608,9 +3595,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             redactResultText: value => invocationServiceOwners.redactDiagnosticText(diagnosticScope, value, 'result'),
         };
     }
-    declaredMcpTransportConnector = createStableDeclaredMcpTransportConnector({
-        resolveExecutable: executableResolver,
-    });
+    declaredMcpTransportConnector = async input => {
+        const { createStableDeclaredMcpTransportConnector } = await import('./invocation/services/mcpDeclaredTransport');
+        return createStableDeclaredMcpTransportConnector({ resolveExecutable: executableResolver })(input);
+    };
     // Initial adoption precedes the health consumers; later adoptions reconcile
     // synchronously after the canonical source snapshot has been replaced.
     let reconcileAdoptedHealthChecks: (() => void) | undefined;
@@ -4000,7 +3988,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const attempt = await executeContributedAction({
             runtimeRegistry,
             ...(intentCredentials ? {
-                requestCurrentIntent: createCredentialedTargetActionCurrentIntent(intentCredentials),
+                requestCurrentIntent: (await import('@/session/actions/approvals/credentialedTargetActionCurrentIntent'))
+                    .createCredentialedTargetActionCurrentIntent(intentCredentials),
             } : {}),
             ...(request.approvalContext ? { approvalContext: request.approvalContext } : {}),
             ...(request.presentUserIntent ? { presentUserIntent: request.presentUserIntent } : {}),
@@ -4260,7 +4249,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return runWithServerHttpBaseUrl(collectorServerHttpBaseUrl, () =>
                     createCredentialedAccountArtifactStore(collectorCredentials).readArtifactContents(artifactIds, { signal }));
             },
-            readInstalledCollectorCaddy,
+            async readInstalledCollectorCaddy(signal) {
+                const { readInstalledCollectorCaddy } = await import('@/deployments/telemetry/collectorDomainBridge');
+                return readInstalledCollectorCaddy(signal);
+            },
             ...(params?.ensureEnvironmentServices ? { restoreLocalDeploymentRelays: () => params.ensureEnvironmentServices!() } : {}),
             ...(collectorConnection && { databaseBindings: {
                 async read(environmentId, signal) {
@@ -4375,11 +4367,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     serverHttpBaseUrl: notificationServerHttpBaseUrl, signal });
                 const definitions = await readDefinitions(request);
                 if (definitions.length !== request.triggerIds.length) throw new PluginError({ code: 'source_changed', retryable: true });
+                const { readSavedEnvironmentHealthResults } = await import('@happier-dev/plugins-machine-services/health-results');
                 return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions, readLastCheckedAt }, signal);
             },
             async onDomainRemoved(request) {
                 const credentials = await readHealthCheckCredentialsFor(request.requester);
                 if (!credentials || readAccountIdFromToken(credentials.token) !== request.accountId) return false;
+                const { closeRemovedEnvironmentNoticesForHost } = await import('@/deployments/deploymentServiceHealthNotices');
                 return closeRemovedEnvironmentNoticesForHost({ credentials, serverId: request.serverId,
                     serverHttpBaseUrl: request.requester?.requesterHttpProjection?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl },
                 request.environmentId, request.signal, request.domainId);
@@ -4414,7 +4408,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             readHeartbeatReceipt: heartbeatClient.read,
             manageHeartbeat: heartbeatClient.manage,
             onDomainResult: value => currentDomainEdgeObservation.publish(value),
-            onServiceResult: value => publishSavedServiceHealthResult(projectManagedServicesOwner, value),
+            async onServiceResult(value) {
+                const { publishSavedServiceHealthResult } = await import('@/deployments/healthChecks/publishServiceHealth');
+                await publishSavedServiceHealthResult(projectManagedServicesOwner, value);
+            },
             openDomainArtifacts: async (artifactIds, signal, requester) => {
                 if (artifactIds.length === 0) return [];
                 const current = await readHealthCheckCredentialsFor(requester);
@@ -5438,7 +5435,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return null;
         }
     };
-    function readDeploymentTargetRoleAdmissionHost(context: import('@happier-dev/protocol').ActionExecutorContext) {
+    async function readDeploymentTargetRoleAdmissionHost(context: import('@happier-dev/protocol').ActionExecutorContext) {
         const machineId = params?.resolveCurrentMachineId?.() ?? params?.accountExecution?.machineId ?? null;
         // Custody and execution realm are separate: a daemon runtime may
         // use its explicitly captured Account without becoming an Account runtime.
@@ -5451,6 +5448,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
             isCurrent: async () => configuration.activeServerId === sessionCredentialsServerId,
         } : undefined);
+        const { createDeploymentTargetRoleAdmissionHost } = await import('@/deployments/targets/createDeploymentTargetRoleAdmissionHost');
         return createDeploymentTargetRoleAdmissionHost(context, {
             resolveRequesterIdentity: async actionContext => {
                 const physical = params?.readDaemonRequesterWorkAttribution?.();
@@ -7721,7 +7719,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (verifiedBinding.sourceCustody.kind === 'development') {
                 if (runnerSnapshotIdentity
                     && isRunnerPinnedDevelopmentAgentSource(verifiedBinding)) {
-                    return await verifyRunnerAgentBindingAgainstGeneration({
+                    return await (await import('./runner/loadRetainedAgentRuntimeLeaf')).verifyRunnerAgentBindingAgainstGeneration({
                         paths: resolvePluginStorePaths({ happyHomeDir: params?.happyHomeDir }),
                         binding: verifiedBinding,
                         developmentRunnerSnapshotIdentity: runnerSnapshotIdentity,
@@ -7786,7 +7784,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     declaredAgent,
                 });
             }
-            return await verifyRunnerAgentBindingAgainstGeneration({
+            return await (await import('./runner/loadRetainedAgentRuntimeLeaf')).verifyRunnerAgentBindingAgainstGeneration({
                 paths: resolvePluginStorePaths({
                     happyHomeDir: params?.happyHomeDir,
                 }),
@@ -7928,6 +7926,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         };
 
     resolveAgentPluginSettings = async ({ pluginId, localAgentId, includeDefaults = true, withholdAccount, signal }) => {
+        const { resolveAgentAccountSettingsApplicationContext } = await import('./agentPluginSettings');
         const context = await resolveAgentAccountSettingsApplicationContext({
             mode: 'ambient', identity: { pluginId, localId: localAgentId }, includeDefaults, withholdAccount, signal,
             registry: { contributes: authoritativeContributes, createPluginSettingsService: createAmbientPluginSettingsService },
@@ -7960,12 +7959,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }
         const declaredAgentLocalId = declaredAgent.identity?.localId ?? declaredAgent.id;
         const nativeOperation = agentParams.nativeOperation ?? (agentParams.auxiliaryNativeOperation && params?.agentIsolation?.read()?.enabled
-            ? await prepareAgentAuxiliaryNativeOperation({ machine: params.agentIsolation,
+            ? await (await import('./agentAuxiliaryNativeOperation')).prepareAgentAuxiliaryNativeOperation({ machine: params.agentIsolation,
                 requester: readDaemonManagedServiceRequester(), correlationId: agentParams.correlationId,
                 signal: agentParams.signal })
             : undefined);
         if (nativeOperation && agentParams.auxiliaryNativeOperation) agentParams.auxiliaryNativeOperation.retainCleanup(nativeOperation);
         const agentIsolation = nativeOperation?.agentIsolation ?? agentParams.sessionControlAgentIsolation ?? params?.agentIsolation;
+        const { createAgentCliHostResolutionEnvironment, prepareDeclaredAgentCliSystemToolService, readMemberAgentCliLaunchContext } =
+            await import('./exec/system/tools/agentCliBinding');
         const readMemberLaunch = () => readMemberAgentCliLaunchContext(agentIsolation, 'agent_invocation_services');
         const binding = declaredAgent.catalogEntry?.agentCliSystemTool;
         const runtimeSpec = declaredAgent.runtimeSpec;
@@ -8384,7 +8385,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 } catch (error) { lifetime.complete(); throw error; }
             },
         }),
-        resolveProjectNativeAdapter(reference, role) {
+        async resolveProjectNativeAdapter(reference, role) {
+            const { resolveProjectNativeAdapter } = await import('./lifecycle/contributions/targetProjectNativeAdapters');
             return resolveProjectNativeAdapter({
                 reference, role, targets: authoritativeContributes.activationTargets,
                 registry: {
@@ -8703,6 +8705,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                             }))),
                                         }),
                                     });
+                                    const { startPluginHostedMcpLoopbackServer } = await import('@/mcp/hosted/startPluginHostedMcpLoopbackServer');
                                     const handle = await createPluginHostedMcpServerHandle({
                                         pluginId: mcpParams.pluginId,
                                         spec,
@@ -8946,7 +8949,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 systemTools: verified.manifest.contributes.systemTools,
                 hostAccess: verified.manifest.hostAccess,
             });
-            const retainedLeaf = await loadAttestedRunnerAgentRuntimeLeaf({
+            const retainedLeaf = await (await import('./runner/loadRetainedAgentRuntimeLeaf')).loadAttestedRunnerAgentRuntimeLeaf({
                 paths,
                 attested: verified,
                 runnerSnapshotIdentity: input.runnerSnapshotIdentity,
@@ -9278,6 +9281,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const systemToolDefinitions = projectPluginSystemToolContributions(
                 manifest.contributes.systemTools ?? [],
             );
+            const { createAgentCliHostResolutionEnvironment, prepareDeclaredAgentCliSystemToolService, readMemberAgentCliLaunchContext } =
+                await import('./exec/system/tools/agentCliBinding');
             const genericSystemTools = createPluginExecSystemToolResolver({
                 definitions: systemToolDefinitions,
                 registerGrant() {},
@@ -9366,7 +9371,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const sourceIdentity = binding.sourceCustody.kind === 'managed'
                 ? binding.sourceCustody.immutableGenerationId : verified.cacheIdentity;
             const retainedResources = (manifest.contributes.resources ?? []).length > 0
-                ? await createRetainedRunnerPluginResources({
+                ? await (await import('./invocation/services/resources')).createRetainedRunnerPluginResources({
                     sourceIdentity,
                     pluginId: binding.pluginId,
                     rootPath: verified.rootPath,
@@ -9665,6 +9670,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!metadata || typeof metadata.path !== 'string') {
                 throw new PluginError({ code: 'plugin_session_media_unavailable', message: 'Session image metadata is unavailable' });
             }
+            const { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } =
+                await import('@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths');
+            assertCurrent();
             const verification = await verifySessionStructuredImageInput({
                 cwd: metadata.path, sessionId: raw.id, image: sessionMediaToStructuredImageInput(imageParams.media),
                 maxBytes: configuration.filesUploadMaxFileBytes,
@@ -9726,6 +9734,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }) === true;
         },
         async resolveStructuredMessage(messageParams) {
+            const { resolveStablePluginStructuredMessageConsumer } = await import('./invocation/services/structuredMessageConsumer');
             if (!consumerAssembly.isOccurrenceCurrent()) {
                 throw new PluginError({ code: 'plugin_generation_stale', message: 'Plugin generation is stale' });
             }

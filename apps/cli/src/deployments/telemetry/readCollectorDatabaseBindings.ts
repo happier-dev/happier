@@ -1,5 +1,3 @@
-import { DatabaseConnectionUrlError, parseDatabaseConnectionUrl } from '@happier-dev/databases';
-import { readDeploymentRuntimeLiteralVariableV1 } from '@happier-dev/deployments';
 import type { DeploymentTelemetryServiceV1 } from '@happier-dev/plugin-sdk';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema, databaseEndpointKey,
     selectUniqueCaptureDatabaseBindings, type CaptureDatabaseBinding } from '@happier-dev/database-protocol';
@@ -16,7 +14,6 @@ import { readSavedSecretMaterializerForOperation } from '@/settings/secrets/save
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
 import type { DeploymentTargetRoleAdmissionHost } from '../targets/admitDeploymentTargetRoleForHost';
-import { resolveOwnServerDataQueryDefinitionForHost } from '../targets/ownServer/dataQueryScope';
 
 type BindingSource = NonNullable<DeploymentTelemetryServiceV1['databaseBindings']>;
 type DatabaseFindingDemand = true | ReadonlySet<string>;
@@ -85,6 +82,9 @@ export async function readCollectorDatabaseBindings(host: DeploymentTargetRoleAd
     const context = { signal };
     const { content, targetLinks, savedSecretRevisions } = await host.readEnvironment({ environmentId, context });
     if (!content) return [];
+    const { resolveOwnServerDataQueryDefinitionForHost } = await import('../targets/ownServer/dataQueryScope');
+    const { readDeploymentRuntimeLiteralVariableV1 } = await import('@happier-dev/deployments');
+    const { DatabaseConnectionUrlError, parseDatabaseConnectionUrl } = await import('@happier-dev/databases');
     const matchesEndpoint = (binding: CaptureDatabaseBinding) => endpointKey === undefined || databaseEndpointKey(binding) === endpointKey;
     const isDemanded = ({ subject }: Pick<CaptureDatabaseBinding, 'subject'>) => demand === true || demand.has(subject.target.bindingId);
     const native = content.bindings.flatMap(binding => {

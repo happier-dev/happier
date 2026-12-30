@@ -10,13 +10,12 @@ import type { ResolvedPluginEnablement } from './types';
  * bundled backend-compatibility facts. Author-owned CLI, catalog, capability,
  * and presentation facts remain on the public manifest projection.
  */
-export function resolveBuiltInContributions(params?: Readonly<{ pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers' | 'daemonRuntime'; agentIdentity?: PluginContributionIdentityV1;
+export function resolveBuiltInContributions(params: Readonly<{ pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers' | 'daemonRuntime'; agentIdentity?: PluginContributionIdentityV1;
     pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>;
-}>): ResolvedBuiltInContributionInputs {
-    const bundled = loadEnabledBundledPluginLocatorResult({
-        ...(params?.agentIdentity ? { pluginIds: [params.agentIdentity.pluginId] } : { pluginIds: params?.pluginIds }),
-        pluginEnablementById: params?.pluginEnablementById,
-    });
+}> | undefined = undefined, bundled = loadEnabledBundledPluginLocatorResult({
+    ...(params?.agentIdentity ? { pluginIds: [params.agentIdentity.pluginId] } : { pluginIds: params?.pluginIds }),
+    pluginEnablementById: params?.pluginEnablementById,
+})): ResolvedBuiltInContributionInputs {
     const projected = projectLoadedPluginContributes({
         loadResult: {
             loadedPlugins: bundled.loadedPlugins,

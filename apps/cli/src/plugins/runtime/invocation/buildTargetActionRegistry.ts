@@ -5,7 +5,6 @@ import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deploymen
 import type { ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
-import { createDeploymentTargetRoleExecEnvironmentForHost } from '@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost';
 import { readPluginInvocationRequester, readRequestPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { logger } from '@/ui/logger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -71,7 +70,7 @@ import type { ActionHandler, PluginAccountActionContext } from '@happier-dev/plu
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
 import { createAccountInvocationContext } from './createAccountInvocationContext';
 import { readPluginActionInputParser, readPluginActionReadObserver, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
-import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
+import type { DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
 import { admitDeploymentTargetCredentialPrincipalForHost } from '@/deployments/targets/admitDeploymentTargetCredentialPrincipalForHost';
 import {
     DeploymentTargetCredentialPrincipalV1Schema,
@@ -81,8 +80,6 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
-import { createDeploymentTargetRoleSourceAdmissionForHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
-import { createDeploymentTargetRoleWorkloadBindingForHost } from '@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost';
 import { readHostReviewedChildOperationV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -575,8 +572,12 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 const executionTarget = contribution?.admittedTarget?.declaration.execution.target;
                 if (executionTarget !== 'account' && executionTarget !== 'daemon') return unavailable();
                 try {
+                    const { admitDeploymentTargetRoleForHost } = await import('@/deployments/targets/admitDeploymentTargetRoleForHost');
                     const admitted = await admitDeploymentTargetRoleForHost({ pluginId: input.pluginId, localId: input.localId,
                         bindings: roles, deploymentTargets: params.contributes.deploymentTargets, executionTarget, input: input.input, context, purposeAuthorization }, host);
+                    const { createDeploymentTargetRoleSourceAdmissionForHost } = await import('@/deployments/targets/createDeploymentTargetRoleAdmissionHost');
+                    const { createDeploymentTargetRoleExecEnvironmentForHost } = await import('@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost');
+                    const { createDeploymentTargetRoleWorkloadBindingForHost } = await import('@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost');
                     branchEffect = admitted.branchEffect;
                     if (admitted.runDataRemoval) {
                         const removal = admitted.runDataRemoval;

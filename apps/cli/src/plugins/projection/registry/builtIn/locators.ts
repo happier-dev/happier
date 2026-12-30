@@ -1,5 +1,3 @@
-import { readFileSync, statSync } from 'node:fs';
-
 import { formatPluginManifestIngestionDiagnostics, readPluginManifestReferencedPluginIdsV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -8,7 +6,6 @@ import { readCurrentBundledPluginPublicationFailures, resolveInstalledBundledPlu
 export { readCurrentBundledPluginPublicationFailures, readAdmittedBundledPluginPublicationFailures } from './publication';
 
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
-import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { defaultCanImportFirstPartyPluginSource } from '@/packagedRuntime/firstPartySourceRuntime';
 import { bindBundledPluginCompiledAccountResourceIds, readGeneratedPluginUiArtifactsManifestSync } from '@/plugins/install/ui/generatedArtifacts';
 import { projectPluginManifestCompatibilityDiagnostic } from '../../../manifest/diagnostics';
@@ -20,6 +17,8 @@ import { admitPluginContributionGraph, isPluginAdmissionExclusion, type Admitted
 import type { BundledAgentRegistrationBinding } from './agentIdentity';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import type { ResolvedContributionRegistry, ResolvedPluginEnablement } from '../types';
+import { readPackagedRegistryData } from './packagedRegistry';
+import { managedProviderKey, readUnavailableManagedProviderKeys } from './managedRuntimePublication';
 export { readBundledPluginManifest } from './manifestFile';
 
 export type BundledPluginLocator = Readonly<{
@@ -37,107 +36,13 @@ function readBundledPluginRootPath(locator: BundledPluginLocator): string {
     return locator.sourceSpec.locator;
 }
 
-function managedProviderKey(pluginId: string, providerId: string): string {
-    return `${pluginId}\u0000${providerId}`;
-}
-
-let cachedUnavailableManagedProviderKeys: Readonly<{
-    path: string;
-    dev: number;
-    ino: number;
-    size: number;
-    mtimeMs: number;
-    ctimeMs: number;
-    keys: ReadonlySet<string>;
-}> | null = null;
-
-function readUnavailableManagedProviderKeys(): ReadonlySet<string> {
-    const packageJsonPath = resolveCliRuntimeAssetPath('package.json');
-    const info = statSync(packageJsonPath);
-    if (
-        cachedUnavailableManagedProviderKeys
-        && cachedUnavailableManagedProviderKeys.path === packageJsonPath
-        && cachedUnavailableManagedProviderKeys.dev === info.dev
-        && cachedUnavailableManagedProviderKeys.ino === info.ino
-        && cachedUnavailableManagedProviderKeys.size === info.size
-        && cachedUnavailableManagedProviderKeys.mtimeMs === info.mtimeMs
-        && cachedUnavailableManagedProviderKeys.ctimeMs === info.ctimeMs
-    ) {
-        return cachedUnavailableManagedProviderKeys.keys;
-    }
-    const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as Readonly<{
-        happier?: Readonly<{ managedRuntimePublication?: unknown }>;
-    }>;
-    const metadata = packageJson.happier?.managedRuntimePublication;
-    // An unmaterialized source checkout has no pack claim and retains its normal
-    // developer runtime. Every tarball produced by packTarball carries metadata.
-    if (metadata === undefined) {
-        const empty: ReadonlySet<string> = new Set();
-        cachedUnavailableManagedProviderKeys = {
-            path: packageJsonPath,
-            dev: info.dev,
-            ino: info.ino,
-            size: info.size,
-            mtimeMs: info.mtimeMs,
-            ctimeMs: info.ctimeMs,
-            keys: empty,
-        };
-        return empty;
-    }
-    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
-        throw new Error('Invalid CLI managed runtime publication metadata');
-    }
-    const record = metadata as Readonly<Record<string, unknown>>;
-    if (
-        record.v !== 1
-        || (record.mode !== 'source-only' && record.mode !== 'complete')
-        || !Array.isArray(record.unavailableProviderRefs)
-        || Object.keys(record).sort().join(',') !== 'mode,unavailableProviderRefs,v'
-    ) {
-        throw new Error('Invalid CLI managed runtime publication metadata');
-    }
-    const keys = new Set<string>();
-    for (const value of record.unavailableProviderRefs) {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) {
-            throw new Error('Invalid CLI managed runtime publication provider reference');
-        }
-        const ref = value as Readonly<Record<string, unknown>>;
-        const pluginId = typeof ref.pluginId === 'string' ? ref.pluginId.trim() : '';
-        const providerId = typeof ref.providerId === 'string' ? ref.providerId.trim() : '';
-        if (!pluginId || !providerId || Object.keys(ref).sort().join(',') !== 'pluginId,providerId') {
-            throw new Error('Invalid CLI managed runtime publication provider reference');
-        }
-        const key = managedProviderKey(pluginId, providerId);
-        if (keys.has(key)) {
-            throw new Error(`Duplicate CLI managed runtime publication provider reference '${pluginId}:${providerId}'`);
-        }
-        keys.add(key);
-    }
-    if (record.mode === 'complete' && keys.size > 0) {
-        throw new Error('Complete CLI managed runtime publication cannot suppress provider facets');
-    }
-    if (record.mode === 'source-only' && keys.size === 0) {
-        throw new Error('Source-only CLI managed runtime publication must identify unavailable provider facets');
-    }
-    const resolvedKeys: ReadonlySet<string> = record.mode === 'source-only' ? keys : new Set();
-    cachedUnavailableManagedProviderKeys = {
-        path: packageJsonPath,
-        dev: info.dev,
-        ino: info.ino,
-        size: info.size,
-        mtimeMs: info.mtimeMs,
-        ctimeMs: info.ctimeMs,
-        keys: resolvedKeys,
-    };
-    return resolvedKeys;
-}
-
 export function projectManagedRuntimePublicationManifest(
     locator: BundledPluginLocator,
     unavailableProviderKeys: ReadonlySet<string>,
     unmatchedProviderKeys: Set<string>,
+    runtimeRoot?: string,
 ): unknown {
-    const declaration = readBundledPluginManifest(locator);
+    const declaration = readBundledPluginManifest(locator, runtimeRoot);
     if (unavailableProviderKeys.size === 0) return declaration;
     if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) {
         return declaration;
@@ -175,6 +80,7 @@ export function loadBundledPluginLocatorResult(
     /** Enabled locators a read declaration may reference; their exact closure is read once each. */
     referencePool?: ReadonlyMap<string, BundledPluginLocator>,
     pluginEnablementById?: Readonly<Record<string, ResolvedPluginEnablement>>,
+    runtimeRoot?: string,
 ): Readonly<{
     loadedPlugins: readonly LoadedPlugin[];
     pluginFailures: readonly BundledPluginAdmissionFailure[];
@@ -183,7 +89,7 @@ export function loadBundledPluginLocatorResult(
     const seenPluginIds = new Set<string>();
     const queue = [...locators];
     const inScope = (pluginId: string) => !selectedPluginIds || selectedPluginIds.has(pluginId) || referencePool?.has(pluginId) === true;
-    const unavailableProviderKeys = new Set([...readUnavailableManagedProviderKeys()]
+    const unavailableProviderKeys = new Set([...readUnavailableManagedProviderKeys(runtimeRoot)]
         .filter(key => inScope(key.slice(0, key.indexOf('\u0000')))));
     const unmatchedProviderKeys = new Set(unavailableProviderKeys);
     const loadedPlugins: LoadedPlugin[] = [];
@@ -199,7 +105,7 @@ export function loadBundledPluginLocatorResult(
 
         try {
 
-        const manifest = projectManagedRuntimePublicationManifest(locator, unavailableProviderKeys, unmatchedProviderKeys);
+        const manifest = projectManagedRuntimePublicationManifest(locator, unavailableProviderKeys, unmatchedProviderKeys, runtimeRoot);
         const ingestion = ingestBundledPluginManifest(locator, manifest);
         if (!ingestion.ok) {
             throw new Error(
@@ -222,7 +128,7 @@ export function loadBundledPluginLocatorResult(
             );
         }
         const bundledPluginLocator = readBundledPluginRootPath(locator);
-        const installedPluginRootPath = resolveInstalledBundledPluginRootPath(bundledPluginLocator);
+        const installedPluginRootPath = resolveInstalledBundledPluginRootPath(bundledPluginLocator, runtimeRoot);
         // Of a disabled plugin only the declared Action identities are kept.
         const generatedUiArtifactsManifest = installedPluginRootPath && pluginEnablementById?.[locator.pluginId]?.enabled !== false
             ? readGeneratedPluginUiArtifactsManifestSync(installedPluginRootPath)
@@ -343,8 +249,10 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
         Object.entries(params?.pluginEnablementById ?? {}).filter(([, fact]) => !fact.enabled)
             .map(([pluginId, fact]) => [pluginId, fact.unavailableCode ?? 'plugin_disabled']),
     ]);
-    const admitted = admittedBundledPlugins?.enabledPluginIdsKey === enabledPluginIdsKey
-        ? admittedBundledPlugins.result : null;
+    const packaged = hasWithdrawal ? undefined : readPackagedRegistryData(params?.pluginIds ? 'loaded' : 'load')?.bundled;
+    if (packaged) admittedBundledSelections = null;
+    const admitted = packaged
+        ?? (admittedBundledPlugins?.enabledPluginIdsKey === enabledPluginIdsKey ? admittedBundledPlugins.result : undefined);
     if (params?.pluginIds) {
         const requested = new Set(params.pluginIds);
         const selected = new Set(generatedBundledPluginManifests.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => requested.has(locator.pluginId))

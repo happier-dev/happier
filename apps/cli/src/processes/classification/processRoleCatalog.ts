@@ -1,5 +1,5 @@
-import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import { readCurrentProcessRoleContributions } from '@/agent/catalog/snapshot';
+import type { ProcessRoleContributions } from '@/plugins/projection/registry/builtIn/packagedRegistry';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
 export type ProcessRoleCatalog = Readonly<{
@@ -8,8 +8,7 @@ export type ProcessRoleCatalog = Readonly<{
 }>;
 
 /** Current contribution metadata, not another executable/provider catalog. */
-export function projectProcessRoleCatalog(registry: Pick<ResolvedContributionRegistry,
-    'catalogEntriesById' | 'agentDefinitionsById' | 'systemToolsById' | 'managedDependenciesByKey' | 'mcpServers'>): ProcessRoleCatalog {
+export function projectProcessRoleCatalog(registry: ProcessRoleContributions): ProcessRoleCatalog {
     const agentExecutables = Object.values(registry.catalogEntriesById).flatMap(agent => {
         const toolId = agent.agentCliSystemTool?.toolId;
         const pluginId = registry.agentDefinitionsById.get(agent.id)?.pluginId;
@@ -38,5 +37,5 @@ export function projectProcessRoleCatalog(registry: Pick<ResolvedContributionReg
 }
 
 export function readProcessRoleCatalog(): ProcessRoleCatalog {
-    return projectProcessRoleCatalog(readCurrentContributionRegistry());
+    return projectProcessRoleCatalog(readCurrentProcessRoleContributions());
 }

@@ -1,6 +1,6 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { getDaemonRuntimeContributionRegistry, getDaemonRuntimeContributionRegistryForPlugin,
-  getDaemonRuntimeContributionRegistryForPlugins } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
+  getDaemonRuntimeContributionRegistryForPlugins, getDaemonRuntimeProcessRoleContributions } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 import { BUNDLED_FIRST_PARTY_SYSTEM_TOOL_LAUNCH_PLUGIN_IDS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -27,6 +27,11 @@ function readAdmittedContributions(): ResolvedContributionRegistry | undefined {
 export function readCurrentContributionRegistry(pluginId?: string): ResolvedContributionRegistry {
   return readAdmittedContributions()
     ?? (pluginId === undefined ? getDaemonRuntimeContributionRegistry() : getDaemonRuntimeContributionRegistryForPlugin(pluginId));
+}
+
+/** Executable classification uses the same active registry as the Agent catalogue. */
+export function readCurrentProcessRoleContributions() {
+  return readAdmittedContributions() ?? getDaemonRuntimeProcessRoleContributions();
 }
 
 /**

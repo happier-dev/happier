@@ -4914,6 +4914,15 @@ export type BundledPluginPublicationResult = Readonly<{
 }>;
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<BundledPluginPublicationResult | void> {
+  if (argv[0] === '--packaged-registry-root') {
+    const [, root, locatorsPath] = argv;
+    if (!root || argv.length > 3) throw new Error('Expected the staged CLI root and optional generated locator module');
+    const { writePackagedRegistry } = await import('../../src/plugins/projection/registry/builtIn/writePackagedRegistry.ts');
+    const locators = locatorsPath ? (await import(pathToFileURL(locatorsPath).href) as
+      typeof import('../../src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts')).BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS : undefined;
+    writePackagedRegistry(resolve(root), locators);
+    return;
+  }
   const parsed = parseGeneratorCliArgs(argv);
   const bundledPluginPackageNames = readBundledPluginPackageNames(parsed.rootDir,
     { requireManifestSource: !parsed.daemonOutputRoot && parsed.mode !== 'write'

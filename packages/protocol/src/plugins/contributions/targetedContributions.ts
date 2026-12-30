@@ -1,3 +1,4 @@
+import { readPrecomputedDeclarationField } from './deferredDeclarationFields.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -157,27 +158,36 @@ export function rehydratePluginContributionPointSemanticsV1(
 ): RehydratedPluginContributionPointSemanticsV1 | null {
   // Validity is decided here, as admission needs it; each parser is built on its first read
   // (most daemons never invoke most contribution points) and then kept by its owner.
-  const admitted = (schema: PluginJsonSchemaV2) => admitCanonicalProtocolComposableSchema(schema);
+  // A package can carry this fact only for the exact protocol its writer checked.
+  // Replacing a protocol, even under the same id and version, loses the identity.
+  const published = readPrecomputedDeclarationField(protocol, 'admittedTargetProtocol')?.value === protocol;
+  const admitted = (read: () => PluginJsonSchemaV2) => {
+    if (published) return read;
+    const document = admitCanonicalProtocolComposableSchema(read());
+    return document && (() => document);
+  };
   // The rehydrator owns the parser once built; the admitted document is immutable, so it
   // always rehydrates to the same parser.
-  const parserOf = (document: PluginJsonSchemaV2) => () => {
-    const parser = rehydrateCanonicalProtocolComposableSchema(document);
+  const parserOf = (document: () => PluginJsonSchemaV2) => () => {
+    const parser = rehydrateCanonicalProtocolComposableSchema(document());
     if (!parser) throw new Error('An admitted canonical contribution schema no longer rehydrates');
     return parser;
   };
-  const withParser = <T extends object>(target: T, key: string, document: PluginJsonSchemaV2): T => {
+  const withParser = <T extends object>(target: T, key: string, document: () => PluginJsonSchemaV2): T => {
     Object.defineProperty(target, key, { get: parserOf(document), enumerable: true, configurable: false });
     return target;
   };
 
-  const descriptorDocument = protocol.descriptor === undefined ? undefined : admitted(protocol.descriptor);
+  const descriptorDocument = protocol.descriptor === undefined
+    ? undefined : admitted(() => protocol.descriptor!);
   if (descriptorDocument === null) return null;
 
   const operations: RehydratedPluginContributionPointOperationV1[] = [];
   for (const role of Object.keys(protocol.operations).sort()) {
     const operation = protocol.operations[role]!;
-    const inputDocument = operation.input.kind === 'contributorDefined' ? undefined : admitted(operation.input.schema);
-    const resultDocument = admitted(operation.resultSchema);
+    const inputDefinition = operation.input;
+    const inputDocument = inputDefinition.kind === 'contributorDefined' ? undefined : admitted(() => inputDefinition.schema);
+    const resultDocument = admitted(() => operation.resultSchema);
     if (inputDocument === null || resultDocument === null) return null;
     const input = inputDocument === undefined
       ? Object.freeze({ kind: 'contributorDefined' as const })
@@ -189,7 +199,7 @@ export function rehydratePluginContributionPointSemanticsV1(
   for (const role of Object.keys(protocol.surfaces ?? {}).sort()) {
     const surface = protocol.surfaces?.[role];
     if (!surface) return null;
-    const inputDocument = admitted(surface.inputSchema);
+    const inputDocument = admitted(() => surface.inputSchema);
     if (inputDocument === null) return null;
     surfaces.push(Object.freeze(withParser({ role, presentation: surface.presentation }, 'inputSchema', inputDocument)) as RehydratedPluginContributionPointSurfaceV1);
   }

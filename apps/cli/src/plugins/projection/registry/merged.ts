@@ -42,5 +42,10 @@ export async function resolveMergedContributionRegistry(
       diagnosticsByPluginId: builtIn.pluginDiagnosticsByPluginId } } : {}),
     existingAgentIds: new Set(builtIn.agents.map(agent => agent.id)),
   });
-  return createMergedContributionRegistry(plugin, builtIn);
+  if (Object.keys(plugin).length !== 0) return createMergedContributionRegistry(plugin, builtIn);
+  return Object.freeze({ ...builtIn,
+    unavailablePlugins: builtIn.unavailablePlugins ?? Object.freeze([]),
+    disabledActionIdentitiesByPluginId: builtIn.disabledActionIdentitiesByPluginId ?? Object.freeze({}),
+    unavailableAgentPluginsByBackendId: builtIn.unavailableAgentPluginsByBackendId ?? Object.freeze({}),
+  });
 }

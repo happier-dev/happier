@@ -479,6 +479,47 @@ describe('loadInstalledPlugins', () => {
     expect(result.diagnosticsByPluginId['acme.archived']).toEqual([]);
   });
 
+  it('refuses malformed manifests for managed, linked and local development plugins', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-external-plugin-manifests-'));
+    try {
+      const happyHomeDir = join(directory, 'home');
+      const plugins: PluginStateFileV1['plugins'] = {};
+      const manifestPaths: string[] = [];
+      for (const kind of ['managed', 'linked', 'development'] as const) {
+        const pluginId = `acme.${kind}`;
+        const pluginRoot = join(directory, kind);
+        const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
+        await (kind === 'development' ? writeDevelopmentOnlyPluginManifest : writePluginManifest)(pluginRoot, pluginId);
+        manifestPaths.push(manifestPath);
+        const source = kind === 'managed'
+          ? { kind: 'archive', locator: join(directory, 'plugin.tgz'), installPolicy: 'managed_install' } as const
+          : { kind: 'path', locator: pluginRoot, installPolicy: 'link' } as const;
+        plugins[pluginId] = {
+          source: { ...source, resolvedPath: pluginRoot, manifestPath, trustPolicy: 'local_trusted' },
+          compatibility: { status: 'compatible', diagnostics: [] },
+          install: {
+            mode: source.installPolicy,
+            manifestVersion: '1.0.0',
+            installedPath: kind === 'managed' ? pluginRoot : null,
+          },
+          state: { enabled: true },
+        };
+      }
+      await createPluginStateStore({ happyHomeDir }).write({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins });
+      const healthy = await loadInstalledPlugins({ happyHomeDir });
+      expect(healthy.loadedPlugins.map(plugin => plugin.pluginId).sort()).toEqual(Object.keys(plugins).sort());
+
+      await Promise.all(manifestPaths.map(path => writeFile(path, '{invalid JSON')));
+      const damaged = await loadInstalledPlugins({ happyHomeDir });
+      expect(damaged.loadedPlugins).toEqual([]);
+      for (const pluginId of Object.keys(plugins)) {
+        expect(damaged.diagnosticsByPluginId[pluginId]).toMatchObject([{ code: 'plugin_manifest_invalid' }]);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('rejects installed state that claims host-derived bundled provenance', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-loader-'));
     const installedPluginRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-installed-'));

@@ -975,6 +975,13 @@ export async function stageCliBinaryArtifactCodePayload({
         ...(workspaceRuntimePackages.length ? { workspaceRuntimePackages } : {}),
       },
     );
+    if (daemonProjectionRoot) {
+      await runCommand(process.execPath, [
+        '--conditions=happier-source', '--experimental-strip-types',
+        '--import', sourceRegistrationUrl, generatorPath, '--packaged-registry-root', payloadDir,
+        join(daemonProjectionRoot, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'),
+      ], { cwd: repoRoot });
+    }
     return { code, codeInputFiles };
   } finally {
     if (daemonProjectionRoot) await rm(daemonProjectionRoot, { recursive: true, force: true });

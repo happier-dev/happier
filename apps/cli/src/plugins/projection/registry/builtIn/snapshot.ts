@@ -12,6 +12,18 @@ import { getAllAgentDefinitionContracts } from '@happier-dev/agents/definitions'
 import { readAdmittedPluginRegistryStateSync, resolveBundledPluginMachineEnablement } from '@/plugins/store/registry/admittedState';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { logger } from '@/ui/logger';
+import { readPackagedContributionRegistry } from './packagedRegistry';
+import { PACKAGED_DEFAULT_REGISTRY } from '../packagedDefaultRegistry';
+
+const hasInstalledPluginInputs = Symbol('hasInstalledPluginInputs');
+type BuiltInEnablement = Readonly<Record<string, ResolvedPluginEnablement>> & Readonly<{ [hasInstalledPluginInputs]?: true }>;
+
+function withInstalledPluginInputs(
+  enablement: BuiltInEnablement,
+  hasInstalled: boolean,
+): BuiltInEnablement {
+  return hasInstalled ? Object.freeze({ ...enablement, [hasInstalledPluginInputs]: true as const }) : enablement;
+}
 
 /** Read desired scope facts once for this admission, never from its consumers. */
 export async function readCurrentBundledPluginEnablement(params?: Readonly<{
@@ -84,7 +96,8 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     logger.warnLocalFile('[PLUGIN RUNTIME] Account plugin census failed', accountFailure);
   }
   const enablement = resolveBundledPluginEnablement({ pluginIds, accountEnabledById, machineEnabledById, accountFailure, failedAccountPluginIds });
-  return withAccountPluginProjectScopes(enablement, accountIntents);
+  return withInstalledPluginInputs(withAccountPluginProjectScopes(enablement, accountIntents),
+    installedPluginIds.length > 0 || Object.values(snapshot?.state.plugins ?? {}).some(plugin => plugin.state.enabled));
 }
 
 /**
@@ -103,9 +116,9 @@ function readBuiltInPluginEnablement(): Readonly<Record<string, ResolvedPluginEn
   const machineEnabledById = current ? resolveBundledPluginMachineEnablement({
     state: current.catalog, bundledPluginEnabledById: current.revision.bundledPluginEnabledById,
   }) : undefined;
-  return builtInPluginEnablement = resolveBundledPluginEnablement({
+  return builtInPluginEnablement = withInstalledPluginInputs(resolveBundledPluginEnablement({
     pluginIds: BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(plugin => plugin.pluginId), machineEnabledById,
-  });
+  }), Object.values(current?.catalog.plugins ?? {}).some(plugin => plugin.state.enabled));
 }
 
 /**
@@ -129,11 +142,17 @@ function buildBuiltInDeclarationEnablementKey(
 }
 
 function resolveBuiltInDeclarations(
-  pluginEnablementById: Readonly<Record<string, ResolvedPluginEnablement>>,
+  pluginEnablementById: BuiltInEnablement,
 ): ResolvedContributionRegistry {
-  const key = buildBuiltInDeclarationEnablementKey(pluginEnablementById);
+  const withdrawals = buildBuiltInDeclarationEnablementKey(pluginEnablementById);
+  const usesInstalledInputs = pluginEnablementById[hasInstalledPluginInputs] === true
+    || Object.keys(pluginEnablementById).some(id => !BUNDLED_FIRST_PARTY_PLUGIN_METADATA.some(plugin => plugin.pluginId === id));
+  const key = usesInstalledInputs ? `installed:${withdrawals}` : withdrawals;
   if (lastBuiltInDeclarations?.key === key) return lastBuiltInDeclarations.declarations;
-  const declarations = createResolvedContributionRegistry(resolveBuiltInContributions({ pluginEnablementById }));
+  const packaged = key === '[]' ? readPackagedContributionRegistry() : undefined;
+  const declarations = packaged
+    ? Object.freeze({ ...packaged, [PACKAGED_DEFAULT_REGISTRY]: true as const })
+    : createResolvedContributionRegistry(resolveBuiltInContributions({ pluginEnablementById }));
   lastBuiltInDeclarations = { key, declarations };
   return declarations;
 }

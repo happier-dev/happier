@@ -1,3 +1,4 @@
+import { PACKAGED_DEFAULT_REGISTRY } from './packagedDefaultRegistry';
 import type { AgentCatalogEntry, CatalogAgentId } from '@/agent/catalog/types';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -8,7 +9,7 @@ import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/prot
 
 import { buildPluginContributionIntrospectionQualifiedId } from '@/plugins/projection/introspection/project';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
-import { readResolvedActionContribution } from './actions';
+import { bindResolvedActionContribution, readResolvedActionContribution } from './actions';
 import type {
     ResolvedActionContribution,
     ResolvedAccountCollectionContribution,
@@ -308,7 +309,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     }
     const activationTargets = Object.freeze([...(inputs.activationTargets ?? [])].sort(compareActivationTargets));
     const actionsById = new Map<string, ResolvedActionContribution>();
-    const disabledActionIds = new Set(Object.values(inputs.disabledActionIdentitiesByPluginId ?? {}).flat().map(buildQualifiedPluginContributionKey));
     const resourcesById = new Map<string, ResolvedResourceContribution>();
     const promptAssetsById = new Map<string, ResolvedPromptAssetContribution>();
     const structuredMessagesById = new Map<string, ResolvedStructuredMessageContribution>();
@@ -577,13 +577,9 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         occurrenceIdsByPluginId,
         actionsById: Object.freeze(actionsById),
         disabledActionIdentitiesByPluginId: inputs.disabledActionIdentitiesByPluginId,
-        resolveActionContribution(identity: Parameters<NonNullable<ResolvedContributionRegistry['resolveActionContribution']>>[0]):
-            ReturnType<NonNullable<ResolvedContributionRegistry['resolveActionContribution']>> {
-            const key = buildQualifiedPluginContributionKey(identity);
-            const action = actionsById.get(key);
-            if (action) return { status: 'available', action };
-            return disabledActionIds.has(key) ? { status: 'unavailable', errorCode: 'plugin_disabled' } : { status: 'unknown' };
-        },
+        resolveActionContribution: bindResolvedActionContribution({
+            actionsById, disabledActionIdentitiesByPluginId: inputs.disabledActionIdentitiesByPluginId,
+        }),
         resourcesById: Object.freeze(resourcesById),
         promptAssetsById: Object.freeze(promptAssetsById),
         structuredMessagesById: Object.freeze(structuredMessagesById),
@@ -1037,6 +1033,14 @@ export function createMergedContributionRegistry(
     plugin: ResolvedContributionInputs,
     fallback: ResolvedContributionInputs,
 ): ResolvedContributionRegistry {
+    if (PACKAGED_DEFAULT_REGISTRY in fallback && 'actionsById' in fallback
+        && Object.values(plugin).every(value => value === undefined
+            || (Array.isArray(value) ? value.length === 0 : Object.keys(value).length === 0))) {
+        // The packaged default already holds the indexes and targeted admission of this exact set.
+        return Object.freeze({ ...(fallback as ResolvedContributionRegistry),
+            unavailablePlugins: fallback.unavailablePlugins ?? Object.freeze([]),
+        });
+    }
     const selectedPluginIds = new Set([...(plugin.pluginDeclarations ?? []).map(declaration => declaration.pluginId),
         ...Object.keys(plugin.disabledActionIdentitiesByPluginId ?? {})]);
     for (const [pluginId, diagnostics] of Object.entries(plugin.pluginDiagnosticsByPluginId ?? {})) {
