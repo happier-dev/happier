@@ -448,7 +448,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             },
         });
         fireAndForget(stopping.then(({ outcomes }) => {
-            const stopped = outcomes.filter(({ status, code }) => status === 'done' || (status === 'pending' && code !== 'approval_request_created'))
+            const stopped = outcomes.filter(outcome => outcome.status === 'done' || (outcome.status === 'pending' && outcome.code !== 'approval_request_created'))
                 .map(({ target }) => target.key);
             if (stopped.length > 0 && all !== 'late') record(all ? 'stopped_all' : 'stopped', all ? [] : stopped);
         }), { tag: 'WorkStopsProvider.stop' });
