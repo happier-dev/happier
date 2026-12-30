@@ -39,7 +39,7 @@ const FACTS = [
   '55.8 KB',
 ] as const;
 
-async function measureLargeLine(width: number, lineEnd?: React.ReactNode) {
+async function measureLargeLine(width: number, lineEnd?: React.ReactNode, segments: readonly string[] = FACTS) {
   const { PaneHeaderLineView } = await import('./PaneHeader');
   const { Text } = await import('@/components/ui/text/Text');
   host = document.createElement('div');
@@ -54,7 +54,7 @@ async function measureLargeLine(width: number, lineEnd?: React.ReactNode) {
           line={{
             leading: <Text testID="crumb">assets</Text>,
             leadingSeparated: true,
-            segments: FACTS,
+            segments,
           }}
           lineEnd={lineEnd}
         />
@@ -131,6 +131,14 @@ describe("a phone header's wrapped facts, as a browser lays them out", () => {
     expect(sameLine(byline, last)).toBe(true);
     expect(byline.left).toBeGreaterThanOrEqual(last.right - 0.5);
     expect(byline.right).toBeLessThanOrEqual(clip.right + 0.5);
+  });
+  it('wraps who wrote a file under its folder path when no fact stands between them, never cutting it off', async () => {
+    const { Text } = await import('@/components/ui/text/Text');
+    const layout = await measureLargeLine(130, <Text>by Codex 3m ago</Text>, []);
+    const byline = layout.textRects('by Codex 3m ago')[0]!;
+    expect(sameLine(byline, layout.textRects('assets')[0]!)).toBe(false);
+    expect(byline.left).toBeCloseTo(layout.rect('column').left, 0);
+    expect(byline.right).toBeLessThanOrEqual(layout.rect('header.subtitle').right + 0.5);
   });
   it('keeps a band line\'s trailing controls inside the column when large text makes them wider than its room', async () => {
     // A desktop step header's hold navigation (R171-2): at a large minimum font its words and buttons outgrow the band.

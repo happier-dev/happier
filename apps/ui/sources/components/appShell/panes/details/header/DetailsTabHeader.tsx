@@ -71,6 +71,11 @@ export type DetailsTabHeaderProps = Readonly<{
      * does; `text` (default) is words, joined to the facts by the line's " · ".
      */
     metaLeadingKind?: 'text' | 'mark';
+    /**
+     * `metaLeading` in plain words, when it shortens to the room it gets (a folder path): its whole width counts when
+     * the actions choose their row, so they never leave it a few letters.
+     */
+    metaLeadingText?: string;
     metaTrailing?: React.ReactNode;
     /** A short paragraph under the header (a commit body, what Restore will do). */
     body?: React.ReactNode;
@@ -212,9 +217,10 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     // Words before the facts are joined to them by the line's own " · " (a mark is followed directly).
     const leadingWords = props.metaLeading !== undefined && props.metaLeading !== null && props.metaLeadingKind !== 'mark';
     const measureFactsRoom = !phone && props.actionsFit !== 'compact' && Boolean(props.controls) && segments.length > 0;
-    const measureLineEnd = measureFactsRoom && Boolean(props.metaTrailing);
+    const measureLineEnd = Boolean(props.metaTrailing) && (measureFactsRoom
+        || (!phone && props.actionsFit !== 'compact' && props.metaLeadingText !== undefined));
     // The natural probe includes the leading join. Measure live leading and trailing facts in their existing slots.
-    const leadingNeed = props.metaLeading ? leadingWidth + (leadingWords ? 0 : theme.space.s4) : 0;
+    const leadingNeed = props.metaLeading && props.metaLeadingText === undefined ? leadingWidth + (leadingWords ? 0 : theme.space.s4) : 0;
     const lineEndNeed = measureLineEnd ? band.lineEnd + theme.space.s4 : 0;
     const lineNeed = factsNeed > 0 ? factsNeed + leadingNeed + lineEndNeed : 0;
     // The measured copy carries no ids or presses of its own (the visible line owns them).
@@ -416,11 +422,14 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     ) : null;
 
     // The line at its natural width, out of flow and unseen (the beside-title fit protects it).
-    const lineMeasure = !phone && segments.length > 0 ? (
+    const lineMeasure = !phone && (segments.length > 0 || props.metaLeadingText !== undefined) ? (
         <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none" style={styles.lineMeasure}
             onLayout={(event) => { const width = Math.ceil(event.nativeEvent.layout.width); setLineNeed((current) => current === width ? current : width); }}
             testID={`${testID}.lineMeasure`}>
-            <PaneHeaderLineView line={{ segments: measureSegments, ...(leadingWords ? { leading: <View />, leadingSeparated: true } : {}) }} testID={`${testID}.lineMeasureLine`} />
+            <PaneHeaderLineView line={{ segments: measureSegments, ...(leadingWords ? {
+                leading: props.metaLeadingText === undefined ? <View /> : <Text style={metrics.meta}>{props.metaLeadingText}</Text>,
+                leadingSeparated: true,
+            } : {}) }} testID={`${testID}.lineMeasureLine`} />
         </View>
     ) : null;
 

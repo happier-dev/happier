@@ -26,7 +26,7 @@ import { t } from '@/text';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 
 import { FilePageAttributionFact, FilePageDeletionFact } from './FilePageAttributionFact';
-import { FilePageBreadcrumb } from './FilePageBreadcrumb';
+import { FilePageBreadcrumb, readFilePageCrumbsText } from './FilePageBreadcrumb';
 import type { ConnectedEditorDialogProps } from './ConnectedEditorDialog';
 import { resolveFileMenuItems, type FileMenuContext } from './fileMenus';
 import { resolveFilePageEditControl, type FileDiffMode, type FileDisplayMode, type FilePageEditControl, type FilePageMode, type FilePageModeOption } from './filePageModel';
@@ -513,7 +513,8 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     const breadcrumb = props.filePath && (props.filePath.includes('/') || props.breadcrumbRoot) ? (
         <FilePageBreadcrumb filePath={props.filePath} rootLabel={props.breadcrumbRoot} onOpenFolder={props.onOpenFolder} testID="file-details-dir" />
     ) : null;
-    const separated = meta.length > 0 || breadcrumb !== null;
+    // On a phone the header itself parts the path from who wrote the file, on one row or two.
+    const separated = meta.length > 0 || (breadcrumb !== null && !phoneBand);
     const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={separated} />
         : props.writing ? <FilePageAttributionFact agentName={props.writing.agentName} requesterName={null} updatedAt={null}
             writing={props.writing} separated={separated} />
@@ -534,6 +535,7 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
                 ) : undefined}
                 leading={props.fileName ? <FileIcon fileName={props.fileName} size={18} appearance="line" /> : undefined}
                 metaLeading={props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
+                metaLeadingText={breadcrumb && !props.activityFact ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
                 meta={meta}
                 metaTrailing={attribution}
                 actions={bandControls}

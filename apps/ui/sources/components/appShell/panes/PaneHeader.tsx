@@ -222,7 +222,9 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             }
         });
         // The final fact's own trailing words (who wrote it, a copy control) wrap with that fact, inside the row.
-        if (props.lineEnd) items[items.length - 1]!.push(<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>);
+        // With no fact to join, it wraps on its own rather than being cut off beside the leading words (a folder path).
+        if (props.lineEnd && line.segments.length === 0 && line.leadingSeparated === true) items.push([<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>]);
+        else if (props.lineEnd) items[items.length - 1]!.push(<React.Fragment key="lineEnd">{props.lineEnd}</React.Fragment>);
         const firstVisibleItem = items.findIndex((_, index) => !pendingItems.has(index));
         return (
             <View style={[styles.line, styles.largeLine]}>
