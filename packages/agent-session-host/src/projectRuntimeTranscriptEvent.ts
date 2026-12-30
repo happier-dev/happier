@@ -319,9 +319,7 @@ export function buildUnansweredToolResultOutput(status: 'cancelled' | 'failed') 
 }
 
 /** Calls retain correction custody until their native result arrives: a revised row keeps its first creation time. */
-export function createRuntimeTranscriptProjector(): (
-  params: AdmittedRuntimeTranscriptProjectionParams & Readonly<{ priorProjection?: Promise<void> }>,
-) => Promise<RuntimeTranscriptProjectionResult> {
+export function createRuntimeTranscriptProjector() {
   const pendingCalls = new Map<string, {
     sessionId: string;
     turnId?: string;
@@ -332,7 +330,7 @@ export function createRuntimeTranscriptProjector(): (
     awaitsProcessExit: boolean;
     provisionalResult?: { createdAtMs: number; kind: 'launch' | 'settlement' };
   }>();
-  return (input) => {
+  const project = (input: AdmittedRuntimeTranscriptProjectionParams & Readonly<{ priorProjection?: Promise<void> }>) => {
     const bound = bindSessionTranscriptProjection(input);
     const { state } = bound;
     const params = bound.params;
@@ -441,6 +439,18 @@ export function createRuntimeTranscriptProjector(): (
       return result;
     });
   };
+  return Object.assign(project, {
+    /** Resume settlement for a foreground call that is already committed. */
+    restoreForegroundToolCall(session: RuntimeTranscriptProjectionSession, call: Readonly<{
+      turnId: string; toolCallId: string; toolName: string; createdAtMs: number;
+    }>) {
+      const identity = { sessionId: session.sessionId, turnId: call.turnId, toolCallId: call.toolCallId };
+      pendingCalls.set(buildRuntimeToolLocalId(identity, 'tool-call', session), {
+        ...identity, createdAtMs: call.createdAtMs, awaitsProcessExit: false,
+        isHelper: canonicalizeGenericSubAgentToolName(call.toolName) === 'SubAgent',
+      });
+    },
+  });
 }
 
 function buildRuntimeFileEditLocalId(event: Readonly<{

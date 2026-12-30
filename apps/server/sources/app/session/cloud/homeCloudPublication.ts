@@ -201,7 +201,15 @@ export function createHomeCloudPublication(params: Readonly<{
                     const closedAssistant = closed.assistant.join('');
                     const reasoning = closed.thinking.join('') + (open.thinking?.text ?? '');
                     if (assistant || closedAssistant || reasoning || tools.size) {
-                        return { assistant, closedAssistant, reasoning, tools: Array.from(tools, ([callId, status]) => ({ callId, status })) };
+                        const toolCheckpoints = Array.from(tools, ([callId, tool]) => {
+                            if (tool.status === 'running') {
+                                project.restoreForegroundToolCall(session, {
+                                    turnId, toolCallId: callId, toolName: tool.toolName, createdAtMs: tool.createdAtMs,
+                                });
+                            }
+                            return { callId, status: tool.status };
+                        });
+                        return { assistant, closedAssistant, reasoning, tools: toolCheckpoints };
                     }
                 },
                 async awaitTurnBegin(turnId: string, signal: AbortSignal) {

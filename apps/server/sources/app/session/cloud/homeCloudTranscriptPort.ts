@@ -180,7 +180,9 @@ export async function readHomeCloudTranscriptCheckpoints(
         });
         const open: Partial<Record<'assistant' | 'thinking', Omit<NonNullable<ReturnType<typeof readStoredStreamedTranscriptRow>>, 'segmentState'>>> = {};
         const closed = { assistant: [] as string[], thinking: [] as string[] };
-        const tools = new Map<string, 'running' | 'completed'>();
+        const tools = new Map<string, { status: 'completed' } | {
+            status: 'running'; toolName: string; createdAtMs: number;
+        }>();
         if (!turn) return { open, closed, tools };
         const rows = await tx.sessionMessage.findMany({
             where: { sessionId, sidechainId: null, messageRole: { in: ['agent', 'event'] }, sourceCreatedAt: { gte: new Date(Number(turn.startedAt)) } },
@@ -199,10 +201,12 @@ export async function readHomeCloudTranscriptCheckpoints(
             }
             const { content: envelope, meta } = content.v;
             if (!isRecord(envelope) || envelope.type !== 'acp' || !isRecord(envelope.data)) continue;
-            const { type, callId } = envelope.data;
+            const { type, callId, name } = envelope.data;
             if (type !== meta.runtimeEventKind || typeof callId !== 'string') continue;
-            if (type === 'tool-result') tools.set(callId, 'completed');
-            if (type === 'tool-call' && !tools.has(callId)) tools.set(callId, 'running');
+            if (type === 'tool-result') tools.set(callId, { status: 'completed' });
+            if (type === 'tool-call' && !tools.has(callId) && typeof name === 'string' && row.sourceCreatedAt) {
+                tools.set(callId, { status: 'running', toolName: name, createdAtMs: row.sourceCreatedAt.getTime() });
+            }
         }
         return { open, closed, tools };
     }, { signal, transactionClass: 'home-cloud-transcript-checkpoints' });

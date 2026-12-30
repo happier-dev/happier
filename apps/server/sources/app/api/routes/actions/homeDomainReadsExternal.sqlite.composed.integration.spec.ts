@@ -2223,6 +2223,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'keeps Cursor words and tools ordered across Home restart with vendor replay', branch: 'take_up_tools_replay' },
         { name: 'keeps Cursor words and tools ordered across Home restart without vendor replay', branch: 'take_up_tools_no_replay' },
         { name: 'keeps a last Cursor tool last when the final result repeats the opening across Home restart', branch: 'take_up_tool_last' },
+        { name: 'settles a running Cursor tool when the vendor cancels after Home restart', branch: 'take_up_tool_cancelled' },
         { name: 'stores both rows of a failed Cursor take-up and the next answer', branch: 'take_up_failed' },
         { name: 'refuses a withdrawn Cursor credential on Home take-up and explicit reopen', branch: 'take_up_withdrawn' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
@@ -2418,11 +2419,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const refusesCursorTurnStop = branch === 'turn_stop_silent' || branch === 'turn_stop_completed';
         const stopsCursor = branch === 'live_mode' || refusesCursorTurnStop || branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
         const restartsDuringReply = branch === 'take_up_replay' || branch === 'take_up_no_replay';
-        const restartsAfterTools = branch === 'take_up_tools_replay' || branch === 'take_up_tools_no_replay' || branch === 'take_up_tool_last';
+        const cancelsRunningTool = branch === 'take_up_tool_cancelled';
+        const restartsAfterTools = branch === 'take_up_tools_replay' || branch === 'take_up_tools_no_replay' || branch === 'take_up_tool_last' || cancelsRunningTool;
         const openingPushes = restartsDuringReply || restartsAfterTools ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
         if (openingPushes) onTestFinished(() => { openingPushes.mockRestore(); });
         const opening = 'I will inspect the project. ';
-        const closing = branch === 'take_up_tool_last' ? '' : 'All tests pass.';
+        const closing = branch === 'take_up_tool_last' || cancelsRunningTool ? '' : 'All tests pass.';
         const toolSequence = ['list_directory', opening, 'read_file', 'grep'];
         let streamsOpened = 0;
         const takesUp = restartsDuringReply || restartsAfterTools || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
@@ -2573,7 +2575,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (takesUp && url.pathname === agentPath + '/runs/run-1') {
                 if (holdTakeUpRead) await releaseTakeUpRead.promise;
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
-                    ...(firstRunFinished ? {
+                    ...(firstRunFinished && cancelsRunningTool ? { status: 'CANCELLED' } : firstRunFinished ? {
                         status: takeUpFails ? 'ERROR' : 'FINISHED', result: restartsAfterTools ? opening + closing : 'reply from run-1',
                         ...(takeUpFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}),
                     } : { status: 'RUNNING' }) });
@@ -2601,10 +2603,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const tool = (callId: string, name: string) => frame('tool_call', {
                     callId, name, status: 'completed', args: { path: 'README.md' }, result: { success: { content: '# Project' } },
                 });
+                const search = { callId: 'search', name: 'grep', args: { path: 'README.md' } };
+                const runningSearch = frame('tool_call', { ...search, status: 'running' });
                 const firstFrames = tool('first', 'list_directory') + frame('assistant', { text: opening })
-                    + tool('file', 'read_file') + tool('search', 'grep');
+                    + tool('file', 'read_file') + (cancelsRunningTool ? runningSearch : tool('search', 'grep'));
                 const headers = { 'content-type': 'text/event-stream' };
                 if (++streamsOpened > 1) {
+                    if (cancelsRunningTool) {
+                        firstRunFinished = true;
+                        return new Response(runningSearch + frame('result', { runId: 'run-1', status: 'CANCELLED' })
+                            + frame('tool_call', { ...search, status: 'completed', result: { success: { content: 'late match' } } }), { headers });
+                    }
                     const replay = branch === 'take_up_tools_replay' ? firstFrames : '';
                     const lastWords = closing ? frame('assistant', { text: closing }) : '';
                     return new Response(replay + lastWords
@@ -3956,22 +3965,27 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(await readTurns()).toEqual([running]);
                 }, { timeout: 30_000 });
                 if (restartsAfterTools) {
-                    const readAgentRows = async () => {
+                    const readAgentData = async () => {
                         const transcript = await targetApp.inject({
                             method: 'GET', url: `/v1/sessions/${sessionId}/messages`,
                             headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
                         });
                         expect(transcript.statusCode, transcript.body).toBe(200);
                         return (transcript.json().messages as Array<{ seq: number; localId: string; content: {
-                            v: { role: string; content: { data: { type: string; message?: string; name?: string } } };
-                        } }>).sort((a, b) => a.seq - b.seq).flatMap(({ localId, content }) => {
-                            if (content.v.role !== 'agent') return [];
-                            const data = content.v.content.data;
-                            if (data.type === 'message') return [{ localId, value: data.message }];
-                            if (data.type === 'tool-call') return [{ localId, value: data.name }];
-                            return [];
-                        });
+                            v: { role: string; content: { data: {
+                                type: string; message?: string; name?: string; callId?: string; output?: unknown;
+                            } } };
+                        } }>).sort((a, b) => a.seq - b.seq).flatMap(({ localId, content }) =>
+                            content.v.role === 'agent' ? [{ localId, data: content.v.content.data }] : []);
                     };
+                    const readAgentRows = async () => (await readAgentData()).flatMap(({ localId, data }) => {
+                        if (data.type === 'message') return [{ localId, value: data.message }];
+                        if (data.type === 'tool-call') return [{ localId, value: data.name }];
+                        return [];
+                    });
+                    const readToolResults = async () => (await readAgentData())
+                        .filter(({ data }) => data.type === 'tool-result')
+                        .map(({ data }) => ({ callId: data.callId, output: data.output }));
                     await vi.waitFor(async () => expect((await readAgentRows()).map(row => row.value))
                         .toEqual(toolSequence), { timeout: 5000 });
                     const beforeRestart = await readAgentRows();
@@ -3981,13 +3995,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         && JSON.stringify(publication.payload).includes(text)
                         && (!localId || JSON.stringify(publication.payload).includes(localId)));
                     expect(wasPushed(opening, beforeRestart[1].localId)).toBe(true);
+                    const beforeResults = cancelsRunningTool ? await readToolResults() : [];
+                    if (cancelsRunningTool) expect(beforeResults.map(row => row.callId)).toEqual(['run-1:first', 'run-1:file']);
                     await restartHomeCloud();
                     await expect(readTurns()).resolves.toEqual([running]);
-                    firstRunFinished = true;
+                    if (!cancelsRunningTool) firstRunFinished = true;
                     await homeCloud.takeUpRunningTurns([sessionId]);
+                    const endStatus = cancelsRunningTool ? 'cancelled' : 'completed';
                     await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
-                        { agentTurnId: 'run-1', status: 'completed' },
+                        { agentTurnId: 'run-1', status: endStatus },
                     ]), { timeout: 30_000 });
+                    const stoppedResults = [...beforeResults, { callId: 'run-1:search', output: expect.objectContaining({ status: 'cancelled' }) }];
+                    if (cancelsRunningTool) {
+                        expect(streamsOpened).toBe(2);
+                        await vi.waitFor(async () => expect(await readToolResults()).toEqual(stoppedResults), { timeout: 5000 });
+                    }
                     const finalRows = await readAgentRows();
                     expect(finalRows.map(row => row.value)).toEqual(closing ? [...toolSequence, closing] : toolSequence);
                     expect(finalRows.slice(0, beforeRestart.length)).toEqual(beforeRestart);
@@ -3996,6 +4018,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
                     expect(reopened.json(), reopened.body).toMatchObject({ execution: { ok: true } });
                     expect(await readAgentRows()).toEqual(finalRows);
+                    if (cancelsRunningTool) {
+                        expect(await readToolResults()).toEqual(stoppedResults);
+                        expect(await readTurns()).toMatchObject([{ agentTurnId: 'run-1', status: endStatus }]);
+                    }
                     expect(vendorSubmissions).toHaveLength(1);
                     return;
                 }

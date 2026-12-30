@@ -1468,6 +1468,8 @@ The CLI, Session-to-Session requests, and Workflow steps share that outcome.
 When Home takes up a running Cursor Cloud turn, it restores open transcript
 rows from the shared writer's checkpoints. Cursor uses the already committed
 text and tools to skip replayed events and trim a cumulative final result.
+Home also restores pending calls from the same checkpoint so the shared
+transcript projector can settle them when the turn ends.
 For Broker-backed Sessions, Home sends the retained checkpoint with the take-up
 request. The shared transcript projector continues to close text rows at tool calls.
 
