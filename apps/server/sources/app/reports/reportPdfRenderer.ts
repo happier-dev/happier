@@ -113,7 +113,12 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
             if (actual.length === 0) continue;
             const start = text.indexOf(actual, cursor);
             cursor = start + actual.length;
-            line.actual = actual;
+            // Readers already restore a single RTL direction from the painted glyphs.
+            // Mixed lines still need replacement text to preserve the order of their runs.
+            if (!bidi || !REPORT_RTL_SCRIPT.test(actual) || Array.from(actual).some(char => {
+                const type = bidi.getBidiCharTypeName(char);
+                return type === 'L' || type === 'EN' || type === 'AN';
+            })) line.actual = actual;
             line.rtl = embedding?.paragraphs.some(paragraph => paragraph.start <= start && start <= paragraph.end && paragraph.level === 1);
             // Split by embedding level as well as face. Fontkit shapes each piece in logical
             // order, and produces right-to-left glyphs for a right-to-left script on its own.
@@ -374,6 +379,21 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
         const numberWidth = measure(number, footer).reduce((total, piece) => total + piece.width, 0);
         drawLine(breakLines([{ ...footer, text: title }], width - numberWidth - 24)[0]!, left, doc.page.height - MARGIN + 4, 12);
         drawLine(breakLines([{ ...footer, text: number }], width)[0]!, left + width - numberWidth, doc.page.height - MARGIN + 4, 12);
+    }
+    if (bidi) {
+        // PDFKit 0.20 writes the subset's glyph mappings at end(). Fontkit gives the
+        // source letter to the base glyph and none to its separately positioned dots.
+        // Map the dots to a zero-width space so readers don't fall back to a raw glyph id.
+        const { _fontFamilies } = doc as PDFKit.PDFDocument & {
+            readonly _fontFamilies: Partial<Record<PublicProfileFontFace, { unicode: number[][] }>>;
+        };
+        for (const face of ['arabic', 'arabicSemiBold'] as const) {
+            const unicode = _fontFamilies[face]?.unicode;
+            if (!unicode) continue;
+            for (const [cid, codePoints] of unicode.entries()) {
+                if (codePoints.length === 0) unicode[cid] = [0x200b];
+            }
+        }
     }
     doc.end();
     await finished;

@@ -30,8 +30,9 @@ export async function expectReportPdfScript(bytes: Uint8Array, fixture: (typeof 
         expect(shown.map(glyph => typeof glyph === 'number' ? '' : glyph.unicode).join('')).toContain(visual);
         const copied = actualText(bytes);
         expect(copied.filter(value => value === text)).toHaveLength(2);
-        expect(copied[0]).toBe(heading);
-        const lines = copied.slice(2, -1);
+        if (rtl) expect(copied).not.toContain(heading);
+        else expect(copied[0]).toBe(heading);
+        const lines = copied.slice(rtl ? 1 : 2, -1);
         expect(lines.length).toBeGreaterThan(1);
         const words = (text + ' ').repeat(7).trim();
         expect(lines.join('').replace(/\s/gu, '')).toEqual(words.replace(/\s/gu, ''));
