@@ -56,19 +56,19 @@ export async function setDiscussionSettings(input: SettingsActor & Readonly<{ se
                 return discussionFailure('discussion_subject_ineligible');
             }
         }
-        const previous = row.settingsV1 && typeof row.settingsV1 === 'object' && !Array.isArray(row.settingsV1)
-            ? row.settingsV1 : null;
-        const settingsV1 = {
-            ...parsed.data,
-            ...(defaultResponder === undefined && previous?.defaultResponder !== undefined ? { defaultResponder: previous.defaultResponder } : {}),
-            ...(defaultResponder !== undefined && coordination === undefined && previous?.coordination !== undefined ? { coordination: previous.coordination } : {}),
-        };
-        const settings = DiscussionSettingsV1StoredSchema.safeParse(settingsV1);
-        if (!settings.success) return discussionFailure('discussion_content_unavailable');
-        if (!isDeepStrictEqual(row.settingsV1 ?? {}, settingsV1)) {
-            await tx.discussion.update({ where: { id: input.discussionId }, data: { settingsV1 }, select: { id: true } });
+        const settings: DiscussionSettingsV1 = { ...parsed.data };
+        if (defaultResponder === undefined) {
+            const previous = readDiscussionDefaultResponder(row.settingsV1);
+            if (previous !== undefined) settings.defaultResponder = previous;
+        } else if (coordination === undefined) {
+            const previous = DiscussionSettingsV1StoredSchema.safeParse(row.settingsV1 ?? {});
+            if (!previous.success) return discussionFailure('discussion_content_unavailable');
+            if (previous.data.coordination !== undefined) settings.coordination = previous.data.coordination;
+        }
+        if (!isDeepStrictEqual(row.settingsV1 ?? {}, settings)) {
+            await tx.discussion.update({ where: { id: input.discussionId }, data: { settingsV1: settings }, select: { id: true } });
             await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId, settingsChanged: true });
         }
-        return discussionSuccess({ discussionId: input.discussionId, settings: settings.data });
+        return discussionSuccess({ discussionId: input.discussionId, settings });
     }, { prepare: () => prepareDiscussionMutationAccounts(input) });
 }
