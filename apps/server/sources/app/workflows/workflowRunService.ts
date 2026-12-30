@@ -4319,7 +4319,6 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
                     await writeWorkflowDestinationsInTx(tx, rootRow.id, rootDestWrites);
                     rootProgressCommitted = projectInvocation({
                         ...rootRow,
-                        contentEnvelope: rootProgress.contentEnvelope,
                         contentRevision: rootRow.contentRevision + 1n,
                         updatedAt: now,
                     });
