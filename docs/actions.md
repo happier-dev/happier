@@ -6104,6 +6104,10 @@ token with no selection gets `e2ee_machine_required` with `retryWith: "machineId
 when it needs a Machine. Plain Accounts keep Home's own read when the grant
 allows it and no Machine is given.
 
+If a Home-domain `action_execute` call needs a Machine to open encrypted
+content or check approval settings, its `e2ee_machine_required` refusal
+includes `retryWith: "machineId"` when a Machine can run the Action.
+
 On an E2EE Account with saved Action settings, an untargeted Full access MCP
 connection with encrypted-content consent uses its own online Machine to check
 saved settings for safe Home-domain reads the Machine can run, usage prices,

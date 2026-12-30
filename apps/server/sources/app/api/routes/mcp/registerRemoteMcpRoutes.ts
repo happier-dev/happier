@@ -512,6 +512,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 && isHomeClearInputActionSpecV1(spec, parsedInput.data)))
         && readApiTokenActionNamedTargetsV1(actionId, parsedInput.data).length === 0;
     const ownMachineRequired = consented ? OWN_MACHINE_REQUIRED : undefined;
+    const canRetryHomeDomainOnMachine = () => generic === true && homeDomain && canMachineRunHomeActionV1(spec);
     const e2eeMachineRequired = () => formatMcpToolError("e2ee_machine_required", {
         ...ownMachineRequired,
         ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
@@ -551,7 +552,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 if (asked) return asked;
                 return formatMcpToolError("e2ee_machine_required", {
                     ...OWN_CONFIRMATION_REQUIRED,
-                    ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
+                    ...(target === undefined && (machineSelectable || canRetryHomeDomainOnMachine()) ? { retryWith: "machineId" } : {}),
                 });
             }
             const nowMs = Date.now();
@@ -629,7 +630,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
             return result.errorCode === "e2ee_machine_required"
                 ? await runOnOwnMachine(admission.accountState) ?? formatMcpToolError(result.errorCode, {
                     ...ownMachineRequired,
-                    ...(generic && canMachineRunHomeActionV1(spec) ? { retryWith: "machineId" } : {}),
+                    ...(canRetryHomeDomainOnMachine() ? { retryWith: "machineId" } : {}),
                 })
                 : formatMcpActionFailure(result);
         }

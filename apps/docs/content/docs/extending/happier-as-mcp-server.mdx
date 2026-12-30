@@ -298,7 +298,9 @@ Workflow, its steps or its results still gets `e2ee_machine_required`.
 Your Home can't read your action settings either, and so doesn't know what you set to
 **Ask first**. Once you have saved settings, changes the Home would make itself, such as
 cancelling a Workflow Run, get `e2ee_machine_required` too. Your own Machine reads
-your choice and follows it. To allow such a change without a question, give the connection
+your choice and follows it. If `action_execute` returns `retryWith: "machineId"`, the
+assistant can retry with the ID of an online Machine that the connection can use.
+To allow such a change without a question, give the connection
 **Limited** access and pick the Action there: your Home can read that choice.
 
 Your Home can't see which Actions you switched off for assistants. When a **Full** access

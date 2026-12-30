@@ -1442,7 +1442,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 expect(token.statusCode).toBe(200);
                 return token.json().access_token as string;
             };
-            const listArtifacts = async (bearer: string, actionId = "artifact.list", input: object = {}) => {
+            const callUntargeted = async (bearer: string, actionId = "artifact.list", input: object = {}) => {
                 const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
                     headers: { authorization: `Bearer ${bearer}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
                         params: { name: "action_execute", arguments: { actionId, input } } } }));
@@ -1509,18 +1509,18 @@ describe("registerRemoteMcpRoutes (integration)", () => {
 
             // `token` is limited to this one Machine, so one document opens there, as if it named it (act464). The list of
             // all documents isn't in its limits.
-            expect(await listArtifacts(token)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
-            expect(await listArtifacts(token, "artifact.get", { artifactId: "document" })).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(await callUntargeted(token)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            expect(await callUntargeted(token, "artifact.get", { artifactId: "document" })).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             expect(received).toHaveLength(8);
             // Without the person's consent and without one granted Machine, Home still refuses their encrypted
             // list and no Machine is asked.
-            expect(await listArtifacts(await oauthToken(accountId))).toMatchObject({ isError: true,
+            expect(await callUntargeted(await oauthToken(accountId))).toMatchObject({ isError: true,
                 payload: { errorCode: "e2ee_machine_required" } });
-            expect(await listArtifacts(pat.token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(await callUntargeted(pat.token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(received).toHaveLength(8);
             // With it, one of their own online Machines answers a call that names none, once.
             const consented = await oauthToken(accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
-            expect(await listArtifacts(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(await callUntargeted(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             expect(received).toHaveLength(9);
             expect(received.at(-1)).toMatchObject({ actionId: "artifact.list", executionAuthorization: { binding: {
                 accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
@@ -1529,13 +1529,13 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             // A connection limited to another Machine doesn't widen to this one.
             const elsewhere = await oauthToken(accountId, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
                 targets: { machines: [crypto.randomUUID()], sessions: [] } }), "via_home");
-            expect(await listArtifacts(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(await callUntargeted(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             // The consent of someone this Machine is shared with never picks it for a call that names no Machine.
             const guest = await createRotatedE2eeAccount({ seed: 42 });
             await db.machineGrant.create({ data: { principalKind: "account", machineId: machine.id, accountId: guest.accountId,
                 accessLevel: "admin", createdByAccountId: accountId } });
             const guestConsented = await oauthToken(guest.accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
-            expect(await listArtifacts(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(await callUntargeted(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(received).toHaveLength(9);
             // Home answers a Follow change itself, but can't read in these saved settings whether the person wants to be
             // asked: their own Machine takes it.
@@ -1551,8 +1551,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
             } } });
             // So do Follow defaults and a Session's tags, on the first call.
-            const defaults = (bearer: string) => call(bearer, false, { actionId: "follow.preferences.set",
-                input: { assigned: true, direct: true, team: false, group: false } });
+            const defaultsAction = { actionId: "follow.preferences.set",
+                input: { assigned: true, direct: true, team: false, group: false } } as const;
+            const defaults = (bearer: string) => call(bearer, false, defaultsAction);
             const tag = (bearer: string) => call(bearer, false, { actionId: "session.tags.set", input: { sessionIds: [followed.id], tagIds: [] } });
             for (const change of [defaults, tag]) expect.soft(await change(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             // Folder names and a new tag's name are encrypted, so their computer handles those too.
@@ -1561,8 +1562,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 input: { tagKey: "repairs", sortKey: null, display: { t: "plain", v: { name: "Repairs" } } } });
             for (const act of [folders, newTag]) expect.soft(await act(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
             // The computer can't carry this one to Home, so it isn't sent there.
-            expect.soft(await call(consented, false, { actionId: "account.machineDriveReach.set", input: { rule: null } }))
-                .toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            const homeOnly = await callUntargeted(consented, "account.machineDriveReach.set", { rule: null });
+            expect.soft(homeOnly).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect.soft(homeOnly.payload).not.toHaveProperty("retryWith");
             expect.soft(received.slice(10).map(({ actionId: sent }) => sent))
                 .toEqual(["follow.preferences.set", "session.tags.set", "session.folders.list", "session.tags.create"]);
             // A connection limited to another Machine doesn't reach Home either.
@@ -1575,10 +1577,16 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            for (const change of [follow, defaults, tag, folders, newTag]) {
+            expect(await callUntargeted(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            for (const change of [follow, tag, folders, newTag]) {
                 expect(await change(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             }
+            const namedDefaults = await defaults(consented);
+            expect(namedDefaults).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(namedDefaults.payload).not.toHaveProperty("retryWith");
+            expect(await callUntargeted(consented, defaultsAction.actionId, defaultsAction.input)).toMatchObject({
+                isError: true, payload: { errorCode: "e2ee_machine_required", retryWith: "machineId" },
+            });
             expect(received).toHaveLength(14);
         } finally {
             daemon?.disconnect();
