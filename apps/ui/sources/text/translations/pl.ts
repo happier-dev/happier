@@ -5186,6 +5186,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     whatsNewSubtitle: "Zobacz najnowsze aktualizacje i ulepszenia",
     takeTour: 'Zobacz przewodnik',
     takeTourSubtitle: 'Co potrafi Happier, na kilku kartach',
+    takeTourFailed: 'Nie udało się wczytać przewodnika',
     reportIssue: "Zgłoś problem",
     privacyPolicy: "Polityka prywatności",
     termsOfService: "Warunki użytkowania",
@@ -8898,6 +8899,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         `Ten Home był zapisany pod adresem ${saved}. Połączyłeś się z nim pod adresem ${reached}, a teraz podaje on ${claimed} jako swój główny adres. Kontynuuj tylko wtedy, gdy rozpoznajesz te adresy jako ten sam Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Połączyłeś się z tym Home pod adresem ${reached}, ale podaje on ${claimed} jako swój adres. Kontynuuj tylko wtedy, gdy rozpoznajesz oba adresy jako ten sam Home.`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `Ten Home został otwarty pod adresem ${reached}. Jako swój adres podaje ${claimed}. Kontynuuj tylko wtedy, gdy oba prowadzą do Home, do którego chcesz się zalogować.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `Logowanie do ${home} zostało zatrzymane, ponieważ jego adres nie został potwierdzony.`,
       failedToForkSession: "Nie udało się utworzyć gałęzi sesji",

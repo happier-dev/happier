@@ -5448,6 +5448,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     whatsNewSubtitle: "Veja as atualizações e melhorias mais recentes",
     takeTour: 'Fazer o tour',
     takeTourSubtitle: 'O que o Happier faz, em alguns cartões',
+    takeTourFailed: 'Não foi possível carregar o tour',
     reportIssue: "Relatar um problema",
     privacyPolicy: "Política de privacidade",
     termsOfService: "Termos de serviço",
@@ -9152,6 +9153,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         `Este Home estava salvo em ${saved}. Você o acessou em ${reached}, e agora ele informa ${claimed} como endereço principal. Continue apenas se reconhecer esses endereços como o mesmo Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Você acessou este Home em ${reached}, mas ele informa ${claimed} como seu endereço. Continue apenas se reconhecer os dois endereços como o mesmo Home.`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `Você abriu este Home em ${reached}. Ele informa ${claimed} como seu endereço. Continue apenas se os dois levarem ao Home em que você quer entrar.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `A entrada em ${home} foi interrompida porque o endereço dele não foi confirmado.`,
       failedToForkSession: "Falha ao derivar sessão",

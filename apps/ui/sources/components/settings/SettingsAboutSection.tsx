@@ -11,6 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { useOnboardingTourLauncher } from '@/onboarding/showcase/openOnboardingTour';
 import { t } from '@/text';
 import { trackWhatsNewClicked } from '@/track';
@@ -34,7 +35,7 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
     handleVersionClick,
     showChangelog,
 }: SettingsAboutSectionProps) {
-    const takeTour = useOnboardingTourLauncher();
+    const [openingTour, takeTour] = useHappyAction(useOnboardingTourLauncher());
     const { openWhatsNew } = useReleaseNotesLauncher();
     const [showRateUs, setShowRateUs] = React.useState(false);
     const onHappierCloud = isHappierCloudServerUrl(useActiveServerSnapshot().serverUrl);
@@ -77,7 +78,8 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
             <SettingRow
                 setting={ABOUT.takeTour}
                 icon={<Icon name="book-open" />}
-                onPress={takeTour}
+                loading={openingTour}
+                onPress={() => takeTour()}
             />
             {showRateUs ? (
                 <SettingRow

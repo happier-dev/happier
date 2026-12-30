@@ -5,6 +5,7 @@ import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamInvitationRowFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -398,6 +399,27 @@ describe('TeamInvitationCreateScreen', () => {
 
         await screen.pressByTestIdAsync('team-invite-submit');
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(0);
+    });
+
+    it('leads a Home owner to the Home’s addresses when no link can be made', async () => {
+        const serverId = await addManagedHome('unavailable', 'unavailable', null, 'http://127.0.0.1:3005');
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture({
+            viewer: { accountId: 'account-ada', homeRole: 'owner', status: 'active' },
+        }) });
+
+        const screen = await renderCreateScreen(serverId);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('homeGovernance.overviewPage.setUpReach'));
+
+        const text = screen.getTextContent();
+        expect(text.split('teams.invitations.linkUnavailableRow')).toHaveLength(2);
+        expect(text.split('homeGovernance.overviewPage.noAddressBody')).toHaveLength(2);
+        // The owner is not told to ask an administrator.
+        expect(text).not.toContain('teams.invitations.linkUnavailableBody');
+        await act(async () => {
+            screen.findAll((node) => node.props.accessibilityLabel === 'homeGovernance.overviewPage.setUpReach'
+                && typeof node.props.onPress === 'function').at(-1)!.props.onPress();
+        });
+        expect(routerPush).toHaveBeenCalledExactlyOnceWith(`/settings/home/${serverId}/reach`);
     });
 
     it.each([

@@ -101,6 +101,7 @@ import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { EnrolledComputerSetup } from './EnrolledComputerSetup';
+import type { RestoreQrViewProps } from './RestoreQrView';
 import { RequesterApprovalQuestion, requesterDeviceNotAddedSentence, type RequesterApprovalStage } from './RequesterApprovalQuestion';
 import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -287,7 +288,8 @@ export type RestoreScanComputerQrViewProps = Readonly<{
     returnTo?: string;
     embedded?: boolean;
     initialPairingLink?: string | null;
-    renderPairingLinkEntry?: (submit: (link: string) => Promise<boolean>) => React.ReactNode;
+    /** Also told which Home this view or its question calls not encrypted, for `renderAdditionalSignInWays`. */
+    renderPairingLinkEntry?: (submit: (link: string) => Promise<boolean>, plainHttpProfileId?: string) => React.ReactNode;
     renderCertificateRepair?: (repair: HomeQrCertificateRepair) => React.ReactNode;
     onBack?: () => void;
     onRequesterApproved?: () => void;
@@ -304,7 +306,7 @@ export type RestoreScanComputerQrViewProps = Readonly<{
      * The step's other ways in (the model's ways row). Called with this view's own leading way (the recovery key, whose
      * view also takes a pairing link) for the live camera's row, and with none under the unavailable state.
      */
-    renderAdditionalSignInWays?: (onLeave?: () => void, leading?: readonly StepWay[]) => React.ReactNode;
+    renderAdditionalSignInWays?: RestoreQrViewProps['renderAdditionalSignInWays'];
     /**
      * The host's heading follows this view: `camera` while the camera is live ("Point at your computer"), `result`
      * while this view draws a terminal answer as its own problem step (mark, heading, its one way on), so the host
@@ -376,6 +378,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     // How the code being processed arrived; an expired one is replaced by the same route.
     const [inviteOrigin, setInviteOrigin] = React.useState<'scanned' | 'link'>(props.initialResult === 'expired_link' ? 'link' : 'scanned');
     const [activeInvite, setActiveInvite] = React.useState<HomeQrInviteV2 | null>(null);
+    // The plain HTTP Home this device joins, and whether the page says so or the question about its link already did.
+    const [plainHttpHome, setPlainHttpHome] = React.useState<Readonly<{ profileId?: string; saidBy: 'question' | 'page' }> | null>(null);
     const [contactRetry, setContactRetry] = React.useState<Readonly<{
         attemptId: number;
         run: () => Promise<void>;
@@ -972,9 +976,15 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     Modal.alert(t('common.error'), t('errors.homeUseSavedHttpsAddress', { address: secureAddress }));
                     return;
                 }
-                if (route && profile && !await confirmLinkedHomeHttpAddress(profile, route, attempt.controller.signal)) {
-                    publishTerminalResult('rejected');
-                    return;
+                const plainHttp = route !== null && isPrivateHttpHomeApplicationUrl(route);
+                setPlainHttpHome(plainHttp ? { profileId: profile?.id, saidBy: profile ? 'question' : 'page' } : null);
+                if (route && profile) {
+                    const decision = await confirmLinkedHomeHttpAddress(profile, route, attempt.controller.signal);
+                    if (decision === 'declined') {
+                        publishTerminalResult('rejected');
+                        return;
+                    }
+                    if (plainHttp && decision === 'not_asked') setPlainHttpHome({ profileId: profile.id, saidBy: 'page' });
                 }
                 let transportFailureCount = 0;
                 while (!target) {
@@ -1549,9 +1559,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     ));
 
     // Said on the page this device joins from. A new device's code never leads this device anywhere.
-    const joiningAddress = activeInvite && activeInvite.direction !== 'requester_displays'
-        ? resolveDescriptorApplicationOrigin(activeInvite.home) : null;
-    const plainHttpNotice = joiningAddress && isPrivateHttpHomeApplicationUrl(joiningAddress)
+    const joiningPlainHttp = activeInvite && activeInvite.direction !== 'requester_displays' ? plainHttpHome : null;
+    const plainHttpNotice = joiningPlainHttp?.saidBy === 'page'
         ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
 
     if (requesterStage) {
@@ -1584,7 +1593,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     setInviteOrigin('link');
                     await processPairingLink(link);
                     return true;
-                })}
+                }, joiningPlainHttp?.profileId)}
                 {plainHttpNotice}
                 {contactRetry ? renderAlternative('restore-enrollment-cancel', t('common.cancel'), cancelEnrollmentAttempt) : null}
             </>
@@ -1605,7 +1614,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     <View style={[styles.footer, embedded ? styles.embeddedFooter : null]}>
                         {canOpenSecretKeyLogin ? renderAlternative('restore-open-manual', t('connect.restoreWithSecretKeyInstead'), openSecretKeyLogin) : null}
                         {props.onShowQrInstead ? renderAlternative('restore-show-qr-instead', t('connect.showQrInstead'), openShowQrInstead) : null}
-                        {props.renderAdditionalSignInWays?.()}
+                        {props.renderAdditionalSignInWays?.(undefined, undefined, undefined, undefined, undefined, joiningPlainHttp?.profileId)}
                         {showBack ? renderAlternative('restore-scan-cancel', t('common.back'), handleBack) : null}
                     </View>
                 </View>
@@ -1734,7 +1743,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 />
                 {plainHttpNotice}
                 {props.renderAdditionalSignInWays
-                    ? props.renderAdditionalSignInWays(undefined, leading)
+                    ? props.renderAdditionalSignInWays(undefined, leading, undefined, undefined, undefined, joiningPlainHttp?.profileId)
                     : <StepWaysRow ways={ownWays} />}
             </View>
         );

@@ -5167,6 +5167,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         whatsNewSubtitle: 'Die neuesten Updates und Verbesserungen ansehen',
         takeTour: 'Rundgang starten',
         takeTourSubtitle: 'Was Happier kann, auf ein paar Karten',
+        takeTourFailed: 'Der Rundgang konnte nicht geladen werden',
         reportIssue: 'Problem melden',
         privacyPolicy: 'Datenschutzerklärung',
         termsOfService: 'Nutzungsbedingungen',
@@ -9044,6 +9045,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           `Dieses Home war unter ${saved} gespeichert. Du hast es über ${reached} erreicht, und es nennt jetzt ${claimed} als seine Hauptadresse. Fahre nur fort, wenn du diese Adressen als dasselbe Home erkennst.`,
         homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
             `Du hast dieses Home über ${reached} erreicht, aber es nennt ${claimed} als seine Adresse. Fahre nur fort, wenn du beide Adressen als dasselbe Home erkennst.`,
+        homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+            `Du hast dieses Home unter ${reached} geöffnet. Es nennt ${claimed} als seine Adresse. Fahre nur fort, wenn beide zu dem Home führen, bei dem du dich anmelden willst.`,
         homeAddressNotConfirmed: ({ home }: { home: string }) =>
             `Die Anmeldung bei ${home} wurde gestoppt, weil seine Adresse nicht bestätigt wurde.`,
         failedToForkSession: 'Session konnte nicht geforkt werden',

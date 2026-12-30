@@ -126,7 +126,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const linkUnavailable = linkDelivery === 'unavailable';
     useServerProfilesGeneration();
     const home = getServerProfileById(context.scope.serverId);
-    const noPublicAddress = home !== null && homeHasNoAddressForInvitations(home);
+    const noPublicAddress = linkUnavailable || (home !== null && homeHasNoAddressForInvitations(home));
     /**
      * The Home's answer outranks a stale local selection. If mail stops being
      * possible while this sheet is open, the sheet falls back to the link rather

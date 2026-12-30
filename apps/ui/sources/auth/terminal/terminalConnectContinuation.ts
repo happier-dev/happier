@@ -152,7 +152,7 @@ export async function resolveTerminalConnectLinkState(
                     ...unavailable, homeFailure: { kind: 'invalid_address', secureAddress },
                 };
             } else if (savedProfile && candidateAddress
-                && !await confirmLinkedHomeHttpAddress(savedProfile, candidateAddress, signal)) {
+                && await confirmLinkedHomeHttpAddress(savedProfile, candidateAddress, signal) === 'declined') {
                 return { kind: 'declined' };
             }
         }

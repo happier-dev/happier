@@ -5339,6 +5339,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     whatsNewSubtitle: "Ve las últimas actualizaciones y mejoras",
     takeTour: 'Hacer el recorrido',
     takeTourSubtitle: 'Lo que Happier puede hacer, en unas tarjetas',
+    takeTourFailed: 'No se pudo cargar el recorrido',
     reportIssue: "Reportar un problema",
     privacyPolicy: "Política de privacidad",
     termsOfService: "Términos de servicio",
@@ -9050,6 +9051,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         `Este Home estaba guardado en ${saved}. Llegaste a él en ${reached}, y ahora dice que su dirección principal es ${claimed}. Continúa solo si reconoces estas direcciones como el mismo Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Llegaste a este Home en ${reached}, pero dice que su dirección es ${claimed}. Continúa solo si reconoces ambas direcciones como el mismo Home.`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `Has abierto este Home en ${reached}. Da ${claimed} como su dirección. Continúa solo si ambas llevan al Home en el que quieres iniciar sesión.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `El inicio de sesión en ${home} se detuvo porque no se confirmó su dirección.`,
       failedToForkSession: "No se pudo bifurcar la sesión",

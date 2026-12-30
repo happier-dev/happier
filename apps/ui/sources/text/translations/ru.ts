@@ -5056,6 +5056,7 @@ export const ru: TranslationStructure = {
     whatsNewSubtitle: "Посмотреть последние обновления и улучшения",
     takeTour: 'Пройти обзор',
     takeTourSubtitle: 'Что умеет Happier, на нескольких карточках',
+    takeTourFailed: 'Не удалось загрузить обзор',
     reportIssue: "Сообщить о проблеме",
     privacyPolicy: "Политика конфиденциальности",
     termsOfService: "Условия использования",
@@ -8793,6 +8794,8 @@ export const ru: TranslationStructure = {
         `Этот Home был сохранён с адресом ${saved}. Вы подключились к нему по адресу ${reached}, а теперь он сообщает, что его основной адрес — ${claimed}. Продолжайте только если узнаёте эти адреса как один и тот же Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Вы подключились к этому Home по адресу ${reached}, но он сообщает, что его адрес — ${claimed}. Продолжайте только если узнаёте оба адреса как один и тот же Home.`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `Вы открыли этот Home по адресу ${reached}. Он называет своим адресом ${claimed}. Продолжайте, только если оба ведут к тому Home, в который вы хотите войти.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `Вход в ${home} остановлен: его адрес не подтверждён.`,
       failedToForkSession: "Не удалось создать ветку сессии",

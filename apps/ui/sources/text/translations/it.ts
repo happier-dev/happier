@@ -5535,6 +5535,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     whatsNewSubtitle: "Scopri gli ultimi aggiornamenti e miglioramenti",
     takeTour: 'Fai il tour',
     takeTourSubtitle: 'Cosa può fare Happier, in poche schede',
+    takeTourFailed: 'Impossibile caricare il tour',
     reportIssue: "Segnala un problema",
     privacyPolicy: "Informativa sulla privacy",
     termsOfService: "Termini di servizio",
@@ -9282,6 +9283,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         `Questo Home era salvato su ${saved}. L’hai raggiunto su ${reached} e ora dichiara ${claimed} come indirizzo principale. Continua solo se riconosci questi indirizzi come lo stesso Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Hai raggiunto questo Home su ${reached}, ma dichiara ${claimed} come proprio indirizzo. Continua solo se riconosci entrambi gli indirizzi come lo stesso Home.`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `Hai aperto questo Home su ${reached}. Indica ${claimed} come suo indirizzo. Continua solo se entrambi portano al Home a cui vuoi accedere.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `L’accesso a ${home} è stato interrotto perché il suo indirizzo non è stato confermato.`,
       failedToForkSession: "Impossibile derivare la sessione",

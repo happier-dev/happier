@@ -11,6 +11,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/pr
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from './authenticationFailure';
 import type { AuthGetTokenAtEndpointParams } from './getToken';
 import { Modal } from '@/modal';
+import { t } from '@/text';
 
 installTokenStorageWebPlatformMocks();
 
@@ -999,6 +1000,10 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             .resolves.toEqual({ token: 'lan-home-token' });
         expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge', '/v1/auth']);
         expect(confirmBoundary).toHaveBeenCalledTimes(1);
+        // Nothing changed about a Home met for the first time: it only has a second address.
+        expect(confirmBoundary.mock.calls[0]![1]).toBe(t('errors.homeFirstContactAddressBody', { reached: lanEndpoint, claimed: 'https://home.example.test' }));
+        expect(confirmBoundary.mock.calls[0]![1]).toContain('https://home.example.test');
+        expect(confirmBoundary.mock.calls[0]![1]).toContain(lanEndpoint);
     });
 
     it.each([

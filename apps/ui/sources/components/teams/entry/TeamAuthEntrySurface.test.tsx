@@ -295,6 +295,8 @@ describe('TeamAuthEntrySurface', () => {
 
     it.each([
         { address: 'http://192.168.10.11:3005', times: 1 }, { address: 'https://plain-home.example.test', times: 0 },
+        // Opened on the Home's own computer, nothing crosses the network.
+        { address: 'http://127.0.0.1:3005', times: 0 },
     ])('says $times time(s) that $address is not encrypted, for a Team page and an invitation', async ({ address, times }) => {
         vi.stubGlobal('location', { protocol: 'http:' });
         const plainId = await home.addHome({ name: 'Plain Home', serverUrl: address, serverIdentityId: 'srv_plain-home',

@@ -1060,10 +1060,12 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 </>}
             </WelcomeActionList>
         );
+        // Under an invitation's centred facts line the notices are centred too.
+        const headerNoticeStyle = [styles.guidance, offeredInvitation ? styles.offerNotice : null];
         const signInServiceNotice = signInServiceName ? (
             <Text
                 testID="team-auth-entry-sign-in-service-origin"
-                style={styles.guidance}
+                style={headerNoticeStyle}
             >
                 {t(accountServiceUnreachable
                     ? 'teams.entry.signInServiceUnavailableOrigin'
@@ -1074,7 +1076,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const headerNotice = <>
             {signInServiceNotice}
             {targetProfile && isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(targetProfile))
-                ? <Text style={styles.guidance}>{t('errors.privateHomeHttpNotice')}</Text> : null}
+                ? <Text style={headerNoticeStyle}>{t('errors.privateHomeHttpNotice')}</Text> : null}
         </>;
         // An admission answer replaces the offer or the ready body; the identity header stays.
         const retryAdmission = () => runAction('team-auth-entry-admission-retry', () => acceptInvitation(projection));
@@ -1384,5 +1386,9 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 14,
         lineHeight: 20,
         color: theme.colors.text.secondary,
+    },
+    offerNotice: {
+        marginTop: theme.space.s8,
+        textAlign: 'center',
     },
 }));

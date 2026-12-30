@@ -5,6 +5,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { useAskHappierOpener } from '@/components/sessions/bots/useAskHappierOffer';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { ONBOARDING_SHOWCASE_MANIFEST } from './manifest';
@@ -28,7 +29,11 @@ function OnboardingTourSurface(props: OnboardingShowcaseStorySurfaceProps) {
 export async function openOnboardingTour(askHappier: () => Promise<unknown>): Promise<void> {
     const lifetime = captureActiveServerAccountScopeLifetime();
     // A dialog still waiting for its code is an empty layer that takes every press.
-    if (!await LazyOnboardingShowcaseStorySurface.preload() || lifetime?.isCurrent() === false) return;
+    while (!await LazyOnboardingShowcaseStorySurface.preload()) {
+        if (lifetime?.isCurrent() === false || !await Modal.confirm(t('settings.takeTourFailed'),
+            t('sessionConversation.discussion.errorReason'), { confirmText: t('common.retry'), cancelText: t('common.cancel') })) return;
+    }
+    if (lifetime?.isCurrent() === false) return;
     const modalId = Modal.show({
         component: OnboardingTourSurface,
         phonePresentation: 'sheet',
@@ -46,9 +51,8 @@ export async function openOnboardingTour(askHappier: () => Promise<unknown>): Pr
     setShowcaseSeenVersion(ONBOARDING_SHOWCASE_MANIFEST.showcaseVersion);
 }
 
-export function useOnboardingTourLauncher(): () => void {
+/** Settles once the tour is open or was let go, so the control that asked for it can show that it is loading. */
+export function useOnboardingTourLauncher(): () => Promise<void> {
     const askHappier = useAskHappierOpener();
-    return React.useCallback(() => fireAndForget(openOnboardingTour(askHappier), {
-        tag: 'OnboardingTour.open',
-    }), [askHappier]);
+    return React.useCallback(() => openOnboardingTour(askHappier), [askHappier]);
 }

@@ -5679,6 +5679,7 @@ localTailscale: {
     whatsNewSubtitle: "最新のアップデートと改善を確認",
     takeTour: 'ツアーを見る',
     takeTourSubtitle: 'Happier でできることを数枚のカードで紹介',
+    takeTourFailed: 'ツアーを読み込めませんでした',
     reportIssue: "問題を報告",
     privacyPolicy: "プライバシーポリシー",
     termsOfService: "利用規約",
@@ -9367,6 +9368,8 @@ localTailscale: {
         `この Home は ${saved} として保存されていました。${reached} で接続しましたが、Home は現在のメインアドレスを ${claimed} だと伝えています。これらのアドレスが同じ Home だと分かる場合のみ続行してください。`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `この Home には ${reached} で接続しましたが、Home は自分のアドレスを ${claimed} だと伝えています。両方のアドレスが同じ Home だと分かる場合のみ続行してください。`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `この Home を ${reached} で開きました。Home のアドレスは ${claimed} です。どちらもサインインしたい Home につながる場合のみ続行してください。`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `${home} のサインインは、アドレスが確認されなかったため中止されました。`,
       failedToForkSession: "セッションの分岐に失敗しました",

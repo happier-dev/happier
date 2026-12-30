@@ -5162,6 +5162,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     whatsNewSubtitle: "Découvre les dernières mises à jour et améliorations",
     takeTour: 'Faire la visite',
     takeTourSubtitle: 'Ce que Happier sait faire, en quelques cartes',
+    takeTourFailed: 'Impossible de charger la visite',
     reportIssue: "Signaler un problème",
     privacyPolicy: "Politique de confidentialité",
     termsOfService: "Conditions d’utilisation",
@@ -8870,6 +8871,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         `Ce Home était enregistré à ${saved}. Tu l’as atteint à ${reached}, et il indique maintenant ${claimed} comme adresse principale. Continue seulement si tu reconnais ces adresses comme le même Home.`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `Tu as atteint ce Home à ${reached}, mais il indique ${claimed} comme adresse. Continue seulement si tu reconnais les deux adresses comme le même Home.`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `Tu as ouvert ce Home à ${reached}. Il donne ${claimed} comme adresse. Continue seulement si les deux mènent au Home auquel tu veux te connecter.`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `La connexion à ${home} a été arrêtée car son adresse n’a pas été confirmée.`,
       failedToForkSession: "Impossible de forker la session",

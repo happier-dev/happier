@@ -82,6 +82,7 @@ async function prepareUnavailableGuide() {
 describe('Ask Happier entry owner', () => {
   it('lets the person retry a rejected tour load without consuming the Home entry', async () => {
     boundary.rejectTourChunk = true;
+    boundary.confirm.mockResolvedValueOnce(false);
     await openOnboardingTour(async () => {});
     expect(Modal.show).not.toHaveBeenCalled();
     expect(getShowcaseSeenVersion()).toBeNull();

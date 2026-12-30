@@ -5278,6 +5278,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         whatsNewSubtitle: 'Mira les últimes actualitzacions i millores',
         takeTour: 'Fes el recorregut',
         takeTourSubtitle: 'Què pot fer Happier, en unes quantes targetes',
+        takeTourFailed: 'No s’ha pogut carregar el recorregut',
         reportIssue: 'Informa d\'un problema',
         privacyPolicy: 'Política de privadesa',
         termsOfService: 'Condicions del servei',
@@ -8545,6 +8546,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           `Aquest Home estava desat amb ${saved}. Hi has arribat a ${reached}, i ara diu que la seva adreça principal és ${claimed}. Continua només si reconeixes aquestes adreces com el mateix Home.`,
         homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
             `Has arribat a aquest Home a ${reached}, però diu que la seva adreça és ${claimed}. Continua només si reconeixes les dues adreces com el mateix Home.`,
+        homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+            `Has obert aquest Home a ${reached}. Dona ${claimed} com a adreça seva. Continua només si totes dues porten al Home on vols iniciar la sessió.`,
         homeAddressNotConfirmed: ({ home }: { home: string }) =>
             `L'inici de sessió a ${home} s'ha aturat perquè no s'ha confirmat la seva adreça.`,
         failedToForkSession: 'No s’ha pogut bifurcar la sessió',

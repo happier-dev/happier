@@ -5233,6 +5233,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         whatsNewSubtitle: '查看最新更新和改進',
         takeTour: '觀看導覽',
         takeTourSubtitle: '用幾張卡片了解 Happier 能做什麼',
+        takeTourFailed: '無法載入導覽',
         reportIssue: '回報問題',
         privacyPolicy: '隱私權政策',
         termsOfService: '服務條款',
@@ -7906,6 +7907,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           `此 Home 儲存的位址是 ${saved}。你透過 ${reached} 連線到它，它現在聲稱自己的主要位址是 ${claimed}。只有在你確認這些位址屬於同一個 Home 時才繼續。`,
         homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
             `你透過 ${reached} 連線到此 Home，但它聲稱自己的位址是 ${claimed}。只有在你確認這兩個位址屬於同一個 Home 時才繼續。`,
+        homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+            `你透過 ${reached} 開啟了此 Home。它提供的位址是 ${claimed}。只有當兩者都通往你要登入的 Home 時才繼續。`,
         homeAddressNotConfirmed: ({ home }: { home: string }) =>
             `登入 ${home} 已停止，因為其位址未經確認。`,
         failedToForkSession: '分支工作階段失敗',

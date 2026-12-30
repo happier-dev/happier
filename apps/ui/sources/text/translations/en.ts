@@ -4872,6 +4872,7 @@ const enSettings = {
   whatsNewSubtitle: 'See the latest updates and improvements',
   takeTour: 'Take the tour',
   takeTourSubtitle: 'What Happier can do, in a few cards',
+  takeTourFailed: 'The tour couldn’t load',
   reportIssue: 'Report an issue',
   privacyPolicy: 'Privacy policy',
   termsOfService: 'Terms of service',
@@ -9388,6 +9389,8 @@ const enErrors = {
     reached: string;
   }) =>
     `You reached this Home at ${reached}, but it says its address is ${claimed}. Continue only if you recognise both addresses as the same Home.`,
+  homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+      `You opened this Home at ${reached}. It gives its address as ${claimed}. Continue only if both lead to the Home you want to sign in to.`,
   homeAddressNotConfirmed: ({ home }: { home: string }) =>
     `Sign-in to ${home} stopped because its address was not confirmed.`,
   failedToForkSession: 'Failed to fork session',

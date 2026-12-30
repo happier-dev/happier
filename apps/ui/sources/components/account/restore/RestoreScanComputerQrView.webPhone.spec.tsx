@@ -480,7 +480,8 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         // An https page may not contact a plain http address at all.
         vi.stubGlobal('location', new URL('http://app.test/restore'));
         const { Modal } = await import('@/modal');
-        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const answer = createDeferred<boolean>();
+        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(answer.promise);
         const descriptorAt = (url: string) => ({ ...home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] });
         await profiles.removeServerProfile(targetHomeId);
         const earlier = 'http://192.168.10.12:3005';
@@ -503,9 +504,15 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         const invite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptorAt(privateOrigin) });
         const { completion } = await beginScan(screen, invite);
         if (asks) {
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            // The question says it; the page behind and the page after a no stay silent.
+            expect(confirm.mock.calls[0]![1]).toContain('errors.privateHomeHttpNotice');
+            expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
+            answer.resolve(false);
             await act(async () => { await completion; });
             expect(confirm).toHaveBeenCalledTimes(1);
             expect(requests).toEqual([]);
+            expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
             return;
         }
         if (saved.endsWith('twice')) {
@@ -523,6 +530,29 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(confirm).not.toHaveBeenCalled();
         expect(boundary.replace).toHaveBeenCalledWith('/');
         expect(new Set(requests.map(({ url }) => url.origin))).toEqual(new Set([privateOrigin]));
+    });
+    it('tells the ways under a pasted link which Home the page or its question calls not encrypted', async () => {
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        const { Modal } = await import('@/modal');
+        const answer = createDeferred<boolean>();
+        vi.spyOn(Modal, 'confirm').mockReturnValue(answer.promise);
+        const at = (url: string) => ({ ...home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] });
+        await profiles.removeServerProfile(targetHomeId);
+        await profiles.adoptHomeProfile({ descriptor: at('http://192.168.10.12:3005'), source: 'manual', descriptorAuthority: 'current_connection_observation' });
+        const saved = profiles.resolveServerProfileForPortableIdentity(home.homeServerIdentityId);
+        let submit!: (link: string) => Promise<boolean>;
+        let said: string | undefined;
+        const screen = await mount({ entryIntent: 'enter_home', embedded: true,
+            renderPairingLinkEntry: (send, plainHttpProfileId) => { submit = send; said = plainHttpProfileId; return null; } });
+        const invite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: at(privateOrigin) });
+        expect(said).toBeUndefined();
+        let completion!: Promise<boolean>;
+        await act(async () => { completion = submit(buildHomeQrInviteDeepLink({ invite })); });
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+        expect(said).toBe(saved.kind === 'resolved' ? saved.profile.id : null);
+        expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
+        answer.resolve(false);
+        await act(async () => { await completion; });
     });
     it('reads session organization at the address used to add the Home', async () => {
         await profiles.removeServerProfile(targetHomeId);

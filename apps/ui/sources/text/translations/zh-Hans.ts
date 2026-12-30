@@ -5110,6 +5110,7 @@ export const zhHans: TranslationStructure = {
     whatsNewSubtitle: "查看最新更新和改进",
     takeTour: '查看导览',
     takeTourSubtitle: '用几张卡片了解 Happier 能做什么',
+    takeTourFailed: '无法加载导览',
     reportIssue: "报告问题",
     privacyPolicy: "隐私政策",
     termsOfService: "服务条款",
@@ -8777,6 +8778,8 @@ export const zhHans: TranslationStructure = {
         `此 Home 保存的地址是 ${saved}。你通过 ${reached} 连接到它，它现在声称自己的主地址是 ${claimed}。只有在你确认这些地址属于同一个 Home 时才继续。`,
       homeAddressMismatchBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
           `你通过 ${reached} 连接到此 Home，但它声称自己的地址是 ${claimed}。只有在你确认这两个地址属于同一个 Home 时才继续。`,
+      homeFirstContactAddressBody: ({ claimed, reached }: { claimed: string; reached: string }) =>
+          `你通过 ${reached} 打开了此 Home。它给出的地址是 ${claimed}。只有当两者都通向你要登录的 Home 时才继续。`,
       homeAddressNotConfirmed: ({ home }: { home: string }) =>
           `登录 ${home} 已停止，因为其地址未获确认。`,
       failedToForkSession: "分叉会话失败",
