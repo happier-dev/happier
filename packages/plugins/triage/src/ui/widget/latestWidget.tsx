@@ -184,10 +184,16 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
       const projected = projectTriageListWindow(TRIAGE_LIST_DEFAULT_LENS_V1, hostApi, sharedScope)?.rows;
       if (projected === undefined) return undefined;
       const previous = committedItems.current;
+      const taskEntriesByKey = new Map(snapshot.taskProjection?.entries.map(entry => [triageEntryRowKey(entry.entryRef), entry] as const));
       const items = planTriageListItemsV1({ rows: projected, pins: [], locale: surfaceContext.locale,
         workflowSubjectOf: entry => projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(entry.source), entry.kindId),
         agentStatesOf: key => sessionActivity.agentStates.get(key) ?? [],
         ...(tasksOnly ? { tasks: { urgency: { nowMs: Date.now(), locale: surfaceContext.locale, text }, audience: 'mine' as const, hasSessions: () => false,
+          jobTasksOf: key => taskEntriesByKey.get(key)?.jobTasks,
+          jobRowOf: key => {
+            const job = taskEntriesByKey.get(key)?.job;
+            return job === undefined ? null : window.readOwner?.getRow(triageEntryRowKey(job)) ?? null;
+          },
           isTask: planTriageTaskViewInventoryV1(source => readSourceDescriptor(source)?.kinds)
             .includesKind } } : {}) },
       previous !== null && previous.owner === window.readOwner ? previous.items : undefined);
@@ -199,7 +205,7 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
         inProgress: items.filter((item) => item.group === 'started').length,
         needsYou: items.filter((item) => item.group === 'needsYou').length };
     },
-    [hostApi, sharedScope, shownRows, snapshot.window, readSourceDescriptor, surfaceContext.locale, tasksOnly, sessionActivity.agentStates, text, window.readOwner],
+    [hostApi, sharedScope, shownRows, snapshot.window, snapshot.taskProjection, readSourceDescriptor, surfaceContext.locale, tasksOnly, sessionActivity.agentStates, text, window.readOwner],
   );
   React.useLayoutEffect(() => {
     committedItems.current = !tasksOnly && view ? { owner: window.readOwner, items: view.items } : null;

@@ -20,7 +20,7 @@ import {
 } from '../marks/pinnedRows.js';
 import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
-import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
+import { readTriageEntryAgentStatusV1, readTriageJobAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
@@ -100,6 +100,8 @@ export type TriageListTaskFactsV1 = Readonly<{
   /** The source says the reader is an assignee, so the owner reads as You rather than the reader's own handle. */
   assignedToViewer?: true;
   relations: TriageEntryRelationsV1 | null;
+  /** A job's Tasks through every phase, when the reader sees all of them. */
+  jobProgress?: Readonly<{ completed: number; total: number }>;
   readiness?: TodoReadinessV1;
   /** Source facts only; an omitted timestamp is unknown. */
   dueDate?: string;
@@ -229,6 +231,10 @@ export function planTriageListItemsV1(input: Readonly<{
     urgency?: Readonly<{ nowMs: number; locale: string; text: PluginTranslate }>;
     isTask: (entryRef: TriageListRowV1['entryRef']) => boolean;
     isGroupTask?: (key: string) => boolean;
+    /** The row of the job a Task stands in; the everyday list says a job once and leaves its Tasks to its page. */
+    jobRowOf?: (key: string) => TriageListRowV1 | null;
+    /** A job's Tasks through every phase; `completed` only when the reader sees all of them. */
+    jobTasksOf?: (key: string) => Readonly<{ total: number; completed?: number }> | undefined;
     hasSessions: (key: string) => boolean;
     capabilitiesOf?: (entryRef: TriageListRowV1['entryRef']) => TriageTaskCapabilitiesV1 | undefined;
     /** Caller supplies its calendar boundary. Unknown completion times cannot claim membership. */
@@ -266,6 +272,14 @@ export function planTriageListItemsV1(input: Readonly<{
     return row?.observations.some((observation) => observation.outcome.kind === 'present'
       && observation.outcome.viewer.involvement.some(role => role === 'assignee' || role === 'author' || role === 'shared')) ?? false;
   };
+  /** A search asks for the Tasks themselves, and a job outside this view can't speak for them. */
+  const standsInListedJob = (key: string): boolean => {
+    if (input.tasks?.jobRowOf === undefined || input.lens?.query.trim()) return false;
+    const job = input.tasks.jobRowOf(key);
+    return job !== null && included(job.entryRef, job) && (matchesLens?.(job) ?? true);
+  };
+  const agentOf = (key: string) => (input.tasks?.jobTasksOf?.(key) === undefined
+    ? readTriageEntryAgentStatusV1 : readTriageJobAgentStatusV1)(agentStatesOf(key));
   const statusGroupOf = (row: TriageListRowV1, key: string): Exclude<TriageListGroupIdV1, 'pinned'> => (input.tasks !== undefined
     ? (row.content === null ? null : triageTaskStatusCategoryV1(row.content.outcome.snapshot.state)) ?? 'everythingElse'
     : readTriageListGroupV1({
@@ -276,7 +290,12 @@ export function planTriageListItemsV1(input: Readonly<{
   const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null) => {
     const internal = isInternalTaskReferenceV1(row.entryRef);
     if (input.tasks === undefined && !internal) return { row };
-    const task = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
+    const read = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
+    const jobTasks = input.tasks?.jobTasksOf?.(row.key);
+    const task = read === null || jobTasks === undefined ? read
+      : Object.freeze({ ...read, relations: { ...read.relations, children: { total: jobTasks.total,
+        ...(jobTasks.completed === undefined ? {} : { completed: jobTasks.completed, complete: true as const }) } },
+        ...(jobTasks.completed === undefined ? {} : { jobProgress: { completed: jobTasks.completed, total: jobTasks.total } }) });
     if (!internal || task === null) return { row, task };
     if (input.tasks?.isGroupTask?.(row.key) === true
       || task.statusLabel !== internalTaskStateV1('started').nativeLabel
@@ -302,14 +321,14 @@ export function planTriageListItemsV1(input: Readonly<{
       statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
       summary: projected?.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
-      agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
+      agent: agentOf(row.key),
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
     });
   });
   for (const windowRow of input.rows) {
     if (!included(windowRow.entryRef, windowRow)) continue;
     const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
-    if (row.pinned) continue;
+    if (row.pinned || standsInListedJob(row.key)) continue;
     const shown = projectTaskRow(row, windowRow);
     const statusGroup = statusGroupOf(windowRow, row.key);
     items.push(Object.freeze({
@@ -319,7 +338,7 @@ export function planTriageListItemsV1(input: Readonly<{
       statusGroup,
       summary: windowRow.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
-      agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
+      agent: agentOf(row.key),
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
     }));
   }
@@ -406,7 +425,8 @@ function sameAgentStatus(left: TriageAgentStatusV1 | null, right: TriageAgentSta
     && left.live === right.live
     && left.sessionTitle === right.sessionTitle
     && samePlainValue(left.labelParams, right.labelParams)
-    && samePlainValue(left.agent, right.agent);
+    && samePlainValue(left.agent, right.agent)
+    && samePlainValue(left.agents, right.agents);
 }
 
 export function sameTriageTaskTransitionsV1(left: TriageListItemV1, right: TriageListItemV1): boolean {
@@ -422,6 +442,7 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
     && left.version === right.version
     && left.assigneeLabel === right.assigneeLabel
     && left.assignedToViewer === right.assignedToViewer
+    && samePlainValue(left.jobProgress, right.jobProgress)
     && samePlainValue(left.readiness, right.readiness)
     && left.dueDate === right.dueDate
     && left.completedAtMs === right.completedAtMs

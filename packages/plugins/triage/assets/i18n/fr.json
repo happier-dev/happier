@@ -220,6 +220,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "L’orchestration nécessite une nouvelle session, ta consigne et l’issue jointe.",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "Choisis un ordinateur pour orchestrer ou lance une session sans le panel.",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} t’attend",
+  "plugins.triage.surface.detail.agent.asksYou": "Vous pose une question",
   "plugins.triage.surface.detail.fixPr.from": "Depuis le correctif lié : {title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "Bloquant",
   "plugins.triage.surface.detail.finding.severity.high": "Élevée",

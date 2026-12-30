@@ -258,6 +258,41 @@ function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<st
   return childrenByParent;
 }
 
+export type InternalTaskJobV1 = Readonly<{ task: Task; total: number; completed?: number; sessionIds: readonly string[] }>;
+
+/** Every Task inside a job, by the outermost job the reader can open. A cycle or an ordinary parent makes no job. */
+export function projectInternalTaskJobsV1(list: TaskList): ReadonlyMap<Task, InternalTaskJobV1> {
+  const byKey = new Map(list.todos.map(task => [taskKey(task.id, ownerOf(task, list)), task]));
+  const members = new Map<Task, Task[]>();
+  for (const task of list.todos) {
+    const seen = new Set([task]);
+    let job: Task | undefined;
+    for (let at = task; at.parentId !== undefined;) {
+      const parent = byKey.get(taskKey(at.parentId, ownerOf(at, list)));
+      if (parent === undefined || seen.has(parent)) break;
+      seen.add(parent);
+      if (parent.group === true) job = parent;
+      at = parent;
+    }
+    if (job === undefined) continue;
+    const inside = members.get(job);
+    if (inside === undefined) members.set(job, [task]);
+    else inside.push(task);
+  }
+  // One membership rule says whether a count is the whole job's.
+  const membership = indexChildren(list, [...members.keys()]);
+  const jobs = new Map<Task, InternalTaskJobV1>();
+  for (const [job, inside] of members) {
+    const pieces = inside.filter(task => task.group !== true);
+    const facts: InternalTaskJobV1 = { task: job, total: pieces.length,
+      ...(membership.get(taskKey(job.id, ownerOf(job, list)))?.complete === true
+        ? { completed: pieces.filter(task => task.done).length } : {}),
+      sessionIds: [...new Set(pieces.flatMap(task => readInternalTaskStatusFacts(task).takenBySessionId ?? []))] };
+    for (const task of inside) jobs.set(task, facts);
+  }
+  return jobs;
+}
+
 export function projectInternalTaskSessionDisplayV1(taskId: string, title: string) {
   const displayTitle = title || taskId;
   return {
@@ -344,13 +379,19 @@ export function projectInternalTaskScan(input: TriageScanInputV1, list: TaskList
   const shared = list.todos.filter(task => ownerOf(task, list) !== list.scope.accountId).sort((left, right) =>
     Number(left.done) - Number(right.done) || left.createdAt - right.createdAt
       || ownerOf(left, list).localeCompare(ownerOf(right, list)) || left.id.localeCompare(right.id));
-  const ids = [...new Set([...list.undoneOrder.map(id => taskKey(id, list.scope.accountId)),
+  let ids = [...new Set([...list.undoneOrder.map(id => taskKey(id, list.scope.accountId)),
     ...list.completedOrder.map(id => taskKey(id, list.scope.accountId)),
     ...list.todos.filter(task => ownerOf(task, list) === list.scope.accountId).map(keyOf), ...shared.map(keyOf)])].filter(id => {
     const task = byId.get(id);
     return task !== undefined && (completedSinceMs === undefined || task.state !== 'completed'
       || task.completedAt !== undefined && task.completedAt >= completedSinceMs);
   });
+  if (sort === undefined) {
+    // A job's row stands for the Tasks inside it, so the first page goes to jobs and Tasks of their own.
+    const inJob = projectInternalTaskJobsV1(list);
+    const isPiece = (id: string) => inJob.has(byId.get(id)!);
+    ids = [...ids.filter(id => !isPiece(id)), ...ids.filter(isPiece)];
+  }
   if (sort !== undefined) {
     const valueOf = (task: Task) => {
       switch (sort.field) {

@@ -563,7 +563,11 @@ const TriageEnvironmentPlace = React.memo(function TriageEnvironmentPlace({ envi
 function TriageTaskRowWhere({ item, pinned }: Readonly<{ item: TriageListItemV1; pinned: boolean }>) {
   const { label } = useTriageTaskStatusLabel(item.row.entryRef, item.task?.statusLabel ?? null);
   const { place, designation } = readTriageRowBylinePartsV1(item.row);
-  return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} pinned={pinned} />;
+  const text = usePluginTranslation();
+  const tasks = item.task?.jobProgress;
+  // The group above already says a job's status, so its line says how far it is.
+  const trail = tasks === undefined ? label : text('plugins.triage.tasks.progress.done', '{completed} of {total}', tasks);
+  return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={trail} pinned={pinned} />;
 }
 
 function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
@@ -765,9 +769,11 @@ export function useTriageListAnatomyV1(input: Readonly<{
     const agent = (item: TriageListItemV1) => {
       if (item.agent === null) return null;
       const mark = readTriageAgentCellMarkV1(item.agent);
+      const brands = (item.agent.agents ?? [item.agent.agent]).flatMap(worker => worker?.brand === undefined ? []
+        : [<BrandMark key={worker.brand.pluginId} pluginId={worker.brand.pluginId} size="small" pixelSize={resolveHappierIconSize('small')} externallyLabelled />]);
       return <Status presentation="inline" tone={mark.tone} indicator={mark.marked} pulsing={mark.live}
         label={text(item.agent.labelKey, item.agent.label, item.agent.labelParams)}
-        leading={item.agent.agent?.brand === undefined ? undefined : <BrandMark pluginId={item.agent.agent.brand.pluginId} size="small" pixelSize={resolveHappierIconSize('small')} externallyLabelled />} />;
+        leading={brands.length === 0 ? undefined : brands.length === 1 ? brands[0] : <Row gap="xsmall" align="center">{brands}</Row>} />;
     };
     // A blocker the list holds is named by its designation, else its title; one it does not hold stays unnamed.
     const blockerName = readBlockerName ?? ((blocker: TriageListItemV1['row']['entryRef']) =>

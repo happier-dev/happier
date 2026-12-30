@@ -707,6 +707,36 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             ...(partial ? { unavailableTasks: [{ taskId: 'unreadable', ownerAccountId: 'account', error: 'task_content_unavailable', reason: 'recipient_key_pending' }] } : {}),
         } });
     });
+    it.each([false, true])('says a job once for all of its Tasks and reads it before them (partial: %s)', async (partial) => {
+        const task = { state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1 } as const;
+        const todos = [
+            { ...task, id: 'finished', title: 'Draw the steps', state: 'completed', done: true, parentId: 'understand' },
+            { ...task, id: 'taken', title: 'Show the basket', state: 'started', parentId: 'build', claimedAt: 2, attemptBinding: { sessionId: 'worker' } },
+            { ...task, id: 'open', title: 'Write an address', parentId: 'build' },
+            { ...task, id: 'understand', title: 'Understand', group: true, parentId: 'job' },
+            { ...task, id: 'build', title: 'Build', group: true, parentId: 'job' },
+            { ...task, id: 'job', title: 'New checkout', group: true },
+            { ...task, id: 'part', title: 'A step of an ordinary Task', parentId: 'alone' },
+            { ...task, id: 'alone', title: 'Order packing paper' },
+        ] as const;
+        await withExternalTaskSource(async ({ aggregate }) => {
+            const list = async (limit: number) => TriageListEntriesResultV1Schema.parse(await aggregate.invokeAction('tasks/list-v1', {
+                v: 1, sources: { kind: 'allConfigured' }, limit, order: 'newest',
+            }, { surface: 'agent' }));
+            const firstPage = await list(3);
+            expect(new Set(firstPage.window.rows.map(row => row.entryRef.entryId))).toEqual(new Set(['job', 'part', 'alone']));
+            const result = await list(10);
+            const entry = (id: string) => result.window.taskProjection?.entries.find(value => value.entryRef.entryId === id);
+            expect(entry('job')?.jobTasks).toEqual({ total: 3, ...(partial ? {} : { completed: 1 }), sessionIds: ['worker'] });
+            expect(['finished', 'taken', 'build'].map(id => entry(id)?.job?.entryId)).toEqual(['job', 'job', 'job']);
+            expect(entry('build')).not.toHaveProperty('jobTasks');
+            expect(entry('part')).not.toHaveProperty('job');
+        }, { machineUnavailable: true, initialTaskPage: true, accountTaskList: {
+            status: 'ok', scope: { serverId: 'home', accountId: 'account' }, todos: [...todos],
+            undoneOrder: ['taken', 'open', 'understand', 'build', 'job', 'part', 'alone'], completedOrder: ['finished'],
+            ...(partial ? { unavailableTasks: [{ taskId: 'unreadable', ownerAccountId: 'account', error: 'task_content_unavailable', reason: 'recipient_key_pending' }] } : {}),
+        } });
+    });
     it('reports a saved result and keeps the linked Sessions in the real Tasks list response', async () => {
         const returner = { sessionId: 'earlier-session' };
         const returned = { id: 'returned', title: 'Review the work', state: 'ready_for_review', done: false,

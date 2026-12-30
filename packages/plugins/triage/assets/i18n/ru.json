@@ -222,6 +222,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "Для оркестрации нужны новая сессия, ваш запрос и прикреплённая задача.",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "Выберите компьютер для оркестрации или начните сессию без панели.",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} ждёт вас",
+  "plugins.triage.surface.detail.agent.asksYou": "Спрашивает вас",
   "plugins.triage.surface.detail.fixPr.from": "Из связанного исправления: {title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "Блокер",
   "plugins.triage.surface.detail.finding.severity.high": "Высокая",

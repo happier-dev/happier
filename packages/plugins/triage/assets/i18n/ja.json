@@ -220,6 +220,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "オーケストレーションには新しいセッション、指示、添付されたIssueが必要です。",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "オーケストレーションにはコンピューターを選ぶか、パネルなしでセッションを開始してください。",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} が対応を待っています",
+  "plugins.triage.surface.detail.agent.asksYou": "あなたに質問があります",
   "plugins.triage.surface.detail.fixPr.from": "リンクされた修正から: {title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "ブロッカー",
   "plugins.triage.surface.detail.finding.severity.high": "高",

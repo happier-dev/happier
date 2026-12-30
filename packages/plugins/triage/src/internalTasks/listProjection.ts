@@ -17,6 +17,12 @@ export const InternalTaskListProjectionSchema = defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
     result: TriageReadSourceSessionLinksResultV1Schema,
     groupTask: defineProtocolLiteral(true).optional(),
+    /** The readable job this Task stands in, however many phases lie between. */
+    job: TriageEntryRefV1Schema.optional(),
+    /** On the job itself: its Tasks through every phase, and the Sessions that hold one now. */
+    jobTasks: defineProtocolObject({
+      total: defineProtocolNumber(), completed: defineProtocolNumber().optional(), sessionIds: defineProtocolArray(text),
+    }, closed).optional(),
     hasEarlierWork: defineProtocolLiteral(true).optional(),
     savedJobLeadSessionId: text.optional(),
     claim: defineProtocolObject({

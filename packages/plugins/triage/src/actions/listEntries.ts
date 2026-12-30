@@ -16,7 +16,7 @@ import {
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
-import { readPassInternalTaskList, projectInternalTaskScan, projectInternalTaskSessionLinks, readInternalTaskStatusFacts, internalTaskLocalRefV1, type TaskList } from '../internalTasks/source.js';
+import { readPassInternalTaskList, projectInternalTaskJobsV1, projectInternalTaskScan, projectInternalTaskSessionLinks, readInternalTaskStatusFacts, internalTaskLocalRefV1, type TaskList } from '../internalTasks/source.js';
 import { isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
 import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../internalTasks/failure.js';
@@ -480,6 +480,16 @@ export async function assembleTriageListPass(
         const selectedIds = new Set(refs.filter(ref => ref.collisionScope === 'personal').map(ref => ref.entryId));
         const statusFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'claim' | 'hasEarlierWork' | 'savedJobLeadSessionId'>>();
         const groupTasks = new Set<string>();
+        const jobFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'job' | 'jobTasks'>>();
+        if (loadedTaskList !== null) {
+            const refOf = (task: typeof loadedTaskList.todos[number]) => ({ source: taskLane.source, ...internalTaskLocalRefV1(task.id,
+                task.ownerAccountId === loadedTaskList.scope.accountId ? undefined : task.ownerAccountId) });
+            for (const [task, { task: job, ...jobTasks }] of projectInternalTaskJobsV1(loadedTaskList)) {
+                const jobRef = refOf(job);
+                jobFactsByEntry.set(keyOf(refOf(task)), { job: jobRef });
+                jobFactsByEntry.set(keyOf(jobRef), { jobTasks: { ...jobTasks, sessionIds: [...jobTasks.sessionIds] } });
+            }
+        }
         if (loadedTaskList !== null) for (const task of loadedTaskList.todos) {
             const owner = task.ownerAccountId === loadedTaskList.scope.accountId ? undefined : task.ownerAccountId;
             const key = keyOf({ source: taskLane.source, ...internalTaskLocalRefV1(task.id, owner) });
@@ -516,7 +526,7 @@ export async function assembleTriageListPass(
                 const statusFacts = unavailable ? undefined : statusFactsByEntry.get(key);
                 const health = relation.kind === 'failed' ? relation : unavailable
                     ? { kind: 'partial' as const, unavailableRefs: [entryRef] } : { kind: 'complete' as const };
-                return { entryRef, ...statusFacts,
+                return { entryRef, ...statusFacts, ...(unavailable ? {} : jobFactsByEntry.get(key)),
                     ...(!unavailable && groupTasks.has(key) ? { groupTask: true as const } : {}),
                     result: { kind: relation.kind === 'failed' ? 'failed' as const : unavailable ? 'partial' as const : 'complete' as const,
                     links: linksByEntry.get(key) ?? [],

@@ -1763,9 +1763,12 @@ function openListWindowScope(
                 }
                 const entries = taskProjection.entries.filter(value => triageEntryRowKey(value.entryRef) !== key);
                 if (entry !== undefined) {
-                    // The exact-read adjunct refreshes links and claims. The inventory supplies the Task's group flag.
+                    // The exact-read adjunct refreshes links and claims. The inventory supplies the Task's place among jobs.
                     const previousEntry = taskProjection.entries.find(value => triageEntryRowKey(value.entryRef) === key);
-                    entries.push(previousEntry?.groupTask === true ? { ...entry, groupTask: true } : entry);
+                    entries.push({ ...entry,
+                        ...(previousEntry?.groupTask === undefined ? {} : { groupTask: previousEntry.groupTask }),
+                        ...(previousEntry?.job === undefined ? {} : { job: previousEntry.job }),
+                        ...(previousEntry?.jobTasks === undefined ? {} : { jobTasks: previousEntry.jobTasks }) });
                 }
                 lane.taskProjection = { ...taskProjection, entries };
             };

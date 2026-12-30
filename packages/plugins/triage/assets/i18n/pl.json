@@ -222,6 +222,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "Orkiestracja wymaga nowej sesji, polecenia i załączonego zgłoszenia.",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "Wybierz komputer do orkiestracji albo rozpocznij sesję bez panelu.",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} potrzebuje twojej pomocy",
+  "plugins.triage.surface.detail.agent.asksYou": "Pyta cię",
   "plugins.triage.sourcePanel.revealTitle": "Pokaż dane użytkownika zdarzenia",
   "plugins.triage.sourcePanel.revealConfirmation": "Dane użytkownika zdarzenia mogą zawierać imiona i nazwiska, adresy e-mail oraz adresy IP.",
   "plugins.triage.sourcePanel.insertTitle": "Dodaj wybrane zdarzenie do wiadomości",

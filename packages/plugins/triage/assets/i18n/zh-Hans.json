@@ -220,6 +220,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "编排需要新会话、你的提示词和附加的问题。",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "请选择一台电脑进行编排，或在不使用面板的情况下启动会话。",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} 需要你",
+  "plugins.triage.surface.detail.agent.asksYou": "在问你",
   "plugins.triage.surface.detail.fixPr.from": "来自关联的修复：{title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "阻断",
   "plugins.triage.surface.detail.finding.severity.high": "高",

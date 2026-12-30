@@ -220,6 +220,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "L’orquestració necessita una sessió nova, les teves instruccions i la incidència adjunta.",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "Tria un ordinador per orquestrar o inicia una sessió sense el panell.",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} et necessita",
+  "plugins.triage.surface.detail.agent.asksYou": "Et pregunta",
   "plugins.triage.surface.detail.fixPr.from": "De la correcció enllaçada: {title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "Bloquejant",
   "plugins.triage.surface.detail.finding.severity.high": "Alta",

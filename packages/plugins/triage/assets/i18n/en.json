@@ -220,6 +220,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "Orchestrate this needs a new session, your prompt and the attached issue.",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "Choose a computer to orchestrate or start a session without the panel.",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} needs you",
+  "plugins.triage.surface.detail.agent.asksYou": "Asks you",
   "plugins.triage.surface.detail.fixPr.from": "From the linked fix: {title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "Blocker",
   "plugins.triage.surface.detail.finding.severity.high": "High",

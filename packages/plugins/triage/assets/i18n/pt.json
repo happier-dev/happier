@@ -220,6 +220,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "A orquestração precisa de uma nova sessão, das suas instruções e da issue anexada.",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "Escolha um computador para orquestrar ou inicie uma sessão sem o painel.",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} precisa de você",
+  "plugins.triage.surface.detail.agent.asksYou": "Pergunta a você",
   "plugins.triage.surface.detail.fixPr.from": "Da correção vinculada: {title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "Bloqueante",
   "plugins.triage.surface.detail.finding.severity.high": "Alta",

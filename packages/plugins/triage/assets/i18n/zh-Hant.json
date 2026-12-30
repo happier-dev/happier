@@ -220,6 +220,7 @@
   "plugins.triage.surface.session.rejected.orchestration": "編排需要新工作階段、你的提示詞和附加的問題。",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "請選擇一台電腦進行編排，或在不使用面板的情況下開始工作階段。",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} 需要你",
+  "plugins.triage.surface.detail.agent.asksYou": "在問你",
   "plugins.triage.surface.detail.fixPr.from": "來自連結的修正：{title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "阻斷",
   "plugins.triage.surface.detail.finding.severity.high": "高",

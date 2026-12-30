@@ -18,6 +18,8 @@ export type TriageAgentStatusV1 = Readonly<{
   label: string;
   labelParams?: Readonly<Record<string, string>>;
   agent?: SessionStateV1['agent'];
+  /** On a job's row: every agent at work in it, the one named above first. */
+  agents?: readonly NonNullable<SessionStateV1['agent']>[];
   /** What the Session is about, in the host's words (the Agents lens says it after the state). */
   sessionTitle?: string;
   tone: SessionStateV1['workStatus']['tone'];
@@ -92,6 +94,24 @@ const ROW_AGENT_PRIORITY: readonly SessionStateV1['workStatus']['bucket'][] = ['
 export function readTriageEntryAgentStatusV1(states: readonly TriageAgentStateV1[]): TriageAgentStatusV1 | null {
   const state = readTriageEntryAgentStateV1(states);
   return state === undefined ? null : describeTriageAgentStatusV1(state);
+}
+
+/** A job's row speaks for all of its Sessions: the state that needs the reader most, beside each agent at work. */
+export function readTriageJobAgentStatusV1(states: readonly TriageAgentStateV1[]): TriageAgentStatusV1 | null {
+  const lead = readTriageEntryAgentStateV1(states);
+  const shown = lead === undefined ? null : describeTriageAgentStatusV1(lead);
+  if (shown === null) return null;
+  const agents = new Map<string, NonNullable<SessionStateV1['agent']>>();
+  for (const state of [lead!, ...states]) {
+    if (state.agent !== undefined && ROW_AGENT_PRIORITY.includes(state.workStatus.bucket) && !agents.has(state.agent.displayName)) {
+      agents.set(state.agent.displayName, state.agent);
+    }
+  }
+  if (agents.size < 2) return shown;
+  const { labelParams: _name, ...status } = shown;
+  return { ...status, agents: [...agents.values()],
+    ...(lead!.workStatus.bucket === 'needs_you' && shown.kind !== 'failed'
+      ? { labelKey: 'plugins.triage.surface.detail.agent.asksYou', label: 'Asks you' } : {}) };
 }
 
 export function readTriageEntryAgentStateV1<T extends TriageAgentStateV1>(states: readonly T[]): T | undefined {

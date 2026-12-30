@@ -502,20 +502,24 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     return claims;
   }, [input.active, input.observeClaimRelease, input.taskProjection, owner, read.owner]);
   const taskStatusFacts = useMemo(() => {
-    const facts = new Map<string, { takenBySessionId: string | undefined; hasEarlierWork: true | undefined; savedJobLeadSessionId: string | undefined }>();
+    const facts = new Map<string, { takenBySessionId: string | undefined; hasEarlierWork: true | undefined;
+      savedJobLeadSessionId: string | undefined; jobSessionIds: readonly string[] }>();
     if (read.owner !== owner) return facts;
-    for (const { entryRef, claim, hasEarlierWork, savedJobLeadSessionId } of input.taskProjection?.entries ?? []) {
+    for (const { entryRef, claim, hasEarlierWork, savedJobLeadSessionId, jobTasks } of input.taskProjection?.entries ?? []) {
       const takenBySessionId = readTodoClaimedSessionIdV1(claim);
-      if (takenBySessionId !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined) {
-        facts.set(triageEntryRowKey(entryRef), { takenBySessionId, hasEarlierWork, savedJobLeadSessionId });
+      const jobSessionIds = jobTasks?.sessionIds ?? EMPTY_SESSION_IDS;
+      if (takenBySessionId !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined || jobSessionIds.length > 0) {
+        facts.set(triageEntryRowKey(entryRef), { takenBySessionId, hasEarlierWork, savedJobLeadSessionId, jobSessionIds });
       }
     }
     return facts;
   }, [input.taskProjection, owner, read.owner]);
   const statusSessionIds = useMemo(() => new Map(keys.map(key => {
     const facts = taskStatusFacts.get(key);
-    return [key, selectTodoStatusSessionsV1(facts?.takenBySessionId,
-      () => currentRead.links.get(key) ?? EMPTY_SESSION_IDS, facts?.hasEarlierWork, facts?.savedJobLeadSessionId)];
+    const own = selectTodoStatusSessionsV1(facts?.takenBySessionId,
+      () => currentRead.links.get(key) ?? EMPTY_SESSION_IDS, facts?.hasEarlierWork, facts?.savedJobLeadSessionId);
+    // One row speaks for the whole job, so it also says what the Sessions on its Tasks are doing.
+    return [key, facts === undefined || facts.jobSessionIds.length === 0 ? own : [...new Set([...own, ...facts.jobSessionIds])]];
   })), [keysIdentity, taskStatusFacts, currentRead.links]);
   const displayedSessionIds = useMemo(() => Array.from(new Set(Array.from(statusSessionIds.values()).flat())),
     [statusSessionIds]);
