@@ -57,7 +57,7 @@ export function readContinuationCustomResumePrompt(
   return settings?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null;
 }
 
-type SignInChange = Readonly<{ serviceIds: ReadonlySet<ConnectedServiceId>; previousBindings: ConnectedServiceBindingsV2 }>;
+type SignInChange = Readonly<{ serviceIds: ReadonlySet<ConnectedAccountServiceKey>; previousBindings: ConnectedServiceBindingsV2 }>;
 
 /**
  * The Session's latest Turn, when it ended because the account it had until this change needed a sign-in.
@@ -108,7 +108,7 @@ export function createConnectedServiceContinuationHandler(
       sessionId: string;
       attemptId: string;
       endedWait?: SessionUsageLimitRecoveryV1;
-      serviceIds?: ReadonlySet<ConnectedServiceId>;
+      serviceIds?: ReadonlySet<ConnectedAccountServiceKey>;
       previousBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
@@ -119,7 +119,7 @@ export function createConnectedServiceContinuationHandler(
       attemptId: string;
       /** The usage-limit wait that identifies the interrupted turn and its saved prompt mode. */
       endedWait?: SessionUsageLimitRecoveryV1;
-      serviceIds?: ReadonlySet<ConnectedServiceId>;
+      serviceIds?: ReadonlySet<ConnectedAccountServiceKey>;
       previousBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
@@ -193,7 +193,7 @@ export function createSelectionPostSwitchRecoveryHandler(): (input: Readonly<{
       tracked: TrackedSession;
       sessionId: string;
       normalizedBindings: ConnectedServiceBindingsV2;
-      serviceIds: ReadonlySet<ConnectedServiceId>;
+      serviceIds: ReadonlySet<ConnectedAccountServiceKey>;
       action: 'hot_applied' | 'restart_requested';
       runtimeAuthSelectionsByServiceId?: ReadonlyMap<
         ConnectedServiceId,
@@ -205,7 +205,7 @@ export function createSelectionPostSwitchRecoveryHandler(): (input: Readonly<{
       tracked: TrackedSession;
       sessionId: string;
       normalizedBindings: ConnectedServiceBindingsV2;
-      serviceIds: ReadonlySet<ConnectedServiceId>;
+      serviceIds: ReadonlySet<ConnectedAccountServiceKey>;
       action: 'hot_applied' | 'restart_requested';
       runtimeAuthSelectionsByServiceId?: ReadonlyMap<
         ConnectedServiceId,
