@@ -54,6 +54,15 @@ const written: { url: string; localId: string; content: { v: unknown } }[] = [];
 let refusals = 0;
 const base = stayInChargeWorkSources({ limited: false });
 let work: SessionWorkSources = base;
+/** What the page is given after `work` changed. */
+let showWork: () => void = () => {};
+function Work({ children }: { children: React.ReactNode }) {
+    const [, again] = React.useReducer((count: number) => count + 1, 0);
+    showWork = again;
+    return <SessionWorkSourcesProvider value={work}>{children}</SessionWorkSourcesProvider>;
+}
+/** A step of a Workflow among the person's own chats. */
+let step = false;
 const workOf = (facts: Partial<SessionWorkSources['projection']>): SessionWorkSources => ({ ...base, projection: { ...base.projection,
     sessions: base.projection.sessions.filter(({ open }) => open.kind === 'session' && ['page', 'tests'].includes(open.sessionId)), ...facts } });
 const jobRef = { kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id: 'job' } } as const;
@@ -72,6 +81,7 @@ beforeEach(async () => {
     lostAnswers = 0;
     written.length = 0;
     refusals = 0;
+    step = false;
     work = workOf({});
     editJob.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } });
     vi.mocked(Modal.show).mockClear();
@@ -112,7 +122,8 @@ beforeEach(async () => {
         if (path === '/v2/sessions') {
             const second = searchParams.get('cursor') === 'page-2';
             return Response.json({ nextCursor: second ? null : 'page-2', hasNext: !second,
-                sessions: (second ? ['next-lead'] : ['lead', 'page', 'tests']).map(id => createCompactSessionListRowFixture(createPlainSessionByIdResponseFixture(createSessionFixture({ id })).session)) });
+                sessions: (second ? [...(step ? ['step'] : []), 'next-lead'] : ['lead', 'page', 'tests']).map(id => ({
+                    ...createCompactSessionListRowFixture(createPlainSessionByIdResponseFixture(createSessionFixture({ id })).session), ...(id === 'step' ? { origin: { kind: 'run_step', runId: 'run' } } : {}) })) });
         }
         const stored = path.startsWith('/v2/sessions/') ? getStorage().getState().sessions[path.split('/').at(-1)!] : undefined;
         return Response.json(stored ? createPlainSessionByIdResponseFixture(stored) : {});
@@ -132,7 +143,7 @@ async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen
     if (!lifetime) throw new Error('Expected the Account of this chat');
     const screen = await renderScreen(<HandOverPage sessionId="lead" lifetime={lifetime} scopeId={null} />, {
         wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>
-            <SessionWorkSourcesProvider value={work}>{children}</SessionWorkSourcesProvider></InjectedAuthProvider>,
+            <Work>{children}</Work></InjectedAuthProvider>,
     });
     // The cards are placed once the page knows its width.
     await act(async () => { screen.findByTestId('hand-over')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 704, height: 600 } } }); });
@@ -213,6 +224,29 @@ it('keeps everybody here and sends no note when the saved job is refused, and ca
     expect(told).toHaveLength(0);
     await screen.pressByTestIdAsync('hand-over:job:again');
     await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(moved.size).toBe(2);
+});
+
+it('doesn’t offer a step of a Workflow: its Work leads nobody', async () => {
+    step = true;
+    await handOver();
+});
+
+it('hands nothing over while the saved Tasks can’t be read, and everything once they are', async () => {
+    const unread = (nativeTasksRead: 'loading' | 'failed') => ({ ...work, taskItems: { sessionId: 'lead', scope: { serverId: 'home', accountId: 'account_a' },
+        items: { linkedRefs: [], items: new Map(), complete: false, settled: true, nativeTasksRead, refresh: () => { work = withSavedJob(workOf({})); showWork(); } }, links: [] } }) as unknown as SessionWorkSources;
+    work = unread('failed');
+    await handOver(async screen => {
+        expect(screen.findByTestId('hand-over-go')!.props.disabled).toBe(true);
+        expect(screen.findByTestId('hand-over:tasks')).not.toBeNull();
+        await act(async () => { work = unread('loading'); showWork(); });
+        expect(screen.findByTestId('hand-over-go')!.props.disabled).toBe(true);
+        await act(async () => { work = unread('failed'); showWork(); });
+        await screen.pressByTestIdAsync('hand-over:tasks:again');
+        expect(screen.findByTestId('hand-over:tasks')).toBeNull();
+    });
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(editJob).toHaveBeenCalledTimes(1);
     expect(moved.size).toBe(2);
 });
 

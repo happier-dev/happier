@@ -531,6 +531,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
             onPress: () => {
                 openHandOver({ sessionId: props.sessionId, serverId: sessionServerId });
                 if (deviceType === 'phone') cockpit?.switchSurface('chat');
+                // Work at full width has the chat's place.
+                else if (mainColumn?.hidden) mainColumn.setHidden(false);
             },
         }] : []), {
             id: 'roles.approvalReviewer',
@@ -541,7 +543,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 sessionId: props.sessionId, serverId: sessionServerId, accountScope: lifetime?.scope ?? null,
             } }); },
         }]
-        : roleMenuActions, [canConfigureReviewer, canHandOver, cockpit, deviceType, lifetime, props.sessionId, roleMenuActions, sessionServerId]);
+        : roleMenuActions, [canConfigureReviewer, canHandOver, cockpit, deviceType, lifetime, mainColumn, props.sessionId, roleMenuActions, sessionServerId]);
     const spendingJob = React.useMemo(() => readWorkSpendingJob(sources?.taskItems), [sources?.taskItems]);
     const { action: usedAction, amount: usedAmount, page: usedPage, close: closeUsed } = useSessionWorkUsed({
         job: spendingJob,

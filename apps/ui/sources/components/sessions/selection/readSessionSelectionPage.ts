@@ -1,6 +1,7 @@
 import type { PluginUiSelectActionInputRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
+import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
 import { fetchSessionListQueryPageForHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -37,10 +38,10 @@ export function createOpenSessionPageReader(serverId: string): SessionSelectionP
     return createPageReader(serverId, row => isReadableSessionSelectionCandidate(row));
 }
 
-/** Choosing a chat of one's own that isn't archived: only such a chat can lead one's helpers. */
+/** Choosing a chat of one's own that isn't archived: only such a chat can lead one's helpers. A Workflow step answers to its Run. */
 export function createOwnSessionPageReader(serverId: string, isOffered: (candidate: SessionSelectionCandidate) => boolean): SessionSelectionPageReader {
     return createPageReader(serverId, candidate => candidate.owner === undefined && candidate.archivedAt == null
-        && isWritableSessionSelectionCandidate(candidate) && isOffered(candidate));
+        && readStepSessionRunId(candidate.origin) === null && isWritableSessionSelectionCandidate(candidate) && isOffered(candidate));
 }
 
 function createPageReader(
