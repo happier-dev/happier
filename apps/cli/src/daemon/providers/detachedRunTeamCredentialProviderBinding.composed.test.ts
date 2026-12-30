@@ -192,9 +192,17 @@ it.each([
         { readOperationContext: () => operation ?? null }),
     });
     if (!admitted) {
-      await expect(result.then(async launch => { await launch.cleanupOnExit?.(); })).rejects.toMatchObject(noModels
+      const expectedRefusal = noModels
         ? { code: 'team_credential_provider_selection_not_current' }
-        : { code: 'session_team_credential_binding_rejected', reason: modelDenied ? 'model_not_allowed' : 'access_removed' });
+        : modelDenied
+          ? { code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' }
+          : { code: 'session_team_credential_binding_rejected',
+              failureCause: { failureReason: 'permission_denied', providerErrorCode: 'access_removed' } };
+      await expect(result.then(async launch => { await launch.cleanupOnExit?.(); })).rejects.toMatchObject(expectedRefusal);
+      expect(home).toHaveBeenCalled();
+      for (const [request] of home.mock.calls) {
+        expect(request.headers?.Authorization).toBe(`Bearer ${identities.atHop.credentials.token}`);
+      }
       if (modelDenied) expect(home).toHaveBeenCalledTimes(1);
       expect(material).not.toHaveBeenCalled();
       expect(encryption).not.toHaveBeenCalled();

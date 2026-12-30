@@ -485,8 +485,9 @@ describe('daemon approval execution-origin currentness', () => {
     expect(publications).toEqual(kind === 'session' ? [caller.sessionId] : []);
     expect(approved).toEqual([expect.objectContaining({ actionArgs, executionOriginV1: executionOrigin,
       decision: expect.objectContaining({ authority: 'present_user', narrowedInput }) })]);
-    // Settled history drops operands the Action declares no projection for (ddbce367980).
-    expect(request).toMatchObject({ status: 'executed', actionArgs: null });
+    // Private approval history keeps the original request and the person's narrowed choice.
+    expect(request).toMatchObject({ status: 'executed', actionArgs,
+      decision: { authority: 'present_user', narrowedInput } });
   });
   it('rechecks signed ordinary Account approval without requiring descriptive PAT fields', async () => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
