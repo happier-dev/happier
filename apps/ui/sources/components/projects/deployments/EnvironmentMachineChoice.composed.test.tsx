@@ -303,6 +303,82 @@ it.each(['unknown', 'unavailable', 'offline-target', 'owner-share'] as const)('k
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });
 
+it.each(['Home reconnects', 'Machine reconnects', 'reconnects before the read fails', 'Try again'] as const)('checks the Machine again after the connection dropped (%s)', async way => {
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { clearMachineRequestReachabilityForMachine } = await import('@/sync/domains/machines/reachability/machineReachability');
+  const planPath = 'POST /v1/actions/machines.setup.plan';
+  const slug = way.toLowerCase().replaceAll(' ', '-');
+  const serverId = await homes.addHome({ name: 'Host dropped', serverUrl: `https://deploy-host-dropped-${slug}.test`,
+    accountId: 'alice', serverIdentityId: `srv_${'c'.repeat(32)}`, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const previous = storage.getState();
+  native.rpc.mockImplementation(async () => ({ ok: false, code: 'unsupported' }));
+  let planCalls = 0;
+  const answerPlan = () => answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
+    actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none', execute: raw => {
+      planCalls++;
+      const input = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
+      if (!('targets' in input)) throw new Error('Expected the production combined Plan request');
+      const target = input.targets[0]!;
+      return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
+        desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }], exclusions: [],
+        support: [{ sourceIndex: 0, itemIndex: 0, status: 'drifted' }],
+      } }], review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] } };
+    } });
+  const reconnect = () => act(async () => {
+    if (way === 'Machine reconnects') clearMachineRequestReachabilityForMachine(account.accountLifetime.scope, 'host');
+    else publishHomeAccountChange(serverId, undefined, { source: 'connected' });
+  });
+  try {
+    storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
+      nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+    await answerPlan();
+    let dropped = 0;
+    let failRead = () => {};
+    const held = new Promise<void>(resolve => { failRead = resolve; });
+    homes.answer(serverId, planPath, { select: async () => {
+      dropped++;
+      if (way === 'reconnects before the read fails') await held;
+      return { dispatchThenFail: true };
+    } });
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+      id: 'host', installationId: 'host-installation', activeAt: Date.now(),
+    })]);
+    const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
+      definitionKind="compose" phone={false} actions={null}
+      onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+    try {
+      const unchecked = () => screen.findByTestId('project-deployments.draft.hostUnchecked');
+      const compose = () => screen.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.draft.composeDocument')!;
+      await waitForHomeGovernance(() => expect(dropped).toBeGreaterThan(0));
+      await act(async () => { compose().props.onChangeText('services:\n  web:\n    image: nginx\n'); });
+      if (way === 'reconnects before the read fails') {
+        await answerPlan();
+        await reconnect();
+        await act(async () => { failRead(); });
+      } else {
+        await waitForHomeGovernance(() => expect(unchecked()).not.toBeNull());
+        // Nothing asks again by itself while the connection is away.
+        const askedWhileAway = dropped;
+        await act(async () => { await Promise.resolve(); });
+        expect(dropped).toBe(askedWhileAway);
+        await answerPlan();
+        if (way === 'Try again') await screen.pressByTestIdAsync('project-deployments.draft.hostUnchecked.retry');
+        else await reconnect();
+      }
+      // The answer is a real one: Docker is missing. It replaces the failed check and offers no second read.
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostNeedsSetup')).not.toBeNull());
+      expect(unchecked()).toBeNull();
+      expect(screen.findByTestId('project-deployments.draft.hostUnchecked.retry')).toBeNull();
+      expect(compose().props.value).toBe('services:\n  web:\n    image: nginx\n');
+      const answered = planCalls;
+      await reconnect();
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+      expect(planCalls).toBe(answered);
+    } finally { await screen.unmount(); }
+  } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+});
+
 it.each(['satisfied', 'drifted', 'changed elsewhere'] as const)('uses the reviewed Docker %s fact after a confirmed setup need', async status => {
   const serverId = await homes.addHome({ name: 'Host facts', serverUrl: `https://deploy-host-${status.replace(' ', '-')}.test`,
     accountId: 'alice', serverIdentityId: `srv_${({ satisfied: '1', drifted: '2', 'changed elsewhere': '3' }[status]).repeat(32)}`, currentAccount: true });

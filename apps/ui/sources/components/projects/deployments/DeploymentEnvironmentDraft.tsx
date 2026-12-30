@@ -82,7 +82,7 @@ import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { AttentionBanner, type AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -2605,6 +2605,20 @@ export const DeploymentEnvironmentDraft = React.memo(
             action={{ label: t('projects.deployments.platformLink.hostSetupAction', { machine: machineName(chosen.id) }),
               onPress: () => setHostSetupOpen(true), testID: 'project-deployments.draft.hostSetup.open' }} />
     ) : null;
+    const hostReviewAction: AttentionBannerAction | null = hostNeedsReview && chosen && !hostShareRefusal ? {
+      label: t('projects.deployments.platformLink.hostReviewShort'),
+      onPress: () => {
+        if (host.setup) void host.review();
+        else if (props.lifetime) router.pushRetainingCurrent(machinePageHref({ door: 'rail',
+          target: { machineId: chosen.id, serverId: props.lifetime.scope.serverId }, tab: { id: 'setup' } }));
+      }, loading: host.reviewing,
+      disabled: hostApplyPending || (host.setup ? !host.canReview : !props.lifetime),
+      testID: 'project-deployments.draft.hostSetup.prepare' } : null;
+    // A check that never got an answer is asked again; one that answered goes on to the Machine's setup.
+    const hostRereadAction: AttentionBannerAction | null = hostReviewAction && host.readFailed && chosen ? {
+      label: t('common.retry'), display: 'secondary', loading: host.rereading,
+      onPress: () => { if (props.lifetime) refreshHostReadiness(props.lifetime, chosen.id); },
+      testID: 'project-deployments.draft.hostUnchecked.retry' } : null;
     const hostBlocks = hostNeedsSetupLine ? null : <>
           {/* Unknown readiness opens the Machine setup owner; a confirmed setup need can review its recipe here.
               A Machine that is not answering is unknown because of that cause, which its own notice already says. */}
@@ -2622,14 +2636,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                     { closedCodesOnly: true }) ?? undefined}
               // The Machine field above names it, so the title says "this Machine"; the way forward stays quiet beside the
               // footer's one primary (R2-D5).
-              action={hostShareRefusal ? undefined : { label: t('projects.deployments.platformLink.hostReviewShort'),
-                onPress: () => {
-                  if (host.setup) void host.review();
-                  else if (props.lifetime) router.pushRetainingCurrent(machinePageHref({ door: 'rail',
-                    target: { machineId: chosen.id, serverId: props.lifetime.scope.serverId }, tab: { id: 'setup' } }));
-                }, loading: host.reviewing,
-                disabled: hostApplyPending || (host.setup ? !host.canReview : !props.lifetime),
-                display: 'secondary', testID: 'project-deployments.draft.hostSetup.prepare' }}
+              action={hostRereadAction ?? (hostReviewAction ? { ...hostReviewAction, display: 'secondary' } : null)}
+              secondaryAction={hostRereadAction ? hostReviewAction : null}
             />
           ) : null}
           {!onPlatform && host.setup ? <MachineSetupRecipeInputs setup={host.setup} projection={host.inputProjection}
