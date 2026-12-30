@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 
-import { createVisitorChanges, createVisitorReading, createVisitorTestDates, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createSettledVisitorReading, createVisitorChanges, createVisitorTestDates, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -14,9 +14,13 @@ it('says what a finished test kept and what that brought', () => {
     const change = createVisitorChanges()[0]!;
     const version = change.environments[0]!;
     const [original, better] = version.choices;
-    const { comparison, measures } = createVisitorReading('one-winner', version.choices.map((choice) => choice.id));
-    const kept = (keptVersionId: string) => visitorTestEntry({ change, version: { ...version, test: { ...version.test!, ...createVisitorTestDates(true), state: 'kept', keptVersionId, reading: { state: 'settled', comparison, measures } } } }, facts);
-    const words = kept(comparison.keepVersion ?? better!.id).line!;
+    const reading = createSettledVisitorReading('one-winner', version.choices.map((choice) => choice.id), version.test!.id);
+    const kept = (keptVersionId: string) => visitorTestEntry({
+        change,
+        version: { ...version, test: { ...version.test!, ...createVisitorTestDates(true), state: 'kept', keptVersionId,
+            reading: { ...reading, choice: { kind: 'keep', versionId: keptVersionId } } } },
+    }, facts);
+    const words = kept(reading.comparison.keepVersion ?? better!.id).line!;
     expect(words).not.toBe(t('visitorVersions.untilYouChoose'));
     expect(words).toContain('Sign-ups');
     expect(kept(original!.id).line).toBe(`${t('visitorVersions.stayedTitle')}.`);

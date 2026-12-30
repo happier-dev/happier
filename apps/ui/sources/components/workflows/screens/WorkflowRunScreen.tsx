@@ -2867,7 +2867,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }), [acceptedDestinations, discussionOrigin, privateChoice, privateReview, repeatAvailable, reuseChoice, sessionDisplayLabelsById, teamLabel, visibleTeamId]);
     const privateDefinition = privateStart.retainedRequest?.reviewedDefinition ?? (privateReview.kind === 'ready' ? privateReview.prepared.definition : undefined);
     const runAgainModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(
-        () => visibleDefinition === null || visibleAcceptedContext === null || (!privateChoice && visibleAcceptedContext.workspaceTarget == null)
+        () => visibleDefinition === null || visibleAcceptedContext === null
             ? null : privateChoice ? ({
             reuseReview,
             definition: privateDefinition,
@@ -2899,7 +2899,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             pendingComputer: privateStart.pendingComputer,
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
-        }) : ({
+        }) : visibleAcceptedContext.workspaceTarget == null ? null : ({
             reuseReview: runAgainOverrideShown === null && sharedRun ? reuseReview : undefined,
             definition: visibleDefinition,
             materializedLeaves: visibleAcceptedContext?.materializedLeaves,
@@ -2924,14 +2924,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             directory: runAgainTarget?.directory ?? null,
             machineName: runMachineName,
             machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
-            executionTarget: runAgainRetained?.input.executionTarget ?? visibleAcceptedContext?.executionTarget,
-            ...(visibleAcceptedContext === null ? {} : {
-                // No setter: this is the accepted (or already sent) target.
-                startPlacement: { target: runAgainTarget, machineName: runMachineName ?? null,
-                    machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
-                    fallbackLabel: visibleAcceptedContext.machineId,
-                    testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-repeat-where' },
-                ...(runAgainOverrideShown === null ? {} : { extraActionChips: [{ ...createExecutionRunStartContentChip({
+            executionTarget: runAgainRetained?.input.executionTarget ?? visibleAcceptedContext.executionTarget,
+            // No setter: this is the accepted (or already sent) target.
+            startPlacement: { target: runAgainTarget, machineName: runMachineName ?? null,
+                machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
+                fallbackLabel: visibleAcceptedContext.machineId,
+                testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-repeat-where' },
+            ...(runAgainOverrideShown === null ? {} : { extraActionChips: [{ ...createExecutionRunStartContentChip({
                 ...getWorkflowContextChipDefinition('agentOverride'), title: t('workflows.start.agentForStep', { step: runAgainOverrideShown.step }), pending: true,
                 label: t('workflows.start.agentForStep', { step: runAgainOverrideShown.step }),
                 testID: 'workflow-run-another-agent-chip',
@@ -2943,7 +2942,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     disabled={runAgainPending || runAgainRetained !== null}
                     onChange={(engine) => setRunAgainAgentOverride((current) => current === null ? null : { ...current, engine })} />,
             }) }] }),
-            }),
             onRun: (inputs) => { void admitRunAgain(inputs); },
             onCancel: () => setRunAgainInputOpen(false),
             pending: runAgainPending,

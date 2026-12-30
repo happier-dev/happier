@@ -4,7 +4,7 @@ import { ExperimentsPage, type ExperimentsEntry } from '@/components/experiments
 
 import { deploymentTestEntries } from '@/components/projects/deployments/versions/DeploymentTestsView';
 import { visitorTestEntry } from '@/components/projects/experiments/visitorTestEntry';
-import { createVisitorChanges, createVisitorReading, createVisitorTestDates, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createSettledVisitorReading, createVisitorChanges, createVisitorTestDates, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import { EXPERIMENT_SCENES } from './ExperimentPageSpecimen';
 
@@ -20,8 +20,8 @@ function visitorEntries(): readonly ExperimentsEntry[] {
     const ids = (change: typeof signup) => change!.environments[0]!.choices.map((choice) => choice.id);
     const over = (change: typeof signup, key: string, title: string, found: 'one-winner' | 'too-close', state: 'decide' | 'kept', keptVersionId: string | null) => {
         const version = change!.environments[0]!;
-        const { comparison, measures } = createVisitorReading(found, ids(change));
-        return { ...change!, key, title, environments: [{ ...version, key, test: { ...version.test!, ...createVisitorTestDates(true), state, keptVersionId, endedAtMs: VISITOR_VERSIONS_NOW, reading: { state: 'settled' as const, comparison, measures } } }] };
+        const reading = createSettledVisitorReading(found, ids(change), version.test!.id, keptVersionId);
+        return { ...change!, key, title, environments: [{ ...version, key, test: { ...version.test!, ...createVisitorTestDates(true), state, keptVersionId, endedAtMs: VISITOR_VERSIONS_NOW, reading } }] };
     };
     return deploymentTestEntries([
         over(signup, 'signup-choose', 'Which sign-up page gets more readers?', 'one-winner', 'decide', null), button!, delivery!,

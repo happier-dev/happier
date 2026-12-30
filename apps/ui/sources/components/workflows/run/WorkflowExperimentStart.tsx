@@ -14,7 +14,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useServerScopedMachineLabel } from '@/sync/domains/state/storage';
-import { isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { buildWorkflowRunStartInputs, projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 
@@ -63,7 +63,12 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     const router = useRouter();
     const folder = target && isWorkflowTriggerProject(target) && target.directory.trim() !== '' ? target : null;
     // The tries fork from the last commit: what is only in the folder is left out, and it is said before the start.
-    const { snapshot } = useWorkspaceScmSnapshotController(props.serverId && folder ? { serverId: props.serverId, machineId: folder.machineId, rootPath: folder.directory } : null, { detail: 'summary' });
+    const { snapshot } = useWorkspaceScmSnapshotController(
+        props.serverId && folder && isWorkflowProjectTarget(folder)
+            ? { serverId: props.serverId, machineId: folder.machineId, rootPath: folder.directory }
+            : null,
+        { detail: 'summary' },
+    );
     const uncommitted = snapshot !== null && snapshot.totals.includedFiles + snapshot.totals.pendingFiles + snapshot.totals.untrackedFiles > 0;
     const { definition } = props;
     const canSchedule = !retainedRequest && folder !== null && definition != null && accountLifetime != null;

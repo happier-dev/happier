@@ -1,4 +1,5 @@
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
+import { AnalyticsVersionComparisonResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView, DeploymentVersionTestView, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
 import { LONG_TEST_WEEKS, type TestStartNumbers } from '@/components/projects/deployments/versions/testPlan';
@@ -143,6 +144,51 @@ export function createVisitorReading(found: TestComparison['case'], ids: readonl
             cohorts: Array.from({ length: over ? 28 : 9 }, (_, index) => ({ at: start + index * DAY, evidence: 'known' as const,
                 versions: ids.map((version) => ({ version, assigned: Math.round([250, 251, 285, 252, 288, 287, 215, 251, 250][index % 9]!), waiting: over || index < 2 ? 0 : 40 })) })),
         },
+    };
+}
+
+/** The saved result for the sign-up example, with the evidence fields the stored reading carries. */
+export function createSettledVisitorReading(
+    found: Extract<TestComparison['case'], 'one-winner' | 'too-close'>,
+    ids: readonly string[],
+    testId: string,
+    keptVersionId: string | null = null,
+): Extract<DeploymentVersionTestView['reading'], { state: 'settled' }> {
+    const { comparison, measures } = createVisitorReading(found, ids);
+    return {
+        state: 'settled',
+        choice: keptVersionId === null ? { kind: 'ask' } : { kind: 'keep', versionId: keptVersionId },
+        measures,
+        comparison: AnalyticsVersionComparisonResultV1Schema.parse({
+            ...comparison,
+            testId,
+            round: 1,
+            allocationRevision: 1,
+            arrival: [],
+            display: [],
+            versions: comparison.versions.map((counts) => ({ ...counts, unreported: 0 })),
+            goals: comparison.goals.map((goal) => ({
+                ...goal,
+                series: goal.series?.map((point, index, series) => ({
+                    ...point,
+                    evidence: 'known',
+                    versions: point.versions.map((estimate, versionIndex) => ({
+                        ...estimate,
+                        n: Math.round(goal.versions[versionIndex]!.n * (index + 1) / series.length),
+                    })),
+                })),
+            })),
+            limits: comparison.limits.map((limit) => ({
+                ...limit,
+                contrasts: limit.contrasts.map((contrast) => ({ ...contrast, difference: null, range: null })),
+            })),
+            cohorts: comparison.cohorts.map((cohort) => ({
+                ...cohort,
+                versions: cohort.versions.map((counts) => ({
+                    ...counts, displayed: counts.assigned, couldntShow: 0, unreported: 0, goal: null,
+                })),
+            })),
+        }),
     };
 }
 
