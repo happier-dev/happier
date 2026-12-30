@@ -96,6 +96,12 @@ type ArtifactHtmlDocumentOptionsV1 = Readonly<{
   deferredResources?: Readonly<Record<string, string>>;
 }>;
 
+/**
+ * A generated page's own small script imports at run time for its modules. A module here is a data URL of its whole
+ * text. When a large one imports anything itself, Chromium hangs on the slashes in that address and ends the page.
+ */
+const PAGE_IMPORT = '__HAPPIER_HTML_BUNDLE_IMPORT_V1__';
+
 type DeferredDependencyDiscovery = Readonly<{
   candidates: ReadonlySet<string>;
   required: Set<string>;
@@ -304,6 +310,7 @@ function inspectArtifactHtmlDocumentV1(
     const path = resolvePath(reference, from);
     return path === null ? reference : virtualUrl(path);
   };
+  let pageImports = false;
   const rewriteJavaScript = (code: string, from: string): string => {
     const [references] = parseModule(code);
     if (references.length === 0) return code;
@@ -315,40 +322,37 @@ function inspectArtifactHtmlDocumentV1(
     }
     const fromUrl = virtualUrl(from);
     let fromUrlJson: string | undefined;
-    const formatRef = (reference: (typeof references)[number]): string => {
-      if (reference.d === -2) {
-        fromUrlJson ??= scriptJson(fromUrl);
-        return `({url:${fromUrlJson}})`;
+    const edits: { start: number; end: number; text: string }[] = [];
+    for (const reference of references) {
+      const { s: start, e: end, n: name, d: dynamic } = reference;
+      const importedByPage = dynamic >= 0 && reference.t === 2 && reference.a < 0 && generatedNonce !== undefined && !workerPaths.includes(from);
+      if (importedByPage) {
+        pageImports = true;
+        edits.push({ start: reference.ss, end: start, text: `globalThis.${PAGE_IMPORT}(` });
       }
-      if (reference.n !== undefined) {
-        const target = resolveModule(reference.n, from, reference.d >= 0);
-        return reference.d === -1 ? target.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('"', '\\"') : scriptJson(target);
+      if (name !== undefined) {
+        const target = resolveModule(name, from, dynamic >= 0);
+        edits.push({ start, end, text: dynamic === -1
+          ? target.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('"', '\\"') : scriptJson(target) });
+        if (importedByPage) edits.push({ start: end, end, text: `,${fromUrlJson ??= scriptJson(fromUrl)}` });
+        continue;
       }
       fromUrlJson ??= scriptJson(fromUrl);
-      return `globalThis.__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(${code.slice(reference.s, reference.e)},${fromUrlJson})`;
-    };
-    let nonOverlapping = true;
-    for (let i = 1; i < references.length; i += 1) {
-      if (references[i]!.s < references[i - 1]!.e) {
-        nonOverlapping = false;
-        break;
+      if (dynamic === -2) {
+        edits.push({ start, end, text: `({url:${fromUrlJson}})` });
+        continue;
       }
+      // An import by a computed name. The name can hold further references, so only the text around it changes.
+      if (!importedByPage) edits.push({ start, end: start, text: 'globalThis.__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(' });
+      edits.push({ start: end, end, text: `,${fromUrlJson}${importedByPage ? '' : ')'}` });
     }
-    if (nonOverlapping) {
-      const chunks: string[] = [];
-      let cursor = 0;
-      for (const reference of references) {
-        if (reference.s > cursor) chunks.push(code.slice(cursor, reference.s));
-        chunks.push(formatRef(reference));
-        cursor = reference.e;
-      }
-      if (cursor < code.length) chunks.push(code.slice(cursor));
-      return chunks.join('');
+    const chunks: string[] = [];
+    let cursor = 0;
+    for (const edit of edits.sort((left, right) => left.start - right.start)) {
+      chunks.push(code.slice(cursor, edit.start), edit.text);
+      cursor = edit.end;
     }
-    for (const reference of [...references].reverse()) {
-      code = code.slice(0, reference.s) + formatRef(reference) + code.slice(reference.e);
-    }
-    return code;
+    return chunks.join('') + code.slice(cursor);
   };
   const urls = new Map<string, string>();
   const cssDepsByPath = new Map<string, ReadonlySet<string>>();
@@ -547,7 +551,9 @@ function inspectArtifactHtmlDocumentV1(
   ));
   const preloadBootstrap = preload.size === 0 ? '' : `,false,${scriptJson([...preload])}`;
   const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))}${workerBootstrap}${deferredBootstrap}${preloadBootstrap});`;
-  setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
+  const pageImport = pageImports
+    ? `Object.defineProperty(globalThis,"${PAGE_IMPORT}",{value:async(name,from)=>import(__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(name,from))});` : '';
+  setContent(bootstrap, `${config}${links}${admission}${resources}${pageImport}${guest}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);
     if (head.childNodes[0]) defaultTreeAdapter.insertBefore(head, node, head.childNodes[0]);

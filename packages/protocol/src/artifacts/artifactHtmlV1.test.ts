@@ -76,6 +76,26 @@ describe('Artifact HTML bundle V1', () => {
       ...mount, pluginAuthored: true,
     })).not.toContain('worker-src blob:');
   });
+  it('lets the small script of a generated page do what its modules import at run time, with the same rights', () => {
+    const generated = { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true };
+    const page = (source: string, options = generated) => buildArtifactHtmlDocumentV1(
+      artifactHtmlBundleFromBodyV1(`<p>Page</p><script type="module">${source}</script>`), options);
+    const source = "export const load = name => import(new URL('./parts/' + name, import.meta.url).href);";
+    const plain = page('export const load = 1;');
+    const importing = page(source);
+    const from = JSON.stringify('https://happier-bundle.invalid/index.html');
+    const importer = /Object\.defineProperty\(globalThis,"__HAPPIER_HTML_BUNDLE_IMPORT_V1__".*?\}\);/u;
+
+    expect(importing).toContain(`load = name => globalThis.__HAPPIER_HTML_BUNDLE_IMPORT_V1__(new URL('./parts/' + name, ({url:${from}}).url).href,${from});`);
+    // The importer and the page's own source are all that differs: policy, admission and scripts stay as they are.
+    const withoutSource = (html: string) => html.replace(importer, '').replace(/data:text\/html;base64,[^"]*/u, '').replace(/export const load = .*?(?=<\/script>)/u, '');
+    expect(plain).not.toMatch(importer);
+    expect(withoutSource(importing)).toBe(withoutSource(plain));
+    // Pages that other people or agents wrote keep the browser's own import.
+    const { generatedArtifactNonce: _nonce, ...authored } = generated;
+    expect(buildArtifactHtmlDocumentV1(artifactHtmlBundleFromBodyV1(`<script type="module">${source}</script>`), authored))
+      .toContain(`load = name => import(globalThis.__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(new URL('./parts/' + name, ({url:${from}}).url).href,${from}));`);
+  });
   it('builds the same guest document when the host only exposes bytecode function bodies', () => {
     const options = { guestBootstrapScript: 'globalThis.guestStarted = true;' };
     const expected = buildArtifactHtmlDocumentV1(bundle, options);
@@ -210,7 +230,8 @@ describe('Artifact HTML bundle V1', () => {
     const verifiedPlugin = { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true };
     const optional = makeBundle(dynamicSource);
 
-    expect(buildArtifactHtmlDocumentV1(optional, verifiedPlugin)).toContain(optional.files['main.js'].contentBase64);
+    const written = 'if (globalThis.runNodeBranch) await globalThis.__HAPPIER_HTML_BUNDLE_IMPORT_V1__("process","https://happier-bundle.invalid/main.js");';
+    expect(buildArtifactHtmlDocumentV1(optional, verifiedPlugin)).toContain(encodeBase64(new TextEncoder().encode(written)));
     expect(() => buildArtifactHtmlDocumentV1(optional)).toThrow('Unresolved HTML bundle module: process');
     expect(() => buildArtifactHtmlDocumentV1(makeBundle('import "process";'), verifiedPlugin))
       .toThrow('Unresolved HTML bundle module: process');
