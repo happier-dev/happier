@@ -9,6 +9,7 @@ import {
   MachineOperationProtocolCapabilityV1Schema,
   MachineOperationProtocolVersionsV1Schema,
   MachineSessionSpawnProtocolCapabilityV1Schema,
+  projectMachineProtocolVersions,
   type MachineOperationProtocolCapabilityV1,
 } from './operationProtocolCapabilityPrimitivesV1.js';
 export {
@@ -18,27 +19,33 @@ export {
   type MachineOperationProtocolCapabilityV1,
 } from './operationProtocolCapabilityPrimitivesV1.js';
 
-const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
-  protocolVersions: z.union([
-    MachineOperationProtocolVersionsV1Schema,
-    z.readonly(z.tuple([z.literal(1), z.literal(3)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(3), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
-  ]),
-})));
+const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() => {
+  const latest = 4;
+  return z.readonly(z.strictObject({
+    protocolVersions: projectMachineProtocolVersions(z.union([
+      MachineOperationProtocolVersionsV1Schema,
+      z.readonly(z.tuple([z.literal(1), z.literal(3)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(3), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+    ]), latest),
+  }));
+});
 
-const MachineSessionInputAdmissionCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
-  protocolVersions: z.union([
-    MachineOperationProtocolVersionsV1Schema,
-    z.readonly(z.tuple([z.literal(1), z.literal(2)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
-  ]),
-})));
+const MachineSessionInputAdmissionCapabilitySchema = lazyZodSchema(() => {
+  const latest = 4;
+  return z.readonly(z.strictObject({
+    protocolVersions: projectMachineProtocolVersions(z.union([
+      MachineOperationProtocolVersionsV1Schema,
+      z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(latest)])),
+    ]), latest),
+  }));
+});
 
 /**
  * Current transport identity published by the authenticated daemon through the
@@ -106,8 +113,8 @@ export const MachineOperationProtocolCapabilitiesV1Schema = defineStoredReadProj
   lazyZodSchema(() => z.readonly(MachineOperationProtocolCapabilitiesV1ObjectSchema)),
   () => {
     const shape = MachineOperationProtocolCapabilitiesV1ObjectSchema.shape;
-    // Every optional leaf retains its own value validation. A newer or malformed
-    // leaf supplies no support, without withdrawing independently valid siblings.
+    // A leaf that cannot be negotiated supplies no support, without withdrawing
+    // independently valid siblings.
     const readShape = Object.fromEntries(Object.entries(shape).map(([name, schema]) => [
       name, z.catch(createStoredReadSchema(schema), undefined),
     ])) as { [K in keyof typeof shape]: z.ZodMiniCatch<(typeof shape)[K]> };
@@ -168,26 +175,44 @@ export const MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 =
 const MachineOperationProtocolCapabilityMachineIdSchema = lazyZodSchema(() => z
   .string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 
+const MachineCapabilityPublicationObjectSchema = lazyZodSchema(() =>
+  z.omit(MachineOperationProtocolCapabilitiesV1ObjectSchema, { enrollmentRecovery: true }));
+
+const MachineCapabilityPublicationRequestObjectSchema = lazyZodSchema(() => z.strictObject({
+  machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
+  capabilities: z.readonly(MachineCapabilityPublicationObjectSchema),
+}));
+
 /**
  * A daemon always sends its complete current projection. Persisted projections
  * replace rather than merge, so omitting a leaf explicitly withdraws it.
  */
-export const MachineUpdateOperationProtocolCapabilitiesRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-    machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
-    capabilities: z.readonly(z.omit(MachineOperationProtocolCapabilitiesV1ObjectSchema, { enrollmentRecovery: true })),
-  })));
+export const MachineUpdateOperationProtocolCapabilitiesRequestV1Schema = lazyZodSchema(() =>
+  z.readonly(MachineCapabilityPublicationRequestObjectSchema));
 
 export type MachineUpdateOperationProtocolCapabilitiesRequestV1 = z.infer<
   typeof MachineUpdateOperationProtocolCapabilitiesRequestV1Schema
 >;
 
 /** The recovery observation has its own write arm, independent of handler registration. */
+const MachineEnrollmentRecoveryPublicationRequestSchema = lazyZodSchema(() => z.readonly(z.strictObject({
+  machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
+  enrollmentRecovery: MachineEnrollmentRecoverySchema,
+})));
+
 export const MachineRuntimeFactsPublicationRequestV1Schema = lazyZodSchema(() => z.union([
   MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
-  z.readonly(z.strictObject({
-    machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
-    enrollmentRecovery: MachineEnrollmentRecoverySchema,
+  MachineEnrollmentRecoveryPublicationRequestSchema,
+]));
+
+/** Home negotiates the advertised capabilities. The mutation envelope and recovery arm stay exact. */
+export const MachineRuntimeFactsPublicationRequestV1ReadSchema = lazyZodSchema(() => z.union([
+  z.readonly(z.extend(MachineCapabilityPublicationRequestObjectSchema, {
+    capabilities: z.readonly(z.extend(createStoredReadSchema(MachineCapabilityPublicationObjectSchema), {
+      enrollmentRecovery: z.optional(z.never()),
+    })),
   })),
+  MachineEnrollmentRecoveryPublicationRequestSchema,
 ]));
 
 export type MachineRuntimeFactsPublicationRequestV1 = z.infer<typeof MachineRuntimeFactsPublicationRequestV1Schema>;

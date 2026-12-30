@@ -19346,11 +19346,16 @@ author contract back into 0.2, is outside the direct-cut support direction.
 No dual writer, rollout flag or operator mode is introduced.
 
 Machine operation-capability stored reads evaluate each declared leaf independently
-through `machines/operationProtocolCapabilitiesV1.ts`. An unknown version or
-malformed known value withdraws only that leaf's support; valid siblings remain
+through `machines/operationProtocolCapabilitiesV1.ts`. A version newer than the
+reader knows is left out and the known versions of that leaf keep their support.
+A malformed known value withdraws only that leaf's support; valid siblings remain
 available. Exact version tuples and other known values are still validated, while
 unknown outer and nested properties retain the existing drop-on-read policy.
-Authenticated complete-projection publication and event admission stay strict.
+A daemon can be newer than its Home, so the Home reads a publication the same way:
+it leaves out capability names, nested fields and versions it doesn't know, never
+counts them as supported, and keeps the rest. A malformed value of a known
+capability still refuses the whole publication. What a daemon sends, and the event
+around it, stay exact. A new version of a capability keeps version 1 in its list.
 On current 0.3 Homes the same installed-Machine event accepts a separate
 `enrollmentRecovery` publication for the Account-mode refusal or its explicit
 clear. Capability replacement preserves this independently owned leaf. Older

@@ -3,7 +3,7 @@ import type { Socket } from 'socket.io';
 import type { Prisma } from '@prisma/client';
 import {
     MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1,
-    MachineRuntimeFactsPublicationRequestV1Schema,
+    MachineRuntimeFactsPublicationRequestV1ReadSchema,
     type MachineRuntimeFactsPublicationRequestV1,
 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -110,7 +110,7 @@ export function registerMachineOperationCapabilitiesHandler(accountId: string, s
         request: unknown,
         callback?: (response: unknown) => void,
     ) => {
-        const parsed = MachineRuntimeFactsPublicationRequestV1Schema.safeParse(request);
+        const parsed = MachineRuntimeFactsPublicationRequestV1ReadSchema.safeParse(request);
         const machineId = parsed.success ? resolveMachineScopedPayloadMachineId(socket, parsed.data.machineId) : null;
         if (!parsed.success || !machineId) {
             callback?.({ v: 1, result: 'error', code: 'invalid_request' });

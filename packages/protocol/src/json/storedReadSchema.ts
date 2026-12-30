@@ -18,9 +18,10 @@ export function defineStoredReadProjection<T extends z.core.$ZodType>(schema: T,
 }
 
 /**
- * Persistence-only projection of the canonical schema. Known-field checks,
+ * Projection of a canonical schema for retained reads. Known-field checks,
  * refinements and transforms remain intact; unknown object fields are dropped.
- * Never use this at request, Action, event or write admission boundaries.
+ * Admission boundaries use exact schemas unless the owning contract explicitly
+ * negotiates a payload, as with Machine capability advertisements.
  * Zod 4's documented core definitions keep this derivation at one owner.
  */
 export function createStoredReadSchema<T extends z.core.$ZodType>(schema: T): T {
