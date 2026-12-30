@@ -52,7 +52,7 @@ const commonEntryHeaderFields = () => ({
 
 const entryHeaderFields = () => ({ ...commonEntryHeaderFields(), accountId: id, replaces: z.optional(digest) });
 const scopedHeaderFields = () => ({
-    ...commonEntryHeaderFields(), owner: BrokerScopedOwnerV1Schema, ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    ...commonEntryHeaderFields(), replaces: z.optional(digest), owner: BrokerScopedOwnerV1Schema, ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
 });
 const isScopedCredential = (entry: { authenticationModeId: string }) =>
     entry.authenticationModeId !== BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1;

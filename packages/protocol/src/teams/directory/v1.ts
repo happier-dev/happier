@@ -1,3 +1,5 @@
+import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
+import { WorkosBrokerConnectionV1Schema } from '../identity/workosBrokerV1.js';
 import { keysetCursorMaxEncodedLengthV1 } from '../../pagination/keysetCursorV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -60,6 +62,7 @@ export const TeamDirectorySourceSummaryV1Schema = lazyZodSchema(() => z.strictOb
   kind: z.enum(['workos_directory', 'github_organization']),
   displayName: DirectoryLabelSchema,
   /** Exact current WorkOS connection used by the existing Admin Portal action. */
+  workosBroker: z.optional(WorkosBrokerConnectionV1Schema),
   workosAdminPortalConnectionId: z.optional(z.nullable(DirectoryIdSchema)),
   state: z.enum(['initializing', 'active', 'paused', 'needs_attention']),
   allowedActions: z.array(TeamDirectorySourceAllowedActionV1Schema),
@@ -90,6 +93,7 @@ export const TeamDirectorySourceSetupOptionV1Schema = lazyZodSchema(() => z.disc
     kind: z.literal('workos_directory'),
     displayName: DirectoryLabelSchema,
     teamIdentityConnectionId: DirectoryIdSchema,
+    workosBroker: z.optional(WorkosBrokerConnectionV1Schema),
     workosDirectoryId: DirectoryIdSchema,
   }),
   z.strictObject({
@@ -229,6 +233,7 @@ export const TeamDirectorySourceCreateInputV1Schema = lazyZodSchema(() => z.disc
     kind: z.literal('workos_directory'),
     teamIdentityConnectionId: DirectoryIdSchema,
     workosDirectoryId: DirectoryIdSchema,
+    brokerJob: z.optional(BrokerJobV1Schema),
   }),
   z.strictObject({
     ...TeamDirectorySourceCreateBaseV1,
@@ -300,6 +305,7 @@ export const TeamDirectorySourceCreateBodyV1Schema = lazyZodSchema(() => z.discr
     displayName: DirectoryLabelSchema,
     teamIdentityConnectionId: DirectoryIdSchema,
     workosDirectoryId: DirectoryIdSchema,
+    brokerJob: z.optional(BrokerJobV1Schema),
   }),
   z.strictObject({
     v: z.literal(1),

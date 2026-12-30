@@ -11,6 +11,24 @@ export async function deleteOAuthStateAttemptBestEffort(sid: string): Promise<vo
     await db.repeatKey.delete({ where: { key } }).catch(() => {});
 }
 
+export async function readValidOAuthStateAttempt(sid: string) {
+    const key = oauthStateAttemptKey(sid);
+    if (key === "oauth_state_") return null;
+    const row = await db.repeatKey.findUnique({ where: { key } });
+    return row && row.expiresAt.getTime() > Date.now() ? row : null;
+}
+
+export async function replaceValidOAuthStateAttemptValue(
+    row: Readonly<{ key: string; value: string }>,
+    value: string,
+): Promise<boolean> {
+    const updated = await db.repeatKey.updateMany({
+        where: { key: row.key, value: row.value, expiresAt: { gt: new Date() } },
+        data: { value },
+    });
+    return updated.count === 1;
+}
+
 export async function consumeValidOAuthStateAttempt(
     sid: string,
     preserve?: (value: string) => boolean,

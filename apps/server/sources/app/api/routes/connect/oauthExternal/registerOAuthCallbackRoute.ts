@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
+import { brokerDigestSchemaV1 } from "@happier-dev/protocol/broker/brokerEntryV1";
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
 
 import { type Fastify } from "../../../types";
 import { auth } from "@/app/auth/auth";
@@ -45,16 +47,21 @@ import { readDirectoryProvisionedIdentityCandidatesInTx } from "@/app/teams/dire
 import { inReadSnapshot } from "@/storage/inTx";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { completeSupporterGitHubLink } from "@/app/supporter/supporterLinks";
+import {
+    claimBrokerOAuthBrowserLaunch,
+    clearBrokerOAuthBrowserState,
+    preservesBrokerOAuthBrowserAttempt,
+    readBrokerOAuthBrowserState,
+} from "./brokerSignInBrowserAttempt";
 
 async function createConnectPending(params: Readonly<{
     providerId: string;
     userId: string;
     securityBinding: OAuthSecurityBinding;
     profile: unknown;
-    accessToken: string;
+    accessToken?: string;
     refreshToken?: string;
     suggestedUsername?: string;
-    retainAccessToken: boolean;
 }>): Promise<string> {
     const pendingKey = createOAuthPendingKey("externalIdentity");
     let profileJson: string;
@@ -65,7 +72,7 @@ async function createConnectPending(params: Readonly<{
     } catch {
         throw new Error("invalid_profile");
     }
-    const tokenEnc = params.retainAccessToken
+    const tokenEnc = params.accessToken
         ? privacyKit.encodeBase64(
             encryptString(["user", params.userId, "connect", params.providerId, "pending", pendingKey], params.accessToken),
         )
@@ -103,8 +110,13 @@ export function registerOAuthCallbackRoute(app: Fastify) {
         config: { rateLimit: oauthExternalRateLimitCallbackPerIp() },
         schema: {
             params: z.object({ provider: z.string() }),
-            querystring: z
-                .object({
+            querystring: z.union([
+                z.strictObject({
+                    sid: z.string().check(z.regex(/^[A-Za-z0-9]+$/)),
+                    browserStart: brokerDigestSchemaV1,
+                }),
+                z.strictObject({ attemptDigest: brokerDigestSchemaV1 }),
+                z.object({
                     state: z.string(),
                     code: z.optional(z.string()),
                     iss: z.optional(z.string()),
@@ -113,6 +125,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 }).check(z.refine((q) => Boolean(q.code) || Boolean(q.error), {
                     message: "Expected OAuth code or error",
                 })),
+            ]),
         },
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
@@ -126,8 +139,25 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 : reply.code(result.error ? 400 : 200).send(result);
         }
 
-        const { code, state, iss } = request.query;
-        const oauthError = (request.query as any)?.error?.toString?.().trim?.() || "";
+        const query = request.query;
+        if ("browserStart" in query) {
+            reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+            const launch = await claimBrokerOAuthBrowserLaunch({
+                sid: query.sid, challenge: query.browserStart, callbackProvider: callbackProviderId,
+            });
+            return launch
+                ? reply.header("Set-Cookie", launch.cookie).redirect(launch.authorizationUrl, 303)
+                : reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { error: "invalid_state" }));
+        }
+        const attemptDigest = "attemptDigest" in query ? query.attemptDigest : undefined;
+        const code = "code" in query ? query.code : undefined;
+        const iss = "iss" in query ? query.iss : undefined;
+        const oauthError = "error" in query ? query.error?.trim() ?? "" : "";
+        const state = "state" in query ? query.state : readBrokerOAuthBrowserState(request.headers.cookie) ?? "";
+        if (attemptDigest) reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+        if (!state && attemptDigest) {
+            return reply.redirect(buildRedirectUrl(fallbackWebAppUrl, { error: "invalid_state" }));
+        }
 
         const oauthState = await auth.verifyOauthStateToken(state);
         if (!oauthState || oauthState.provider !== callbackProviderId || oauthState.purpose === "supporter_discord") {
@@ -155,7 +185,9 @@ export function registerOAuthCallbackRoute(app: Fastify) {
         if (!sid) {
             return refuseInvalidState();
         }
-        const attempt = await consumeValidOAuthStateAttempt(sid, isGitHubAppManifestSetupContinuationValue);
+        const attempt = await consumeValidOAuthStateAttempt(sid, (value) =>
+            isGitHubAppManifestSetupContinuationValue(value) || preservesBrokerOAuthBrowserAttempt(value, attemptDigest));
+        if (attempt && attemptDigest) reply.header("Set-Cookie", clearBrokerOAuthBrowserState());
         if (!attempt) {
             return refuseInvalidState();
         }
@@ -485,6 +517,10 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             }));
         }
         const { provider, securityBinding } = boundRuntime;
+        const brokerAttempt = attemptParsed.data.brokerSignIn;
+        if (Boolean(provider.brokerSignIn) !== Boolean(brokerAttempt)) {
+            return refuseInvalidState();
+        }
         if (isAccountDirectory && securityBinding.provider.source === "managed") {
             return reply.redirect(buildRedirectUrl(webAppUrl, {
                 ...redirectBaseParams,
@@ -561,20 +597,36 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "invalid_state" }));
         }
 
-        if (!code) {
-            return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "missing_code" }));
-        }
-
         try {
-            const { accessToken, refreshToken: exchangedRefreshToken, profile } = await exchangeOAuthCodeForProfile({
-                provider,
-                env: requestHomeEnv,
-                code,
-                state,
-                iss,
-                pkceCodeVerifier: attemptParsed.data.pkceCodeVerifier,
-                expectedNonce: attemptParsed.data.nonce,
-            });
+            let exchange: { profile: unknown; accessToken?: string; refreshToken?: string };
+            if (brokerAttempt && provider.brokerSignIn) {
+                const result = await provider.brokerSignIn.read({
+                    attemptDigest: brokerAttempt.attemptDigest, returnValue: brokerAttempt.returnValue,
+                }, createRequestAbortSignal(reply));
+                if (!result.ok) {
+                    return reply.redirect(buildRedirectUrl(webAppUrl, {
+                        ...redirectBaseParams, error: result.errorCode ?? result.error,
+                    }));
+                }
+                if (result.membership === "denied") {
+                    return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "not-eligible" }));
+                }
+                exchange = { profile: result.profile };
+            } else {
+                if (!code) {
+                    return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "missing_code" }));
+                }
+                exchange = await exchangeOAuthCodeForProfile({
+                    provider,
+                    env: requestHomeEnv,
+                    code,
+                    state,
+                    iss,
+                    pkceCodeVerifier: attemptParsed.data.pkceCodeVerifier,
+                    expectedNonce: attemptParsed.data.nonce,
+                });
+            }
+            const { profile } = exchange;
             // The upstream exchange is outside the transaction that resolved the
             // attempt. No purpose may retain success from a replaced runtime.
             if (!await resolveOAuthSecurityBinding({
@@ -587,8 +639,9 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             }
             const login = provider.getLogin(profile) ?? "";
             const retainTokens = resolveProviderSignInTokenStorage() === "home";
-            const retainAccessToken = retainTokens && provider.accessTokenCustody !== "identity_proof_only";
-            const refreshToken = retainTokens ? exchangedRefreshToken : undefined;
+            const accessToken = retainTokens && provider.accessTokenCustody !== "identity_proof_only"
+                ? exchange.accessToken : undefined;
+            const refreshToken = retainTokens ? exchange.refreshToken : undefined;
 
             if (isIdentityConnectionTest) {
                 if (flow !== "connect" || !userId || securityBinding.purpose !== "identity_connection_test") {
@@ -803,7 +856,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                             error: "team_authentication_required",
                         }));
                     }
-                    const tokenEnc = !retainAccessToken
+                    const tokenEnc = !accessToken
                         ? undefined
                         : privacyKit.encodeBase64(
                             encryptString(["auth", "external", providerId, "pending_v2", pendingKey, "token"], accessToken),
@@ -894,7 +947,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectParams, pending: pendingKey }));
                 }
 
-                const tokenEnc = !retainAccessToken
+                const tokenEnc = !accessToken
                     ? undefined
                     : privacyKit.encodeBase64(
                         encryptString(["auth", "external", providerId, "pending", pendingKey, publicKeyHex!], accessToken),
@@ -987,7 +1040,6 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                         profile,
                         accessToken,
                         ...(refreshToken ? { refreshToken } : {}),
-                        retainAccessToken,
                     });
 
                     return reply.redirect(buildRedirectUrl(webAppUrl, {
@@ -1023,7 +1075,6 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 accessToken,
                 suggestedUsername: username,
                 ...(refreshToken ? { refreshToken } : {}),
-                retainAccessToken,
             });
             return reply.redirect(buildRedirectUrl(webAppUrl, {
                 ...redirectBaseParams,

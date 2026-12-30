@@ -1,3 +1,5 @@
+import { resolveWorkosDirectoryOrganizationBrokerInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
+import type { WorkosDirectoryBrokerBinding } from '@/app/integrations/workos/workosDirectoryAdapter';
 import { randomUUID } from "node:crypto";
 import type { Prisma, TeamDirectorySource } from "@prisma/client";
 import { db, isPrismaErrorCode } from "@/storage/db";
@@ -10,6 +12,7 @@ import {
     deriveGithubDirectoryExternalSourceKey,
     deriveWorkosDirectoryExternalSourceKey,
     parseTeamDirectoryBindingConfigV1,
+    workosDirectoryBindingMatchesPlatform,
     type TeamDirectoryBindingConfigV1,
 } from "./directorySourceBinding";
 import {
@@ -34,6 +37,7 @@ export type CreateDirectorySourceInput =
         workosDirectoryId: string;
         displayName: string;
         now?: Date;
+        broker?: Readonly<{ binding: WorkosDirectoryBrokerBinding; env: NodeJS.ProcessEnv }>;
     }>
     | Readonly<{
         kind: "github_organization";
@@ -208,15 +212,26 @@ export async function createDirectorySourceInTx(
         ) {
             return { ok: false, code: "directory_source_identity_mismatch" };
         }
+        const externalReference = { ...documents.value.externalReference, organizationId: documents.value.externalReference.organizationId };
+        if (input.broker) {
+            const current = await resolveWorkosDirectoryOrganizationBrokerInTx(tx, {
+                env: input.broker.env, teamId: input.teamId, reference: externalReference,
+            });
+            if (input.broker.binding.link.directoryId !== input.workosDirectoryId
+                || !workosDirectoryBindingMatchesPlatform({ broker: input.broker.binding }, "broker", externalReference.organizationId, current?.binding.permit)) {
+                return { ok: false, code: "directory_source_identity_mismatch" };
+            }
+        }
         owner = {
             externalSourceKey: deriveWorkosDirectoryExternalSourceKey({
-                organizationId: documents.value.externalReference.organizationId,
+                organizationId: externalReference.organizationId,
                 directoryId: input.workosDirectoryId,
             }),
             bindingConfig: {
                 v: 1,
                 kind: "workos_directory",
                 workosDirectoryId: input.workosDirectoryId,
+                ...(input.broker ? { broker: input.broker.binding } : {}),
             },
             teamIdentityConnectionId: connection.id,
             githubAppInstallationId: null,

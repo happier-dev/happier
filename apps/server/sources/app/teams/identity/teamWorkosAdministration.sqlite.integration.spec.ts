@@ -1,8 +1,11 @@
 import type { WorkOS } from "@workos-inc/node";
-import { TeamIdentityConnectionRemoveResultV1Schema } from "@happier-dev/protocol/teams";
+import { BROKER_JOBS_PATH_V1 } from "@happier-dev/protocol/broker/brokerJobV1";
+import { TeamIdentityConnectionRemoveResultV1Schema, WORKOS_BROKER_ACTIONS } from "@happier-dev/protocol/teams";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
+import { composeHomeConfigEnv } from "@/app/home/settings/homeConfigOverlay";
+import { HOME_WORKOS_BROKER_SETTING } from "@/app/integrations/workos/workosPlatform";
 import { createIdentityConnectionTestResult } from "@/app/api/routes/connect/oauthExternal/identityConnectionTestResult";
 import { oauthSecurityBindingSchema } from "@/app/api/routes/connect/oauthExternal/oauthExternalSchemas";
 import { TeamMembershipStatus, TeamRole } from "@/storage/enums.generated";
@@ -125,6 +128,96 @@ describe("Team WorkOS administration", () => {
             .toMatchObject({ externalReference: {
                 v: 1, kind: "workos_sso", organizationId: "org_portal_unavailable", connectionId: null,
             } });
+    });
+
+    it("revalidates only the selected Broker WorkOS connection before enabling it", async () => {
+        const organizationId = "org_reenable";
+        const connectionId = "conn_selected";
+        const fixture = await createFixture({ organizationId, connectionId });
+        const homeId = "happier-home";
+        const brokerId = "workos-broker";
+        const operatorEntryDigest = Buffer.alloc(32, 1).toString("base64url");
+        const entryDigest = Buffer.alloc(32, 2).toString("base64url");
+        const permissionDigest = Buffer.alloc(32, 3).toString("base64url");
+        const permissionId = "3c67d92a-3730-4bdb-b9d6-4bc3050a1e65";
+        const setupOperationId = "79069a9c-9fa0-4e31-beb6-ec539a02a8b7";
+        await db.teamIdentityConnection.update({ where: { id: fixture.connection.id }, data: {
+            externalReference: {
+                v: 1, kind: "workos_sso", organizationId, connectionId,
+                brokerOrganization: { organizationId, setupOperationId, entryDigest, operatorEntryDigest,
+                    permission: { permissionId, permissionDigest } },
+            },
+            firstEnabledAt: new Date("2026-11-01T00:00:00.000Z"),
+        } });
+        const brokerOrigin = "https://workos-broker.test";
+        const env = composeHomeConfigEnv({
+            base: { HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
+                HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: "internal-test-token" },
+            settingsValues: { [HOME_WORKOS_BROKER_SETTING]: {
+                homeId, brokerId, entryDigest: operatorEntryDigest, permissionId, permissionDigest, clientId: "client_exact",
+            } },
+            policyValues: {}, openedSecrets: {},
+        }, { snapshot: true });
+        const input = { ...interactiveAuthentication, v: 1 as const, actorAccountId: fixture.actor.id,
+            teamId: fixture.team.id, connectionId: fixture.connection.id, expectedRevision: fixture.connection.revision,
+            enabled: true, env };
+        const other = { connectionId: "other_connection", displayName: "Another IdP", strategy: "saml", status: "active" };
+        const selected = { ...other, connectionId, displayName: "Exact IdP" };
+        const refusal = "workos_organization_link_required";
+        const responses = [
+            { ok: false, errorCode: refusal, error: refusal },
+            { ok: true, result: { connections: [other] } },
+            { ok: true, result: { connections: [other, selected] } },
+        ];
+        const requests: { url: string; input: unknown }[] = [];
+        const brokerFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+            requests.push({ url: String(url), input: JSON.parse(String(init?.body)) });
+            return Response.json(responses.shift());
+        });
+        try {
+            expect(await setTeamIdentityConnectionEnabledForActor(input)).toEqual({ ok: false, error: refusal });
+            expect(await setTeamIdentityConnectionEnabledForActor(input)).toEqual({ ok: false, error: "workos_connection_mismatch" });
+            expect(await db.teamIdentityConnection.findUniqueOrThrow({ where: { id: fixture.connection.id } }))
+                .toMatchObject({ enabled: false, externalReference: { organizationId, connectionId },
+                    lastObservation: { presentation: { status: "missing" } } });
+            const listed = await listTeamIdentityConnectionsForActor(input);
+            expect(listed).toMatchObject({ ok: true, value: { items: [expect.objectContaining({
+                allowedActions: expect.arrayContaining(["teams.identity.connections.enable"]),
+            })] } });
+            expect(await setTeamIdentityConnectionEnabledForActor(input)).toMatchObject({
+                ok: true, value: { enabled: true, externalReference: { organizationId, connectionId },
+                    lastObservation: { presentation: { displayName: "Exact IdP", status: "active" } } },
+            });
+            const request = { url: brokerOrigin + BROKER_JOBS_PATH_V1, input: {
+                scopedRead: { v: 1, homeId, brokerId, owner: { kind: "team", teamId: fixture.team.id },
+                    entryDigest, permissionId, permissionDigest, actionId: WORKOS_BROKER_ACTIONS.listConnections },
+                input: { organizationId, setupOperationId },
+            } };
+            expect(requests).toEqual([request, request, request]);
+        } finally {
+            brokerFetch.mockRestore();
+        }
+    });
+
+    it("retains disabled WorkOS removal on a Broker Home without a usable binding", async () => {
+        const fixture = await createFixture({ organizationId: "org_broker_remove", connectionId: "conn_broker_remove" });
+        await db.teamIdentityConnection.update({ where: { id: fixture.connection.id }, data: {
+            enabled: true, firstEnabledAt: new Date("2026-11-01T00:00:00.000Z"),
+        } });
+        const deleteConnection = vi.fn(async () => undefined);
+        const dependencies = platform({ sso: {
+            getConnection: vi.fn(async () => ({ id: "conn_broker_remove", organizationId: "org_broker_remove", name: "Exact IdP", type: "SAML", state: "active" })),
+            deleteConnection,
+        } } as unknown as WorkOS);
+        const input = { ...interactiveAuthentication, v: 1 as const, actorAccountId: fixture.actor.id,
+            teamId: fixture.team.id, connectionId: fixture.connection.id, expectedRevision: fixture.connection.revision,
+            env: { HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: "https://workos-broker.test" } };
+        expect(await removeTeamIdentityConnectionForActor(input, dependencies)).toEqual({
+            ok: true, value: { outcome: "disabled_pending_completion", reason: "workos_platform_unavailable" },
+        });
+        expect(deleteConnection).not.toHaveBeenCalled();
+        expect(await db.teamIdentityConnection.findUniqueOrThrow({ where: { id: fixture.connection.id } }))
+            .toMatchObject({ enabled: false, externalReference: { organizationId: "org_broker_remove", connectionId: "conn_broker_remove" } });
     });
 
     it("reports disabled pending removal after WorkOS refuses deletion and resumes with the existing removal", async () => {

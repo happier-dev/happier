@@ -67,7 +67,70 @@ function normalizeConnection(value: unknown): Readonly<WorkosSsoConnectionCandid
     return { connectionId, organizationId, displayName, strategy, status };
 }
 
+type WorkosOrganizationOwner = Readonly<{
+    homeServerIdentityId: string;
+    teamId: string | null;
+    teamName: string;
+}>;
+
+const creationReceiptMetadataKey = "happier_broker_creation_receipt";
+
+function workosOrganizationExternalId({ homeServerIdentityId, teamId }: WorkosOrganizationOwner): string {
+    return teamId === null
+        ? `happier:${homeServerIdentityId}:home`
+        : `happier:${homeServerIdentityId}:team:${teamId}`;
+}
+
 export function createWorkosAdministrationAdapter(client: WorkOS) {
+    async function readOrganizationByExternalId(externalId: string) {
+        try {
+            return await client.organizations.getOrganizationByExternalId(externalId);
+        } catch (error) {
+            if (errorStatus(error) !== 404) throw error;
+            return null;
+        }
+    }
+
+    async function listSsoConnections(organizationId: string): Promise<readonly WorkosSsoConnectionCandidate[]> {
+        const candidates: WorkosSsoConnectionCandidate[] = [];
+        const observedCursors = new Set<string>();
+        let after: string | null = null;
+        do {
+            const result = normalizeConnectionPage(await client.sso.listConnections({
+                organizationId,
+                limit: 100,
+                ...(after === null ? {} : { after }),
+            }));
+            for (const raw of result.data) {
+                const connection = normalizeConnection(raw);
+                if (connection.organizationId !== organizationId) continue;
+                candidates.push({
+                    connectionId: connection.connectionId,
+                    displayName: connection.displayName,
+                    strategy: connection.strategy,
+                    status: connection.status,
+                });
+            }
+            const next = result.nextCursor;
+            if (next !== null && observedCursors.has(next)) {
+                throw new Error("workos_invalid_response");
+            }
+            if (next !== null) observedCursors.add(next);
+            after = next;
+        } while (after !== null);
+        return candidates;
+    }
+
+    async function deleteConnection(connectionId: string): Promise<"deleted" | "already_absent"> {
+        try {
+            await client.sso.deleteConnection(connectionId);
+            return "deleted";
+        } catch (error) {
+            if (errorStatus(error) === 404) return "already_absent";
+            throw error;
+        }
+    }
+
     return Object.freeze({
         /** Live routing facts only; Organization/domain identity must match the exact binding. */
         async getVerifiedOrganizationDomains(organizationId: string): Promise<readonly string[]> {
@@ -88,19 +151,10 @@ export function createWorkosAdministrationAdapter(client: WorkOS) {
             return [...domains];
         },
 
-        async ensureOrganization(input: Readonly<{
-            homeServerIdentityId: string;
-            teamId: string | null;
-            teamName: string;
-        }>): Promise<Readonly<{ id: string; name: string }>> {
-            const externalId = input.teamId === null
-                ? `happier:${input.homeServerIdentityId}:home`
-                : `happier:${input.homeServerIdentityId}:team:${input.teamId}`;
-            try {
-                return normalizeOrganization(await client.organizations.getOrganizationByExternalId(externalId));
-            } catch (error) {
-                if (errorStatus(error) !== 404) throw error;
-            }
+        async ensureOrganization(input: WorkosOrganizationOwner): Promise<Readonly<{ id: string; name: string }>> {
+            const externalId = workosOrganizationExternalId(input);
+            const existing = await readOrganizationByExternalId(externalId);
+            if (existing) return normalizeOrganization(existing);
             try {
                 return normalizeOrganization(await client.organizations.createOrganization(
                     { name: input.teamName, externalId },
@@ -114,6 +168,38 @@ export function createWorkosAdministrationAdapter(client: WorkOS) {
             } catch (error) {
                 if (errorStatus(error) !== 409) throw error;
                 return normalizeOrganization(await client.organizations.getOrganizationByExternalId(externalId));
+            }
+        },
+
+        /** Resolve recovery only from the private witness derived for this exact admitted press. */
+        async createOrganizationForSignedPress(input: WorkosOrganizationOwner, receipt: string) {
+            const externalId = workosOrganizationExternalId(input);
+            const existing = await readOrganizationByExternalId(externalId);
+            const linkRequired = { ok: false, code: "workos_organization_link_required" } as const;
+
+            const matchesReceipt = (organization: NonNullable<typeof existing>) =>
+                organization.externalId === externalId
+                && organization.metadata?.[creationReceiptMetadataKey] === receipt;
+
+            if (existing) {
+                return matchesReceipt(existing)
+                    ? { ok: true as const, organization: normalizeOrganization(existing) }
+                    : linkRequired;
+            }
+
+            try {
+                const created = await client.organizations.createOrganization({
+                    name: input.teamName, externalId, metadata: { [creationReceiptMetadataKey]: receipt },
+                });
+                if (!matchesReceipt(created)) throw new Error("workos_invalid_response");
+                return { ok: true as const, organization: normalizeOrganization(created) };
+            } catch (error) {
+                if (errorStatus(error) !== 409) throw error;
+                const current = await readOrganizationByExternalId(externalId);
+                if (!current) throw error;
+                return matchesReceipt(current)
+                    ? { ok: true as const, organization: normalizeOrganization(current) }
+                    : linkRequired;
             }
         },
 
@@ -134,35 +220,7 @@ export function createWorkosAdministrationAdapter(client: WorkOS) {
             return parsed.toString();
         },
 
-        async listSsoConnections(organizationId: string): Promise<readonly WorkosSsoConnectionCandidate[]> {
-            const candidates: WorkosSsoConnectionCandidate[] = [];
-            const observedCursors = new Set<string>();
-            let after: string | null = null;
-            do {
-                const result = normalizeConnectionPage(await client.sso.listConnections({
-                    organizationId,
-                    limit: 100,
-                    ...(after === null ? {} : { after }),
-                }));
-                for (const raw of result.data) {
-                    const connection = normalizeConnection(raw);
-                    if (connection.organizationId !== organizationId) continue;
-                    candidates.push({
-                        connectionId: connection.connectionId,
-                        displayName: connection.displayName,
-                        strategy: connection.strategy,
-                        status: connection.status,
-                    });
-                }
-                const next = result.nextCursor;
-                if (next !== null && observedCursors.has(next)) {
-                    throw new Error("workos_invalid_response");
-                }
-                if (next !== null) observedCursors.add(next);
-                after = next;
-            } while (after !== null);
-            return candidates;
-        },
+        listSsoConnections,
 
         async getSsoConnection(input: Readonly<{
             organizationId: string;
@@ -193,13 +251,13 @@ export function createWorkosAdministrationAdapter(client: WorkOS) {
                 if (errorStatus(error) === 404) return "already_absent";
                 throw error;
             }
-            try {
-                await client.sso.deleteConnection(input.connectionId);
-                return "deleted";
-            } catch (error) {
-                if (errorStatus(error) === 404) return "already_absent";
-                throw error;
-            }
+            return deleteConnection(input.connectionId);
+        },
+
+        async deleteLinkedSsoConnection(organizationId: string, connectionId: string): Promise<"deleted" | "already_absent"> {
+            const connections = await listSsoConnections(organizationId);
+            if (!connections.some(connection => connection.connectionId === connectionId)) return "already_absent";
+            return deleteConnection(connectionId);
         },
     });
 }

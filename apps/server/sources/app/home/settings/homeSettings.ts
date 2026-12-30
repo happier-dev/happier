@@ -1,3 +1,6 @@
+import type { WorkosBrokerPlatformBindingV1 } from '@happier-dev/protocol/teams';
+import { HOME_WORKOS_BROKER_SETTING, readWorkosBrokerHomeConfiguration } from '@/app/integrations/workos/workosPlatform';
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import * as privacyKit from "privacy-kit";
 import { IrohError } from "@happier-dev/iroh-native/node";
 import { classifyHomeHttpHostname } from "@happier-dev/protocol/auth/homeApplicationOriginV1";
@@ -121,7 +124,8 @@ export function buildHomeConfigEnvFromRecord(
     policyValues: PersistedPolicyValues = {},
 ): ServerConfigEnv {
     const opened: Record<string, string> = {};
-    for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry)))) {
+    const broker = readPrivateDeploymentBrokerOrigin(base);
+    for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry).filter(key => !broker || key !== SERVER_CONFIG.WORKOS_API_KEY.key)))) {
         if (typeof secret === "string") opened[key] = secret;
     }
     return composeLiveHomeConfigEnv({
@@ -337,6 +341,7 @@ async function projectRecordInTx(
     const policyValues = await readHomeAuthenticationPolicyValues(tx);
     const startup = readStartupHomeEnv();
     const runtimeEnv = buildHomeConfigEnvFromRecord(process.env, record, registry, policyValues);
+    const workosBroker = readWorkosBrokerHomeConfiguration(runtimeEnv);
     const entries: HomeSettingEntryV1[] = projectHomeSettings({
         registry,
         env: withCloudAdministrationRetentionPolicy(readHomeDeploymentEnv()),
@@ -345,7 +350,15 @@ async function projectRecordInTx(
         persistedSecretKeys: Object.keys(record.sealedSecrets),
         persistedRestartSecrets: openHomeSettingSecrets(record, Object.keys(record.sealedSecrets).filter((key) => registry[key]?.apply === "restart")),
         startup,
-    }).map((row) => ({ ...row }));
+    }).map((row) => {
+        if (workosBroker && row.key === SERVER_CONFIG.WORKOS_API_KEY.key) {
+            return { ...row, secretSet: workosBroker.binding !== null, fixed: false, applied: undefined };
+        }
+        if (workosBroker?.binding && row.key === SERVER_CONFIG.WORKOS_CLIENT_ID.key) {
+            return { ...row, value: workosBroker.binding.clientId, fixed: false, applied: undefined };
+        }
+        return { ...row };
+    });
     // The same overlay a request would read, answered by the canonical feature decision engine.
     const featureDecisions = resolveFeatureDecisionsFromEnv(runtimeEnv);
     // What the owner registers on the GitHub OAuth app: the address its callback route answers at.
@@ -357,6 +370,7 @@ async function projectRecordInTx(
         startedAt: startup?.snapshot.appliedAt ?? null,
         entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key) && !COMPUTE_ROUTED_SETTING_KEYS.has(entry.key)),
         featureDecisions,
+        ...(workosBroker ? { workosBroker } : {}),
         ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
         ...(usesSampleSecret ? { configurationWarning: SERVER_SAMPLE_MASTER_SECRET_CODE } : {}),
     };
@@ -495,6 +509,47 @@ async function writeHomeSettingsRevisionInTx(
         data: { revision: revision + 1, ...data },
     });
     return updated.count === 1;
+}
+
+/** Project the public receipt of a Broker connect or withdrawal into Home settings. */
+export async function publishWorkosBrokerPlatformBindingInTx(
+    tx: Tx, actorAccountId: string, change:
+        | { binding: WorkosBrokerPlatformBindingV1 }
+        | { withdrawn: Pick<WorkosBrokerPlatformBindingV1, 'homeId' | 'brokerId' | 'entryDigest'> },
+): Promise<'applied' | 'forbidden' | 'revision_conflict'> {
+    await lockHomeSettingsRowInTx(tx);
+    const current = await readHomeSettingsInTx(tx);
+    const mode = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
+    const previous = mode?.binding;
+    if ('withdrawn' in change) {
+        const { homeId, brokerId, entryDigest } = change.withdrawn;
+        if (!previous || previous.homeId !== homeId || previous.brokerId !== brokerId || previous.entryDigest !== entryDigest) return 'applied';
+    }
+    if (!mode) return 'forbidden';
+    await acquireHomeGovernanceAdmissionInTx(tx, { accountIds: [actorAccountId], intent: 'serializing' });
+    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+        actorAccountId, request: { operation: 'manage_home_settings' },
+    });
+    if (authorization.status === 'rejected') return 'forbidden';
+    const values = { ...current.values };
+    if ('binding' in change) {
+        const { binding } = change;
+        if (previous?.entryDigest === binding.entryDigest && previous.permissionDigest === binding.permissionDigest) return 'applied';
+        if (previous && previous.entryDigest !== binding.entryDigest) return 'revision_conflict';
+        values[HOME_WORKOS_BROKER_SETTING] = binding;
+    } else {
+        delete values[HOME_WORKOS_BROKER_SETTING];
+    }
+    if (!await writeHomeSettingsRevisionInTx(tx, current.revision, { values })) return 'revision_conflict';
+    await recordHomeAdministrationEventsBatchInTx(tx, [{
+        actor: { kind: 'account', accountId: actorAccountId },
+        target: { kind: 'setting', id: SERVER_CONFIG.WORKOS_API_KEY.key },
+        detail: { action: 'home.settings.set', summary: {
+            key: SERVER_CONFIG.WORKOS_API_KEY.key, secret: true, from: previous ? 'set' : 'unset', to: 'binding' in change ? 'set' : 'unset',
+        } },
+    }]);
+    await publishHomeGovernanceChangedInTx(tx, { facet: 'settings' });
+    return 'applied';
 }
 
 function saveFirstHomeSignInAddress(
@@ -642,6 +697,14 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
 
     const current = await readCurrent();
     if (write.expectedRevision !== current.revision) return { status: "revision_conflict" };
+    const workosBroker = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
+    const workosKey = validation.secrets[SERVER_CONFIG.WORKOS_API_KEY.key];
+    if (workosBroker && (typeof workosKey === 'string' || (workosKey === null && workosBroker.binding))) {
+        return { status: 'invalid', key: SERVER_CONFIG.WORKOS_API_KEY.key, reason: 'not_home_editable' };
+    }
+    if (workosBroker?.binding && hasOwn(validation.values, SERVER_CONFIG.WORKOS_CLIENT_ID.key)) {
+        return { status: 'invalid', key: SERVER_CONFIG.WORKOS_CLIENT_ID.key, reason: 'not_home_editable' };
+    }
 
     const { values, changes } = directValues ?? prepareHomeSettingValues(registry, current.values, validation.values);
     const sealed: Record<string, string> = { ...current.sealedSecrets };

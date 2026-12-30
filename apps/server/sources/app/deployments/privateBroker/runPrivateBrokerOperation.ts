@@ -63,6 +63,8 @@ export async function runConsumedPrivateBrokerOperation<C, T extends z.ZodMiniTy
     signal: AbortSignal;
     consume: () => Promise<C | undefined>;
     readOutcome: () => ReturnType<BrokerStore['readOutcome']>;
+    /** Only for an admitted effect whose provider can prove recovery of this exact signed request. */
+    resumeUnsettled?: () => C;
     preInvocationFailure?: typeof brokerUnavailable;
     settle?: (result: z.output<T> | z.output<typeof ActionExecuteFailureSchema>) => Promise<void>;
     run: (consumed: C) => Promise<unknown>;
@@ -77,7 +79,9 @@ export async function runConsumedPrivateBrokerOperation<C, T extends z.ZodMiniTy
             const previous = await input.readOutcome();
             if (previous?.digest !== digest) return brokerUnavailable();
             const result = settlement.safeParse(previous.result);
-            return result.success ? result.data : brokerUncertain();
+            if (result.success) return result.data;
+            if (previous.result !== null || !input.resumeUnsettled) return brokerUncertain();
+            consumed = input.resumeUnsettled();
         }
     } catch {
         return input.preInvocationFailure?.() ?? brokerUncertain();
@@ -86,6 +90,7 @@ export async function runConsumedPrivateBrokerOperation<C, T extends z.ZodMiniTy
     const raw = await input.run(consumed).catch(brokerUncertain);
     const parsed = settlement.safeParse(raw);
     const result = parsed.success ? parsed.data : brokerUncertain();
+    if (input.resumeUnsettled && !result.ok && result.errorCode === brokerUncertain().errorCode) return result;
     const settle = input.settle ?? (settled => store.settle(operationId, settled));
     await settle(result).catch(() => {
         log({ module: 'private-deployment-broker', level: 'error' }, 'Could not settle a consumed broker operation');

@@ -175,6 +175,15 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
             return readBundled(owner.pluginId, owner.entry, plugin =>
                 plugin.readOAuth?.(owner.localId, owner.authenticationModeId));
         },
+        async readCredentialLifecycle({ ref, authenticationModeId }: CredentialMode) {
+            if (!('service' in ref)) return;
+            const { pluginId, localId } = ref.service;
+            const read = (plugin: HostedBrokerContribution) => plugin.readCredentialLifecycle(localId, authenticationModeId);
+            const configured = plugins.get(pluginId);
+            if (configured) return read(configured);
+            const entry = readDeclaration(pluginId);
+            if (entry) return readBundled(pluginId, entry, read);
+        },
         async readSignIn(actionId: BrokerPressV1['actionId']) {
             const action = parseQualifiedPluginActionId(actionId);
             if (!action) return;

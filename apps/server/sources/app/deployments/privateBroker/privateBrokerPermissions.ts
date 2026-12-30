@@ -289,9 +289,10 @@ export async function admitPrivateBrokerScopedPermission(
     scope: Readonly<Pick<BrokerScopedPermissionV1, 'homeId' | 'brokerId' | 'owner' | 'entryDigest'>
         & BrokerPermissionRefV1 & { actionId: BrokerPressV1['actionId'] }>,
 ) {
-    const permission = await store.readScopedPermission(scope);
-    if (!permission || !permission.actions.includes(scope.actionId)) return brokerUnavailable();
-    return { ok: true as const, permission, permissionResourceId: permissionResourceId(scope.permissionId) };
+    const admitted = await store.readScopedPermission(scope);
+    if (!admitted?.permission.actions.includes(scope.actionId)) return brokerUnavailable();
+    const { permission, ...entry } = admitted;
+    return { ok: true as const, permission, entry, permissionResourceId: permissionResourceId(scope.permissionId) };
 }
 
 /** Resolve the signed subject once before opening the member operand or any entry. */

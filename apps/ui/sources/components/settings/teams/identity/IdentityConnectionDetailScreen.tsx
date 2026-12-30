@@ -509,9 +509,9 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                 if (!isHttps || !await openExternalUrl(value.url)) reportActionFailure('workos_portal_open_failed');
                 else portalReturnController.markOpened();
             };
-            const result = await client.execute(
-                'teams.identity.workos.adminPortalLink.create',
+            const result = await client.executeWorkosAdminPortal(
                 { v: 1, teamId: props.teamId, connectionId: connection.id, intent },
+                { binding: connection.workosBroker, displayName: connection.provider.displayName },
                 { onApprovalSucceeded: continuePortal, onApprovalFailed: reportActionFailure },
             );
             if (!result.ok) {
@@ -536,7 +536,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             const result = await client.execute(
                 'teams.identity.workos.connection.set',
                 { v: 1, teamId: props.teamId, connectionId: connection.id, expectedRevision: connection.revision, workosConnectionId },
-                { onApprovalSucceeded: applyConnection, onApprovalFailed: reportActionFailure },
+                { workosBinding: connection.workosBroker, onApprovalSucceeded: applyConnection, onApprovalFailed: reportActionFailure },
             );
             if (!result.ok) {
                 if ('approvalPending' in result) return;
@@ -576,10 +576,13 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                     ? homeAdministrationSignInProvidersPath(props.scope.serverId)
                     : teamAuthenticationPath({ serverId: props.scope.serverId, teamId: props.teamId }) });
             };
+            const { externalReference, workosBroker } = preflight.value.connection;
             const result = await client.execute(
                 'teams.identity.connections.remove',
                 { v: 1, teamId: props.teamId, connectionId: connection.id, expectedRevision: preflight.value.connection.revision },
-                { signal, onApprovalSucceeded: finishRemoval, onApprovalFailed: reportActionFailure },
+                { signal, workosBinding: workosBroker,
+                    workosRemovalConnectionId: externalReference.kind === 'workos_sso' ? externalReference.connectionId ?? undefined : undefined,
+                    onApprovalSucceeded: finishRemoval, onApprovalFailed: reportActionFailure },
             );
             if (signal.aborted) return;
             if (!result.ok) {

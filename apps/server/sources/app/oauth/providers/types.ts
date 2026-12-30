@@ -1,3 +1,6 @@
+import type { ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
+import type { BrokerSignInStartedV1Schema } from "@happier-dev/protocol/broker/brokerOAuthV1";
+import type { z } from "zod/mini";
 import type { DirectoryProvisionedIdentityMatch } from "@/app/teams/directory/provisionedIdentityBinding";
 
 export type OAuthProviderStatus = Readonly<{
@@ -38,6 +41,18 @@ export type OAuthFlowProvider = Readonly<{
      * `github/loginEligibility`).
      */
     accessTokenCustody?: "identity_proof_only";
+    /** Provider credentials are exchanged by the Broker; Home receives only identity evidence. */
+    brokerSignIn?: Readonly<{
+        returnUrl: string;
+        start: (signal: AbortSignal) => Promise<Readonly<{
+            status: number;
+            body: z.output<typeof BrokerSignInStartedV1Schema> | ActionExecuteFailure;
+        }>>;
+        read: (attempt: Readonly<{ attemptDigest: string; returnValue: string }>, signal: AbortSignal) => Promise<
+            | Readonly<{ ok: true; membership: "allowed" | "denied"; profile: unknown }>
+            | ActionExecuteFailure
+        >;
+    }>;
     resolveStatus: (env: NodeJS.ProcessEnv) => OAuthProviderStatus;
     isConfigured: (env: NodeJS.ProcessEnv) => boolean;
     resolveRedirectUrl: (env: NodeJS.ProcessEnv) => string | null;

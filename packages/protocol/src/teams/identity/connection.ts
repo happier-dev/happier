@@ -1,3 +1,6 @@
+import { BrokerPermissionRefV1Schema } from '../../broker/brokerPermissionV1.js';
+import { BrokerJobV1Schema, BrokerPressV1Schema } from '../../broker/brokerJobV1.js';
+import { WorkosBrokerConnectionV1Schema, WorkosBrokerOrganizationLinkV1Schema, WorkosBrokerSignInLinkV1Schema } from './workosBrokerV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from "../../zodRuntimePolicy.js";
 
@@ -28,6 +31,12 @@ export const TeamIdentityConnectionExternalReferenceV1Schema = lazyZodSchema(() 
     kind: z.literal("workos_sso"),
     organizationId: z.nullable(ExactIdSchema),
     connectionId: z.nullable(ExactIdSchema),
+    brokerOrganization: z.optional(z.safeExtend(WorkosBrokerOrganizationLinkV1Schema, {
+      entryDigest: BrokerPressV1Schema.shape.inputDigest,
+      operatorEntryDigest: BrokerPressV1Schema.shape.inputDigest,
+      permission: z.optional(BrokerPermissionRefV1Schema),
+    })),
+    brokerSignIn: z.optional(WorkosBrokerSignInLinkV1Schema),
   }),
   z.strictObject({
     v: z.literal(1),
@@ -105,6 +114,7 @@ export const IdentityConnectionV1Schema = lazyZodSchema(() => z.strictObject({
     displayName: BoundedLabelSchema,
   }),
   externalReference: TeamIdentityConnectionExternalReferenceV1Schema,
+  workosBroker: z.optional(WorkosBrokerConnectionV1Schema),
   settings: TeamIdentityConnectionSettingsV1Schema,
   enabled: z.boolean(),
   firstEnabledAt: z.nullable(z.number().check(z.int())),
@@ -147,6 +157,10 @@ export const TeamIdentityConnectionRefInputV1Schema = lazyZodSchema(() => z.stri
   expectedRevision: z.number().check(z.int(), z.positive()),
 }));
 export type TeamIdentityConnectionRefInputV1 = z.infer<typeof TeamIdentityConnectionRefInputV1Schema>;
+
+export const TeamIdentityConnectionRemoveInputV1Schema = lazyZodSchema(() => z.safeExtend(TeamIdentityConnectionRefInputV1Schema, {
+  brokerJob: z.optional(BrokerJobV1Schema),
+}));
 
 export const TeamIdentityConnectionListInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

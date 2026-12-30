@@ -28,7 +28,7 @@ import { teamDirectorySourcePath } from '../teamsRoutes';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { teamSignInFailureAction, useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { directorySourcePresentationState, directorySourceStateLabel } from './directoryAdministrationPresentation';
-import { createIdentityAdministrationClient, executeIdentityAdministrationRead } from './identityAdministrationClient';
+import { type ScopedIdentityConnectionV1, createIdentityAdministrationClient, executeIdentityAdministrationRead } from './identityAdministrationClient';
 import { useDirectoryAdministration } from './useDirectoryAdministration';
 import { identityProviderKindMark } from './identityAdministrationPresentation';
 import { createWorkosPortalReturnController } from './workosPortalReturn';
@@ -253,6 +253,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                     displayName: option.displayName,
                     githubAppInstallationId: option.githubAppInstallationId,
                 }, {
+                workosBinding: option.kind === 'workos_directory' ? option.workosBroker : undefined,
                 onApprovalSucceeded: finishCreation,
                 onApprovalFailed: (code, failure) => setSetup((current) => ({
                     ...current,
@@ -289,13 +290,13 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 }
                 portalReturnController.markOpened();
             };
-            const createPortalLink = async (connectionId: string) => {
-                const linkResult = await client.execute('teams.identity.workos.adminPortalLink.create', {
+            const createPortalLink = async (connection: ScopedIdentityConnectionV1) => {
+                const linkResult = await client.executeWorkosAdminPortal({
                     v: 1,
                     teamId: props.address.teamId,
-                    connectionId,
+                    connectionId: connection.id,
                     intent: 'dsync',
-                }, {
+                }, { binding: connection.workosBroker, displayName: connection.provider.displayName }, {
                     onApprovalSucceeded: openPortal,
                     onApprovalFailed: (code, failure) => setSetup((current) => ({
                         ...current,
@@ -314,7 +315,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 v: 1,
                 teamId: props.address.teamId,
             }, {
-                onApprovalSucceeded: async (value) => await createPortalLink(value.connection.id),
+                onApprovalSucceeded: async (value) => await createPortalLink(value.connection),
                 onApprovalFailed: (code, failure) => setSetup((current) => ({
                     ...current,
                     failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined),
@@ -326,7 +327,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 setSetup((current) => ({ ...current, failure: reportSetupFailure(connectionResult.failure.code, connectionResult.failure.domainFailure), recovery: null }));
                 return;
             }
-            await createPortalLink(connectionResult.value.connection.id);
+            await createPortalLink(connectionResult.value.connection);
         } finally {
             setPendingSetup(null);
         }

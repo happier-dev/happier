@@ -695,3 +695,257 @@ describe('home settings, mail delivery and audit', () => {
         expect(harness.requestsFor('/v1/home/audit/list')[0]?.input).toEqual({ cursor: 'cur-1' });
     });
 });
+
+it('saves a WorkOS key through its Home Broker and opens only the portal answer for each originating press', async () => {
+    const { Platform } = await import('react-native');
+    const { installLocalStorageMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const { BrokerScopedEntrySubmissionV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySealContextV1,
+        createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1, verifyBrokerOwnerSignatureV1,
+        BrokerJobV1Schema, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1 }
+        = await import('@happier-dev/protocol/broker/brokerJobV1');
+    const { BrokerPermissionAdmissionV1Schema, computeBrokerPermissionDigestV1, createBrokerPermissionSigningInputV1,
+        HOME_BROKER_PERMISSIONS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerPermissionV1');
+    const previousPlatform = Platform.OS;
+    const browserStorage = installLocalStorageMock();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    const homeId = 'srv_workos_operator';
+    const accountId = 'account-admin';
+    const serverUrl = 'https://workos-home.test';
+    const brokerId = 'workos-broker';
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(59));
+    const keyId = 'fixture-workos-wrapping-key';
+    const clientId = 'client_in_this_form';
+    const apiKey = 'sk_app_form_only';
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+        v: 1, brokerId, homeId, homeOrigin: serverUrl, callbackUrl: 'https://workos-broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000,
+        wrappingKey: { keyId, publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+    } });
+    try {
+        const serverId = await harness.addHome({ name: 'WorkOS Home', serverUrl, accountId,
+            currentAccount: true, accountEncryptionMode: 'plain', serverIdentityId: homeId, teamsEnabled: true });
+        const scope = { serverId, accountId };
+        type Entry = ReturnType<typeof BrokerScopedEntrySubmissionV1Schema.parse>;
+        type Enrollment = Extract<ReturnType<typeof BrokerPermissionAdmissionV1Schema.parse>, { scopedPermission: object }>;
+        const trace: {
+            submitted?: Entry;
+            granted?: Enrollment;
+            pressed?: ReturnType<typeof BrokerJobV1Schema.parse>;
+        } = {};
+        const settingsBefore = { ...homeSettingsProjectionFixture(), workosBroker: { binding: null } };
+        let settingsAfter: unknown = settingsBefore;
+        harness.answer(serverId, '/v1/home/settings/get', { select: () => ({ body: settingsAfter }) });
+        harness.answer(serverId, `POST ${HOME_BROKER_ENTRIES_PATH_V1}`, { select: (input) => {
+            const submitted = BrokerScopedEntrySubmissionV1Schema.parse(input);
+            trace.submitted = submitted;
+            return { body: { ok: true, entryDigest: computeBrokerEntryDigestV1(submitted.entry) } };
+        } });
+        harness.answer(serverId, `POST ${HOME_BROKER_PERMISSIONS_PATH_V1}`, { select: (input) => {
+            const request = BrokerPermissionAdmissionV1Schema.parse(input);
+            if (!('scopedPermission' in request)) throw new Error('Expected the Home standing permission');
+            trace.granted = request;
+            return { body: { ok: true, permissionId: request.scopedPermission.permissionId,
+                permissionDigest: computeBrokerPermissionDigestV1(request.scopedPermission) } };
+        } });
+        harness.answer(serverId, `POST ${HOME_BROKER_JOBS_PATH_V1}`, { select: (input) => {
+            trace.pressed = BrokerJobV1Schema.parse(input);
+            if (!trace.granted) throw new Error('Activation requires a standing permission');
+            const permission = trace.granted.scopedPermission;
+            const binding = { clientId, homeId, brokerId, entryDigest: permission.entryDigest,
+                permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
+            settingsAfter = { ...settingsBefore, revision: 4, workosBroker: { binding } };
+            return { body: { ok: true, result: binding } };
+        } });
+        const outcome = await homeOperations.setHomeSettings({ scope, expectedRevision: settingsBefore.revision,
+            currentSettings: settingsBefore, values: { WORKOS_CLIENT_ID: clientId }, secrets: { WORKOS_API_KEY: { replace: apiKey } },
+        });
+        expect(outcome).toEqual({ kind: 'succeeded', value: settingsAfter });
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+        const { submitted, granted, pressed } = trace;
+        if (!submitted || !granted || !pressed) throw new Error('Expected enrollment, permission, and activation');
+        const { entry, signature, sealedSecret } = submitted;
+        const header = { ...entry };
+        const { sealedSecretDigest: _sealedDigest, ...sealingHeader } = header;
+        const plaintext = await openXWingBoxV1WithPortableKem({
+            envelope: decodeBase64(sealedSecret.ciphertext, 'base64url'), recipient,
+            purpose: 'private-deployment-broker', context: createBrokerEntrySealContextV1(sealingHeader, keyId),
+        });
+        expect(JSON.parse(new TextDecoder().decode(plaintext ?? undefined))).toEqual({
+            credentialValues: { apiKey }, configurationValues: {},
+        });
+        expect(entry).toMatchObject({ brokerId, homeId, owner: { kind: 'home' }, settings: { clientId } });
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))).toBe(true);
+        const permission = granted.scopedPermission;
+        expect(permission).toMatchObject({ owner: { kind: 'home' }, entryDigest: computeBrokerEntryDigestV1(entry) });
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, granted.signature, createBrokerPermissionSigningInputV1(permission))).toBe(true);
+        expect(pressed).toMatchObject({ input: { owner: { kind: 'home' },
+            permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission),
+        }, press: { request: { requester: { accountId, sessionId: null }, entries: [{ entryDigest: permission.entryDigest }] } } });
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, pressed.press.signature,
+            createBrokerPressSigningInputV1(pressed.press.request))).toBe(true);
+
+        const { createIdentityAdministrationClient } = await import('@/components/settings/teams/identity/identityAdministrationClient');
+        const { createWorkosPortalOperandContext, WORKOS_BROKER_ACTIONS, WORKOS_BROKER_SIGN_IN_MODE, WORKOS_PORTAL_ANSWER } = await import('@happier-dev/protocol/teams');
+        const { sealBrokerAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+        const { openXWingBoxV1 } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+        const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { z } = await import('zod/mini');
+        const kem = await loadXWingDraft11();
+        const portalPath = '/v1/home/identity/workos/admin-portal-link/create';
+        const url = 'https://workos.example/portal/admin';
+        const connectionId = 'company-sign-in';
+        const operationIds = new Set<string>();
+        let previousSealedAnswer: string | undefined;
+        harness.answer(serverId, portalPath, { select: (input) => {
+            const { brokerJob } = z.object({ brokerJob: BrokerJobV1Schema }).parse(input);
+            const { operationId, actionId } = brokerJob.press.request;
+            expect(actionId).toBe(WORKOS_BROKER_ACTIONS.setupHome);
+            expect(operationIds.has(operationId)).toBe(false);
+            operationIds.add(operationId);
+            const { operand } = z.object({ operand: z.object({ keyId: z.string(), ciphertext: z.string() }) }).parse(brokerJob.input);
+            const opened = openXWingBoxV1({
+                kem, recipient, purpose: 'private-deployment-broker', envelope: decodeBase64(operand.ciphertext, 'base64url'),
+                context: createWorkosPortalOperandContext(operationId, keyId),
+            });
+            if (!opened) throw new Error('Expected the signed press to bind the sealed portal operand');
+            const { answerKey, returnUrl } = z.strictObject({ answerKey: z.string(), returnUrl: z.string() })
+                .parse(JSON.parse(new TextDecoder().decode(opened)));
+            expect(returnUrl).toBe('https://app.test/settings/home/srv_workos_operator/sign-in-providers/connections/company-sign-in?purpose=workos_admin_portal');
+            expect(JSON.stringify(input)).not.toContain(answerKey);
+            expect(JSON.stringify(input)).not.toContain(returnUrl);
+            const sealedAnswer = previousSealedAnswer ?? sealBrokerAnswerV1(
+                decodeBase64(answerKey, 'base64url'), operationId, WORKOS_PORTAL_ANSWER, { url },
+                (length) => new Uint8Array(length).fill(7),
+            );
+            previousSealedAnswer = sealedAnswer;
+            return { body: { sealedAnswer } };
+        } });
+        const client = createIdentityAdministrationClient(scope);
+        if (outcome.kind !== 'succeeded' || !outcome.value.workosBroker?.binding) throw new Error('Expected the Home’s active binding');
+        const projection = { displayName: 'Acme', binding: {
+            owner: { kind: 'home' as const }, platform: outcome.value.workosBroker.binding, organization: null,
+            webappBaseUrl: 'https://app.test',
+        } };
+        const intent = { v: 1 as const, teamId: null, connectionId, intent: 'sso' as const };
+        await expect(client.executeWorkosAdminPortal(intent, projection)).resolves.toEqual({ ok: true, value: { url } });
+        await expect(client.executeWorkosAdminPortal(intent, projection)).resolves.toEqual({
+            ok: false, failure: { code: 'invalid_action_output', retryable: false },
+        });
+        expect(operationIds.size).toBe(2);
+
+        const linkedOrganization = {
+            setupOperationId: 'original-organization-press', organizationId: 'org_original',
+        };
+        const homeBinding = { ...projection.binding, organization: linkedOrganization, entryDigest: permission.entryDigest };
+        const removalPath = '/v1/home/identity/connections/remove';
+        harness.answer(serverId, removalPath, { body: { outcome: 'removed' } });
+        await expect(client.execute('teams.identity.connections.remove', {
+            v: 1, teamId: null, connectionId, expectedRevision: 3,
+        }, { workosBinding: homeBinding, workosRemovalConnectionId: 'sso-selected' }))
+            .resolves.toEqual({ ok: true, value: { outcome: 'removed' } });
+        const removal = z.object({ brokerJob: BrokerJobV1Schema }).parse(harness.requestsFor(removalPath).at(-1)?.input).brokerJob;
+        expect(removal).toMatchObject({
+            input: { owner: { kind: 'home' }, ...linkedOrganization, connectionId: 'sso-selected' },
+            press: { request: { actionId: WORKOS_BROKER_ACTIONS.deleteConnection, entries: [{ entryDigest: permission.entryDigest }] } },
+        });
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, removal.press.signature,
+            createBrokerPressSigningInputV1(removal.press.request))).toBe(true);
+
+        const selectionPath = '/v1/home/identity/workos/connection/set';
+        const signInReturnUrl = `${serverUrl}/v1/oauth/company-provider/callback`;
+        harness.answer(serverId, selectionPath, { body: {
+            connection: {
+                v: 1, id: connectionId, teamId: null,
+                provider: { id: 'company-provider', kind: 'workos_sso', displayName: 'Acme' },
+                settings: { v: 1, kind: 'workos_sso' },
+                externalReference: { v: 1, kind: 'workos_sso', organizationId: 'org_original', connectionId: 'sso-selected' },
+                enabled: false, state: 'disabled', firstEnabledAt: null, revision: 3,
+                allowedActions: [], lastObservation: null, lastSuccessfulTest: null, createdAt: 1, updatedAt: 3,
+            },
+        } });
+        await expect(client.execute('teams.identity.workos.connection.set', {
+            v: 1, teamId: null, connectionId, expectedRevision: 2, workosConnectionId: 'sso-selected',
+        }, { workosBinding: { ...homeBinding, signInReturnUrl } })).resolves.toMatchObject({ ok: true, value: { connection: { revision: 3 } } });
+        const selected = z.object({ brokerJob: BrokerJobV1Schema }).parse(harness.requestsFor(selectionPath).at(-1)?.input).brokerJob;
+        expect(selected).toMatchObject({
+            input: { owner: { kind: 'home' }, ...linkedOrganization, connectionId: 'sso-selected' },
+            press: { request: { actionId: WORKOS_BROKER_ACTIONS.bindConnection, entries: [{ entryDigest: permission.entryDigest }] } },
+        });
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, selected.press.signature,
+            createBrokerPressSigningInputV1(selected.press.request))).toBe(true);
+        const signInEntry = trace.submitted;
+        const signInGrant = trace.granted;
+        if (!signInEntry || !signInGrant) throw new Error('Expected the signed sign-in enrollment and its scoped permission');
+        const signInBinding = { ...linkedOrganization, bindOperationId: selected.press.request.operationId,
+            operatorEntryDigest: permission.entryDigest, connectionId: 'sso-selected' };
+        expect(signInEntry.entry).toMatchObject({
+            owner: { kind: 'home' }, authenticationModeId: WORKOS_BROKER_SIGN_IN_MODE,
+            settings: {
+                signIn: { [WORKOS_BROKER_ACTIONS.signIn]: { binding: signInBinding, returnUrl: signInReturnUrl } },
+                operator: { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission),
+                    entryDigest: permission.entryDigest },
+            },
+        });
+        const signInEntryDigest = computeBrokerEntryDigestV1(signInEntry.entry);
+        expect(signInGrant.scopedPermission).toMatchObject({ entryDigest: signInEntryDigest,
+            actions: [WORKOS_BROKER_ACTIONS.signIn], owner: { kind: 'home' } });
+        expect(selected.input).toMatchObject({ signIn: { entryDigest: signInEntryDigest,
+            permissionId: signInGrant.scopedPermission.permissionId,
+            permissionDigest: computeBrokerPermissionDigestV1(signInGrant.scopedPermission), binding: signInBinding } });
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signInEntry.signature,
+            createBrokerEntrySigningInputV1(signInEntry.entry))).toBe(true);
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signInGrant.signature,
+            createBrokerPermissionSigningInputV1(signInGrant.scopedPermission))).toBe(true);
+
+        const teamId = 'team-workos-signed-selection';
+        const directoryPath = `/v1/teams/${teamId}/directory-sources`;
+        const directoryBinding = { ...homeBinding, owner: { kind: 'team' as const, teamId },
+            entryDigest: encodeBase64(new Uint8Array(32).fill(41), 'base64url') };
+        const directoryInput = { v: 1 as const, teamId, kind: 'workos_directory' as const,
+            displayName: 'Engineering', teamIdentityConnectionId: 'team-identity', workosDirectoryId: 'directory-selected' };
+        harness.answer(serverId, directoryPath, { body: {
+            v: 1, id: 'new-directory', teamId, kind: 'workos_directory', displayName: 'Engineering',
+            state: 'active', allowedActions: [], error: null,
+            sync: { mode: 'events_and_full', attempt: 'succeeded', freshness: 'fresh', lastAttemptAt: null,
+                lastSuccessAt: null, lastFullReconcileAt: null, nextScheduledAt: null },
+        } });
+        await expect(client.executeDirectory('teams.directory.sources.create', directoryInput, {
+            workosBinding: { ...directoryBinding, owner: { kind: 'team', teamId: 'another-team' } },
+        })).resolves.toMatchObject({ ok: false, failure: { code: 'workos_organization_link_required' } });
+        expect(harness.requestsFor(directoryPath)).toHaveLength(0);
+        await expect(client.executeDirectory('teams.directory.sources.create', directoryInput, { workosBinding: directoryBinding }))
+            .resolves.toMatchObject({ ok: true, value: { id: 'new-directory' } });
+        const selectedDirectory = z.object({ brokerJob: BrokerJobV1Schema })
+            .parse(harness.requestsFor(directoryPath).at(-1)?.input).brokerJob;
+        expect(selectedDirectory).toMatchObject({
+            input: { owner: directoryBinding.owner, ...linkedOrganization, directoryId: 'directory-selected' },
+            press: { request: { actionId: WORKOS_BROKER_ACTIONS.bindDirectory, entries: [{ entryDigest: directoryBinding.entryDigest }] } },
+        });
+        expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, selectedDirectory.press.signature,
+            createBrokerPressSigningInputV1(selectedDirectory.press.request))).toBe(true);
+
+        await expect(client.executeDirectory('teams.directory.sources.create', directoryInput, { workosBinding: homeBinding }))
+            .resolves.toMatchObject({ ok: true, value: { id: 'new-directory' } });
+        const sharedHomeDirectory = z.object({ brokerJob: BrokerJobV1Schema })
+            .parse(harness.requestsFor(directoryPath).at(-1)?.input).brokerJob;
+        expect(sharedHomeDirectory).toMatchObject({
+            input: { owner: { kind: 'home' }, ...linkedOrganization, directoryId: 'directory-selected' },
+            press: { request: { actionId: WORKOS_BROKER_ACTIONS.bindDirectory, entries: [{ entryDigest: permission.entryDigest }] } },
+        });
+
+        config.mockReturnValue({});
+        await expect(homeOperations.setHomeSettings({ scope, expectedRevision: settingsBefore.revision, currentSettings: settingsBefore,
+            values: { WORKOS_CLIENT_ID: clientId }, secrets: { WORKOS_API_KEY: { replace: apiKey } },
+        })).resolves.toMatchObject({ kind: 'failed', failure: { code: 'workos_platform_unavailable' } });
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+        expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(2);
+    } finally {
+        config.mockRestore();
+        browserStorage.restore();
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
+    }
+});

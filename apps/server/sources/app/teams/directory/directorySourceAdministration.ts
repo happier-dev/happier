@@ -1,3 +1,8 @@
+import { z } from 'zod/mini';
+import { WORKOS_BROKER_ACTIONS, type WorkosBrokerConnectionV1 } from '@happier-dev/protocol/teams';
+import { resolveWorkosBrokerConnection, submitWorkosBrokerLinkPress, submitWorkosBrokerStandingRead } from '@/app/integrations/workos/workosBrokerHome';
+import { readHomeConfigEnvInTx } from '@/app/home/settings/homeSettings';
+import type { WorkosDirectoryBrokerBinding } from '@/app/integrations/workos/workosDirectoryAdapter';
 import type {
     TeamDirectoryGroupPageV1,
     TeamDirectoryGroupsListInputV1,
@@ -32,6 +37,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveTeamWorkosConnectionRuntimeInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
 import {
+    readWorkosBrokerHomeConfiguration,
     resolveWorkosPlatformRequestPolicy,
     type WorkosPlatformConfigResolution,
     type WorkosPlatformRequestPolicy,
@@ -39,6 +45,7 @@ import {
 import { acquireTeamMutationLockInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import { authorizeTeamIdentityAdministrationInTx } from "../identity/teamIdentityAdministrationAuthority";
+import { readHomeWorkosOrganizationReferencesInTx } from "../identity/teamIdentityConnectionLifecycle";
 import { readHomeWorkosOrganizationIdsInTx, readWorkosOrganizationId } from "../identity/teamIdentityConnectionProjection";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { acquireExternalSourceAccountAdmissionInTx } from "../memberships/externalFacts";
@@ -77,6 +84,7 @@ type DirectorySourceSetupCursor =
 type WorkosSetupConnectionRuntime = Readonly<{
     connectionId: string;
     organizationId: string;
+    workosBroker?: WorkosBrokerConnectionV1;
     listDirectories: (input: Readonly<{
         organizationId: string;
         limit: number;
@@ -198,9 +206,14 @@ export async function listDirectorySourceSetupOptionsForActor(
             orderBy: [{ createdAt: "asc" }, { id: "asc" }],
             select: { id: true },
         }) : [];
+        const isBrokerSetup = connections.length > 0 && readWorkosBrokerHomeConfiguration(input.env)?.binding;
+        const homeWorkosOrganizations = isBrokerSetup ? await readHomeWorkosOrganizationReferencesInTx(tx) : undefined;
+        const homeAuthority = homeWorkosOrganizations?.length
+            ? await authorizeTeamIdentityAdministrationInTx(tx, { ...input, teamId: null }, "view") : undefined;
         return {
             ok: true as const,
-            value: { workosAllowed, githubAllowed, connections, home },
+            value: { workosAllowed, githubAllowed, connections, home, homeWorkosOrganizations,
+                canBindHome: homeAuthority?.ok === true && homeAuthority.canMutate },
         };
     });
     if (!preflight.ok) return preflight;
@@ -228,6 +241,7 @@ export async function listDirectorySourceSetupOptionsForActor(
                 teamId: input.teamId,
                 connectionId: connection.id,
                 purpose: "directory",
+                homeWorkosOrganizations: preflight.value.homeWorkosOrganizations,
                 requestPolicy: resolveWorkosPlatformRequestPolicy(),
             }, dependencies.resolveWorkosPlatform
                 ? { resolvePlatform: dependencies.resolveWorkosPlatform }
@@ -236,13 +250,27 @@ export async function listDirectorySourceSetupOptionsForActor(
             if (runtime.status !== "ready") return { ok: false, error: "directory_sync_unavailable" };
             const organizationId = runtime.connection.externalReference.organizationId;
             if (!runtimesByOrganization.has(organizationId)) {
-                runtimesByOrganization.set(organizationId, {
-                    connectionId: connection.id,
-                    organizationId,
-                    listDirectories: async (request) => (
-                        await runtime.platform.client.directorySync.listDirectories(request)
-                    ),
-                });
+                const platform = runtime.platform;
+                if (platform.mode === "broker") {
+                    const broker = runtime.directoryBroker;
+                    if (!broker) return { ok: false, error: "directory_sync_unavailable" };
+                    const binding = broker.binding;
+                    if (binding.permit.owner.kind === "home" && !preflight.value.canBindHome) continue;
+                    runtimesByOrganization.set(organizationId, {
+                        connectionId: connection.id, organizationId, workosBroker: broker.projection,
+                        listDirectories: async ({ limit, after }) => {
+                            const result = await submitWorkosBrokerStandingRead(input.env ?? process.env, binding,
+                                WORKOS_BROKER_ACTIONS.listDirectories, { limit, ...(after ? { after } : {}) });
+                            if (!result.ok) throw new Error(result.errorCode);
+                            return result.result;
+                        },
+                    });
+                } else {
+                    runtimesByOrganization.set(organizationId, {
+                        connectionId: connection.id, organizationId,
+                        listDirectories: request => platform.client.directorySync.listDirectories(request),
+                    });
+                }
             }
         }
         const workosRuntimes = [...runtimesByOrganization.values()];
@@ -292,6 +320,7 @@ export async function listDirectorySourceSetupOptionsForActor(
                         displayName: directory.name.trim(),
                         teamIdentityConnectionId: runtime.connectionId,
                         workosDirectoryId: directory.id,
+                        ...(runtime.workosBroker ? { workosBroker: runtime.workosBroker } : {}),
                     });
                 }
             }
@@ -408,7 +437,7 @@ const DEFAULT_PAGE_LIMIT = 50;
 type DirectoryAdministrationError =
     | TeamErrorCodeV1
     | TeamDirectorySafeErrorCodeV1
-    | Extract<TeamIdentityErrorCodeV1, "team_identity_not_allowed">;
+    | Extract<TeamIdentityErrorCodeV1, "team_identity_not_allowed" | "home_forbidden">;
 type DirectoryAdministrationResult<T> =
     | Readonly<{ ok: true; value: T }>
     | Readonly<{ ok: false; error: DirectoryAdministrationError }>;
@@ -445,13 +474,17 @@ type ProjectedSourceRow = Parameters<typeof projectTeamDirectorySourceSummary>[0
 
 /** The WorkOS setup connection is left out where the Home signs in with that organization: its page isn't the Team's to open. */
 async function projectSourcesInTx(tx: Tx, sources: readonly ProjectedSourceRow[], now?: Date): Promise<TeamDirectorySourceSummaryV1[]> {
-    const homeOrganizationIds = sources.some((source) => source.kind === "workos_directory")
-        ? await readHomeWorkosOrganizationIdsInTx(tx)
-        : new Set<string>();
+    const hasWorkosSources = sources.some((source) => source.kind === "workos_directory");
+    const homeOrganizationIds = hasWorkosSources ? await readHomeWorkosOrganizationIdsInTx(tx) : new Set<string>();
+    const env = hasWorkosSources && readWorkosBrokerHomeConfiguration(process.env)
+        ? await readHomeConfigEnvInTx(tx) : undefined;
     return sources.map((source) => {
         const organizationId = readWorkosOrganizationId(source.identityConnection?.externalReference);
         const usesHomeOrganization = organizationId !== null && homeOrganizationIds.has(organizationId);
-        return projectTeamDirectorySourceSummary({ source: usesHomeOrganization ? { ...source, teamIdentityConnectionId: null } : source, now });
+        const summary = projectTeamDirectorySourceSummary({ source: usesHomeOrganization ? { ...source, teamIdentityConnectionId: null } : source, now });
+        const workosBroker = env && source.kind === "workos_directory" && !usesHomeOrganization
+            ? resolveWorkosBrokerConnection(env, source.teamId, source.identityConnection?.externalReference)?.projection : undefined;
+        return workosBroker ? { ...summary, workosBroker } : summary;
     });
 }
 
@@ -796,11 +829,52 @@ export async function listDirectoryGroupsForActor(
 export async function createDirectorySourceForActor(
     input: TeamDirectorySourceCreateInputV1 & Partial<TeamOperationAuthenticationContext> & Readonly<{ actorAccountId: string; now?: Date }>,
 ): Promise<DirectoryAdministrationResult<TeamDirectorySourceSummaryV1>> {
+    const env = input.env ?? process.env;
+    let brokerBinding: WorkosDirectoryBrokerBinding | undefined;
+    if (input.kind === "workos_directory" && readWorkosBrokerHomeConfiguration(env)) {
+        const admitted = await inTx(async tx => {
+            const authority = await authorizeDirectoryAdministrationInTx(tx, input);
+            if (!authority.ok) return authority;
+            if (!await isDirectorySourceKindAllowedInTx(tx, input.kind)) {
+                return { ok: false, error: "directory_source_identity_mismatch" } as const;
+            }
+            const runtime = await resolveTeamWorkosConnectionRuntimeInTx(tx, {
+                env, teamId: input.teamId, connectionId: input.teamIdentityConnectionId, purpose: "directory",
+            });
+            if (runtime.status !== "ready" || runtime.platform.mode !== "broker") {
+                return { ok: false, error: "directory_sync_unavailable" } as const;
+            }
+            const binding = runtime.directoryBroker?.binding;
+            if (!binding) return { ok: false, error: "directory_sync_unavailable" } as const;
+            if (binding.permit.owner.kind === "home") {
+                const home = await authorizeTeamIdentityAdministrationInTx(tx, { ...input, teamId: null });
+                if (!home.ok) return home;
+            }
+            return { ok: true, value: binding } as const;
+        }, { isolationLevel: "ReadCommitted" });
+        if (!admitted.ok) return admitted;
+        const { permit, organization } = admitted.value;
+        const outcome = await submitWorkosBrokerLinkPress(env, admitted.value, input.actorAccountId,
+            WORKOS_BROKER_ACTIONS.bindDirectory, { directoryId: input.workosDirectoryId }, input.brokerJob);
+        if (!outcome || !input.brokerJob) return { ok: false, error: "directory_source_identity_mismatch" };
+        if (!outcome.ok) return { ok: false, error: outcome.errorCode === "workos_organization_link_required"
+            ? "directory_source_identity_mismatch" : "directory_sync_unavailable" };
+        const proof = z.strictObject({
+            kind: z.literal("workos-directory"), entryDigest: z.literal(permit.entryDigest),
+            organizationId: z.literal(organization.organizationId), directoryId: z.literal(input.workosDirectoryId),
+        }).safeParse(outcome.result);
+        if (!proof.success) return { ok: false, error: "directory_source_identity_mismatch" };
+        const { v: _version, ...permission } = permit;
+        brokerBinding = {
+            permission,
+            link: { bindOperationId: input.brokerJob.press.request.operationId, organizationId: organization.organizationId, directoryId: input.workosDirectoryId },
+        };
+    }
     const result = await inTx(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input);
         if (!authorized.ok) return authorized;
         const created = await createDirectorySourceInTx(tx, input.kind === "workos_directory"
-            ? { ...input, now: input.now }
+            ? { ...input, now: input.now, broker: brokerBinding ? { binding: brokerBinding, env } : undefined }
             : input);
         if (!created.ok) {
             return { ok: false, error: "directory_source_identity_mismatch" } as const;

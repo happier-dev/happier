@@ -1,3 +1,4 @@
+import { createWorkosHostedBrokerContribution } from '@/app/integrations/workos/workosHostedBroker';
 import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -204,7 +205,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                     ?? rentalAdministration(job, request, reply, fetchProvider)
                     ?? rentals.press(job, request, reply, fetchProvider),
                 runBuiltInScheduled: rentals.scheduled,
-                hostedContributions: settings.hostedContributions ?? [] });
+                hostedContributions: [createWorkosHostedBrokerContribution(), ...(settings.hostedContributions ?? [])],
+            });
         }
         const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
         registerPrivateProvisionBrokerRoutes(app, { ...settings, store: provisionStore, authenticatedHome });

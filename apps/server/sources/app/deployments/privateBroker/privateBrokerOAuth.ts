@@ -15,6 +15,7 @@ import {
     BrokerSignInBindingV1Schema, BrokerSignInCompletedV1Schema, BrokerSignInOutcomeV1Schema, BrokerSignInStartedV1Schema,
     formatBrokerSignInReturnV1, type BrokerSignInOutcomeV1, type BrokerSignInReadV1, type BrokerSignInStartV1,
 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import type { BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { parseOauthAuthorizationResponse } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -53,6 +54,11 @@ type SignInOptions = OAuthOptions & Readonly<{
     binding: JsonValue;
     credentialValues: Values;
     configurationSecrets: Values;
+    entryDigest: string;
+    readRetainedResult(operationId: string): Promise<unknown>;
+    openHomeCredential(reference: BrokerPermissionRefV1 & Readonly<{ entryDigest: string }>): Promise<{
+        authenticationModeId: string; settings: BrokerScopedEntryHeaderV1['settings']; credentialValues: Values;
+    } | null>;
 }>;
 export type HostedBrokerSignIn = Readonly<{
     actionId: BrokerSignInStartV1['actionId'];
@@ -95,6 +101,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
     readContribution: (entry: Pick<BrokerEntryV1, 'ref' | 'authenticationModeId'>) => Promise<HostedBrokerOAuth | undefined>;
     matchesCredentialMode: (scope: BrokerScopedEntryHeaderV1, completed: boolean) => boolean;
     readSignIn: (actionId: BrokerSignInStartV1['actionId']) => Promise<HostedBrokerSignIn | undefined>;
+    readRetainedResult(operationId: string): Promise<unknown>;
 }> & BrokerEntryKeyring) {
     const { callbackUrl: baseUrl, appCallbackUrl, key, http, readContribution } = settings;
     if (!readBrokerOAuthCallbackV1(baseUrl) || !readBrokerOAuthAppCallbackV1(appCallbackUrl)) {
@@ -106,11 +113,10 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         const { entryDigest, owner, homeId, brokerId } = admission;
         const permission = await admitPrivateBrokerScopedPermission(store, { ...admission, ...admission.permission });
         if (!permission.ok) return;
-        const [row] = await store.readEntries([entryDigest]);
-        if (!row || row.entry_digest !== entryDigest || row.withdrawn || !row.scope.owner || !row.envelope
-            || !settings.matchesCredentialMode(row.scope, row.oauth_completed === true)
+        const row = permission.entry;
+        if (!row.scope.owner || !row.envelope || !settings.matchesCredentialMode(row.scope, row.oauth_completed === true)
             || row.scope.homeId !== homeId || row.scope.brokerId !== brokerId || !sameBrokerOwnerV1(owner, row.scope.owner)) return;
-        return { scope: row.scope, envelope: row.envelope };
+        return { scope: row.scope, envelope: row.envelope, entryDigest };
     }
 
     async function openSignInMode(
@@ -119,6 +125,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
     ) {
         const { scope } = entry;
         if (!('service' in scope.ref) || parseQualifiedPluginActionId(actionId)?.pluginId !== scope.ref.service.pluginId) return;
+        const { service } = scope.ref;
         const mode = await settings.readSignIn(actionId);
         if (!mode || !Object.hasOwn(mode.authenticationModeIds, scope.ref.service.localId)
             || !mode.authenticationModeIds[scope.ref.service.localId]?.includes(scope.authenticationModeId)) return;
@@ -127,6 +134,20 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         const options: SignInOptions = {
             binding, destination: scope.destination, configurationValues: scope.settings,
             credentialValues: credentials.credentialValues, configurationSecrets: credentials.configurationValues, http, signal,
+            entryDigest: entry.entryDigest,
+            readRetainedResult: settings.readRetainedResult,
+            async openHomeCredential(reference) {
+                const admitted = await admitPrivateBrokerScopedPermission(store, {
+                    ...reference, homeId: scope.homeId, brokerId: scope.brokerId, owner: { kind: 'home' }, actionId,
+                });
+                if (!admitted.ok) return null;
+                const operator = admitted.entry;
+                const { ref, authenticationModeId, settings: operatorSettings } = operator.scope;
+                if (!operator.envelope || !('service' in ref) || ref.service.pluginId !== service.pluginId
+                    || ref.service.localId !== service.localId) return null;
+                const secret = await openBrokerStoredEntrySecret(settings, operator.scope, operator.envelope, brokerEntrySecret);
+                return secret ? { authenticationModeId, settings: operatorSettings, credentialValues: secret.credentialValues } : null;
+            },
         };
         return { mode, options };
     }
@@ -278,9 +299,10 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
             const staged = await sealBrokerEntrySecret(key, attemptContext(entryDigest, stateDigest), {
                 answerKey: supplied.answerKey, verifier: pkce.verifier, attemptCredentials: result.attemptCredentials,
             });
-            if (!await store.beginEntryOAuth(scope, entryDigest, { stateDigest, sealed: JSON.stringify(staged), expiresAt: Date.now() + lifetime }, signature)) {
-                return readBrokerOAuthEntry(store, entryDigest);
-            }
+            const started = await store.beginEntryOAuth(scope, entryDigest,
+                { stateDigest, sealed: JSON.stringify(staged), expiresAt: Date.now() + lifetime }, signature);
+            if (!started) return readBrokerOAuthEntry(store, entryDigest);
+            if (!started.ok) return brokerFailure(started.code);
             return sealBrokerOAuthAnswerV1(answerKey, entryDigest, {
                 status: 'awaitingOAuth', authorizationUrl: result.authorizationUrl, ...(result.form ? { form: result.form } : {}),
             }, randomBytes);
@@ -308,6 +330,7 @@ export async function readBrokerOAuthEntry(
     const now = Date.now();
     const returnDigest = activation && computeBrokerOAuthReturnDigestV1(activation.returnValue);
     const activated = activation && returnDigest && await store.activateEntryOAuth(activation.scope, entryDigest, returnDigest, now);
+    if (typeof activated === 'object') return brokerFailure(activated.code);
     if (activated) await onActivated?.();
     const attempt = await store.readEntryOAuth(entryDigest);
     if (!attempt) return brokerFailure('oauth_state_unavailable');

@@ -22,6 +22,7 @@ import {
     HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntryEnrollmentV1Schema,
     BrokerEntryWithdrawalV1Schema,
+    BrokerScopedOwnerV1Schema,
     type BrokerScopedAddressV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
@@ -39,6 +40,8 @@ import { z } from 'zod/mini';
 import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '@/app/api/types';
 import { isBrokerSavedSecretWithdrawalV1 } from '@happier-dev/protocol/broker/brokerSavedSecretWithdrawalV1';
+import { isWorkosBrokerAdministrationAction, WORKOS_BROKER_ACTIONS, WorkosBrokerPlatformBindingV1Schema } from '@happier-dev/protocol/teams';
+import { publishWorkosBrokerPlatformBindingInTx } from '@/app/home/settings/homeSettings';
 import { authorizeTeamIdentityAdministrationInTx } from '@/app/teams/identity/teamIdentityAdministrationAuthority';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -66,7 +69,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         body: TBody;
         answer: TAnswer;
         accountId?: (body: z.output<TBody>) => string | undefined;
-        project?: (body: z.output<TBody>, response: { status: number; body: unknown }) => Promise<{ status: number; body: unknown }>;
+        project?: (body: z.output<TBody>, response: { status: number; body: unknown }, actorAccountId: string) => Promise<{ status: number; body: unknown }>;
         admit?: (body: z.output<TBody>, request: FastifyRequest) =>
             Promise<{ status: 403 | 503; body: ReturnType<typeof brokerFailure> } | undefined>;
     },
@@ -98,7 +101,7 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
             route.privatePath, body, route.answer, signal,
         );
         if (response.cacheControl) reply.header('Cache-Control', response.cacheControl);
-        const projected = route.project ? await route.project(body, response) : response;
+        const projected = route.project ? await route.project(body, response, request.userId) : response;
         return reply.code(projected.status).send(projected.body);
     });
 }
@@ -200,7 +203,8 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         answer: z.union([BrokerEntrySuccessV1Schema, BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema]),
         accountId: body => 'entry' in body && 'accountId' in body.entry ? body.entry.accountId : undefined,
         admit: async (body, request) => {
-            const failure = 'pin' in body ? await admitScopedBrokerOwner(body.pin, request)
+            const failure = 'read' in body ? await admitScopedBrokerOwner(body.read, request)
+                : 'pin' in body ? await admitScopedBrokerOwner(body.pin, request)
                 : 'owner' in body.entry ? await admitScopedBrokerOwner(body.entry, request, body.entry.ownerSigningPublicKey)
                     : await admitHomeChannelAppInstallation({ ...body, entry: body.entry });
             if (failure) return { status: 403, body: failure };
@@ -221,8 +225,16 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
                 const { actionId } = body.occurrence;
                 return actionId === publishActionId || actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? refused : undefined;
             }
-            const { actionId, schedulePermission } = body.press.request;
+            const { actionId, schedulePermission, homeId } = body.press.request;
             if (schedulePermission) return refused;
+            if (isWorkosBrokerAdministrationAction(actionId)) {
+                if ('sealedInput' in body) return { status: 403, body: brokerUnavailable() };
+                const input = z.object({ owner: BrokerScopedOwnerV1Schema }).safeParse(body.input);
+                if (!input.success) return { status: 403, body: brokerUnavailable() };
+                const failure = await admitScopedBrokerOwner({ homeId, owner: input.data.owner }, request);
+                if (failure) return { status: 403, body: failure };
+                return;
+            }
             if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || isDurableBrokerDeploymentAction(actionId)
                 || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
                 || actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
@@ -244,7 +256,19 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
             const refusal = await admitHomeBrokerRental(body);
             return refusal ? { status: 403, body: refusal } : undefined;
         },
-        project: (body, response) => 'press' in body && !('sealedInput' in body) ? projectHomeBrokerRentalControl(body, response) : Promise.resolve(response),
+        project: async (body, response) => {
+            if (!('press' in body) || 'sealedInput' in body) return response;
+            if (body.press.request.actionId !== WORKOS_BROKER_ACTIONS.connectPlatform) return projectHomeBrokerRentalControl(body, response);
+            if (response.status !== 200) return response;
+            const envelope = BrokerJobSuccessV1Schema.safeParse(response.body);
+            const binding = WorkosBrokerPlatformBindingV1Schema.safeParse(envelope.success ? envelope.data.result : undefined);
+            if (!binding.success) return { status: 503, body: brokerUnavailable() };
+            const status = await inTx(tx => publishWorkosBrokerPlatformBindingInTx(tx, body.press.request.requester.accountId, { binding: binding.data }));
+            if (status === 'applied') return response;
+            return { status: status === 'forbidden' ? 403 : 409, body: brokerFailure(
+                status === 'forbidden' ? 'broker_signer_unavailable' : 'revision_conflict',
+            ) };
+        },
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_PERMISSIONS_PATH_V1,
@@ -277,6 +301,13 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
                 const failure = await admitScopedBrokerOwner(body, request);
                 if (failure) return { status: 403, body: failure };
             }
+        },
+        async project(body, response, actorAccountId) {
+            if (!('owner' in body) || body.owner.kind !== 'home' || response.status !== 200) return response;
+            const status = await inTx(tx => publishWorkosBrokerPlatformBindingInTx(tx, actorAccountId, { withdrawn: body }));
+            return status === 'applied' ? response : { status: status === 'forbidden' ? 403 : 409, body: brokerFailure(
+                status === 'forbidden' ? 'broker_signer_unavailable' : 'revision_conflict',
+            ) };
         },
     });
 }

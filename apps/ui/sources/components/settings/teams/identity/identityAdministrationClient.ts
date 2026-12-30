@@ -27,13 +27,14 @@ import {
     TeamIdentityConnectionMutationResultV1Schema,
     TeamIdentityConnectionSettingsUpdateInputV1Schema,
     TeamIdentityConnectionRefInputV1Schema,
+    TeamIdentityConnectionRemoveInputV1Schema,
     TeamIdentityConnectionRemoveResultV1Schema,
     TeamIdentityConnectionTestConsumeInputV1Schema,
     TeamIdentityConnectionTestConsumeResultV1Schema,
     TeamIdentityConnectionTestStartInputV1Schema,
     TeamIdentityConnectionTestStartResultV1Schema,
     TeamIdentityWorkosAdminPortalLinkCreateInputV1Schema,
-    TeamIdentityWorkosAdminPortalLinkCreateResultV1Schema,
+    type WorkosBrokerConnectionV1,
     TeamIdentityWorkosConnectionSetInputV1Schema,
     TeamIdentityWorkosConnectionCreateInputV1Schema,
     TeamIdentityWorkosConnectionCreateResultV1Schema,
@@ -42,15 +43,16 @@ import {
     TeamDirectorySourceRemovalPreflightV1Schema,
     TeamIdentityConnectionRemovalPreflightV1Schema,
 } from '@happier-dev/protocol/teams';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { homeDomainActionInputSchemaV1, homeDomainActionOutputSchemaV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import type { TeamIdentityActionIdV1 } from '@happier-dev/protocol/teams/identity/actionIds';
 import type { HomeIdentityActionIdV1, HomeIdentityConnectionListResultV1 } from '@happier-dev/protocol/home';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { prepareWorkosBrokerLinkPress, prepareWorkosBrokerPortal, type WorkosBrokerLinkSelection } from '@/sync/ops/workos/workosBrokerAdministration';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { resolveApprovalSettledReadFailure, resolveIdentityAdministrationFailureRetryable } from '@/components/settings/identity/identityAdministrationFailure';
 import {
@@ -66,7 +68,7 @@ type TeamIdentityActionInputMap = Readonly<{
     'teams.identity.connections.enable': z.infer<typeof TeamIdentityConnectionRefInputV1Schema>;
     'teams.identity.connections.disable': z.infer<typeof TeamIdentityConnectionRefInputV1Schema>;
     'teams.identity.connections.remove.preview': z.infer<typeof TeamIdentityConnectionRefInputV1Schema>;
-    'teams.identity.connections.remove': z.infer<typeof TeamIdentityConnectionRefInputV1Schema>;
+    'teams.identity.connections.remove': z.infer<typeof TeamIdentityConnectionRemoveInputV1Schema>;
     'teams.identity.connections.test.start': z.infer<typeof TeamIdentityConnectionTestStartInputV1Schema>;
     'teams.identity.connections.test.consume': z.infer<typeof TeamIdentityConnectionTestConsumeInputV1Schema>;
     'teams.identity.workos.adminPortalLink.create': z.infer<typeof TeamIdentityWorkosAdminPortalLinkCreateInputV1Schema>;
@@ -85,7 +87,7 @@ type TeamIdentityActionOutputMap = Readonly<{
     'teams.identity.connections.remove': z.infer<typeof TeamIdentityConnectionRemoveResultV1Schema>;
     'teams.identity.connections.test.start': z.infer<typeof TeamIdentityConnectionTestStartResultV1Schema>;
     'teams.identity.connections.test.consume': z.infer<typeof TeamIdentityConnectionTestConsumeResultV1Schema>;
-    'teams.identity.workos.adminPortalLink.create': z.infer<typeof TeamIdentityWorkosAdminPortalLinkCreateResultV1Schema>;
+    'teams.identity.workos.adminPortalLink.create': Readonly<{ url: string }>;
     'teams.identity.workos.connection.create': z.infer<typeof TeamIdentityWorkosConnectionCreateResultV1Schema>;
     'teams.identity.workos.reconcile': z.infer<typeof TeamIdentityWorkosReconcileResultV1Schema>;
     'teams.identity.workos.connection.set': z.infer<typeof TeamIdentityConnectionMutationResultV1Schema>;
@@ -155,6 +157,8 @@ export type TeamExternalGroupBindingActionOutput<TActionId extends TeamExternalG
 
 export type IdentityAdministrationExecuteOptions<TValue> = Readonly<{
     signal?: AbortSignal;
+    workosBinding?: WorkosBrokerConnectionV1;
+    workosRemovalConnectionId?: string;
     onApprovalSucceeded?: (value: TValue) => void | Promise<void>;
     onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
 }>;
@@ -184,6 +188,14 @@ export type IdentityAdministrationActionResult<TValue> =
 
 export type IdentityAdministrationReadResult<TValue> = Exclude<IdentityAdministrationActionResult<TValue>, { approvalPending: true }>;
 
+function workosPreparationFailure(error: unknown, signal?: AbortSignal) {
+    const failure = parseActionExecuteFailure(error);
+    if (!failure && !signal?.aborted) throw error;
+    const domainFailure = homeDomainFailureFromActionFailure(failure ?? { errorCode: 'aborted' });
+    const code = homeDomainFailureCode(domainFailure);
+    return { ok: false as const, failure: { code, domainFailure, retryable: resolveIdentityAdministrationFailureRetryable(domainFailure, code) } };
+}
+
 /**
  * Keep a mounted read's ordinary Promise pending while its existing approval
  * continuation owns the result. The read executes once; cancellation releases
@@ -210,6 +222,11 @@ export type IdentityAdministrationClient = Readonly<{
         input: TeamIdentityActionInput<TActionId>,
         options?: IdentityAdministrationExecuteOptions<TeamIdentityActionOutput<TActionId>>,
     ) => Promise<IdentityAdministrationActionResult<TeamIdentityActionOutput<TActionId>>>;
+    executeWorkosAdminPortal: (
+        input: TeamIdentityActionInput<'teams.identity.workos.adminPortalLink.create'>,
+        projection: Readonly<{ binding?: WorkosBrokerConnectionV1; displayName: string }>,
+        options?: IdentityAdministrationExecuteOptions<Readonly<{ url: string }>>,
+    ) => Promise<IdentityAdministrationActionResult<Readonly<{ url: string }>>>;
     executeDirectory: <TActionId extends TeamDirectoryActionIdV1>(
         actionId: TActionId,
         input: TeamDirectoryActionInputMap[TActionId],
@@ -235,6 +252,7 @@ export function createIdentityAdministrationClient(
             onSucceeded?: (value: TValue) => void | Promise<void>;
             onFailed?: (code: string, failure?: ActionExecuteFailure) => void;
         }>,
+        projectOutput?: (value: unknown) => TValue | null,
     ): Promise<IdentityAdministrationActionResult<TValue>> => {
         const parsedInput = homeDomainActionInputSchemaV1(actionId).safeParse(input);
         if (!parsedInput.success) {
@@ -267,7 +285,12 @@ export function createIdentityAdministrationClient(
                 scope,
                 expectedInput: parsedInput.data,
                 ...(signal ? { signal } : {}),
-                onSucceeded: async (value) => await approval?.onSucceeded?.(value),
+                onSucceeded: async (value) => {
+                    if (!projectOutput) return await approval?.onSucceeded?.(value);
+                    const projected = projectOutput(value);
+                    if (projected === null) return approval?.onFailed?.('invalid_action_output');
+                    await approval?.onSucceeded?.(projected);
+                },
                 onFailed: (code, failure) => approval?.onFailed?.(code, failure),
             });
             options?.onApprovalPending?.(continuation);
@@ -283,34 +306,101 @@ export function createIdentityAdministrationClient(
         if (!parsedOutput.success) {
             return { ok: false, failure: { code: 'invalid_action_output', retryable: false } };
         }
-        return { ok: true, value: parsedOutput.data as TValue };
+        if (!projectOutput) return { ok: true, value: parsedOutput.data as TValue };
+        const value = projectOutput(parsedOutput.data);
+        return value === null
+            ? { ok: false, failure: { code: 'invalid_action_output', retryable: false } }
+            : { ok: true, value };
+    };
+    const executeWithWorkosLink = async <TValue>(
+        actionId: HomeDomainActionIdV1,
+        input: object,
+        teamId: string | null,
+        selection: WorkosBrokerLinkSelection | undefined,
+        execution?: IdentityAdministrationExecuteOptions<TValue>,
+    ) => {
+        if (selection && execution?.workosBinding) {
+            try {
+                const brokerJob = await prepareWorkosBrokerLinkPress({ scope, teamId, binding: execution.workosBinding,
+                    selection, signal: execution.signal });
+                input = { ...input, brokerJob };
+            } catch (error) {
+                return workosPreparationFailure(error, execution.signal);
+            }
+        }
+        return executeDeclared(actionId, input, execution?.signal, approvalCallbacks(execution));
     };
     return Object.freeze({
+        executeWorkosAdminPortal: async (
+            input: TeamIdentityActionInput<'teams.identity.workos.adminPortalLink.create'>,
+            projection: Readonly<{ binding?: WorkosBrokerConnectionV1; displayName: string }>,
+            execution?: IdentityAdministrationExecuteOptions<Readonly<{ url: string }>>,
+        ): Promise<IdentityAdministrationActionResult<Readonly<{ url: string }>>> => {
+            const { teamId, ...homeInput } = input;
+            const actionId = identityAdministrationActionId('teams.identity.workos.adminPortalLink.create', teamId);
+            const portalInput = teamId === null ? homeInput : input;
+            if (!projection.binding) {
+                return executeDeclared(actionId, portalInput, execution?.signal, approvalCallbacks(execution));
+            }
+
+            try {
+                const attempt = await prepareWorkosBrokerPortal({ scope, teamId, connectionId: input.connectionId,
+                    intent: input.intent, directorySourceId: input.directorySourceId, displayName: projection.displayName,
+                    binding: projection.binding, signal: execution?.signal });
+                let awaitingApproval = false;
+                try {
+                    const result = await executeDeclared(actionId, { ...portalInput, brokerJob: attempt.job }, execution?.signal, {
+                        onSucceeded: execution?.onApprovalSucceeded,
+                        onFailed: (code, failure) => {
+                            attempt.close();
+                            execution?.onApprovalFailed?.(code, failure);
+                        },
+                    }, value => {
+                        try {
+                            if (!value || typeof value !== 'object' || !('sealedAnswer' in value)
+                                || typeof value.sealedAnswer !== 'string') return null;
+                            return attempt.open(value.sealedAnswer);
+                        } finally {
+                            attempt.close();
+                        }
+                    });
+                    awaitingApproval = 'approvalPending' in result && Boolean(options?.onApprovalPending && execution?.onApprovalSucceeded);
+                    return result;
+                } finally {
+                    if (!awaitingApproval) attempt.close();
+                }
+            } catch (error) {
+                return workosPreparationFailure(error, execution?.signal);
+            }
+        },
         execute: async <TActionId extends TeamIdentityActionIdV1>(
             actionId: TActionId,
             input: TeamIdentityActionInput<TActionId>,
             options?: IdentityAdministrationExecuteOptions<TeamIdentityActionOutput<TActionId>>,
         ): Promise<IdentityAdministrationActionResult<TeamIdentityActionOutput<TActionId>>> => {
             const { teamId, ...homeInput } = input;
-            return await executeDeclared<TeamIdentityActionOutput<TActionId>>(
-                identityAdministrationActionId(actionId, teamId),
-                teamId === null ? homeInput : input,
-                options?.signal,
-                approvalCallbacks(options),
-            );
+            let selection: WorkosBrokerLinkSelection | undefined;
+            if (actionId === 'teams.identity.workos.connection.set' && 'workosConnectionId' in input
+                && typeof input.workosConnectionId === 'string') {
+                selection = { action: 'bindConnection', connectionId: input.workosConnectionId };
+            }
+            if (actionId === 'teams.identity.connections.remove' && options?.workosRemovalConnectionId) {
+                selection = { action: 'deleteConnection', connectionId: options.workosRemovalConnectionId };
+            }
+            return executeWithWorkosLink(identityAdministrationActionId(actionId, teamId), teamId === null ? homeInput : input,
+                teamId, selection, options);
         },
         executeDirectory: async <TActionId extends TeamDirectoryActionIdV1>(
             actionId: TActionId,
             input: TeamDirectoryActionInputMap[TActionId],
             options?: IdentityAdministrationExecuteOptions<TeamDirectoryActionOutputMap[TActionId]>,
-        ): Promise<IdentityAdministrationActionResult<TeamDirectoryActionOutputMap[TActionId]>> => (
-            await executeDeclared<TeamDirectoryActionOutputMap[TActionId]>(
-                actionId,
-                input,
-                options?.signal,
-                approvalCallbacks(options),
-            )
-        ),
+        ): Promise<IdentityAdministrationActionResult<TeamDirectoryActionOutputMap[TActionId]>> => {
+            const selection: WorkosBrokerLinkSelection | undefined = actionId === 'teams.directory.sources.create'
+                && 'workosDirectoryId' in input && typeof input.workosDirectoryId === 'string'
+                ? { action: 'bindDirectory', directoryId: input.workosDirectoryId }
+                : undefined;
+            return executeWithWorkosLink(actionId, input, input.teamId, selection, options);
+        },
         executeExternalGroupBinding: async <TActionId extends TeamExternalGroupBindingActionIdV1>(
             actionId: TActionId,
             input: TeamExternalGroupBindingActionInputMap[TActionId],

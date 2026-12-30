@@ -249,6 +249,14 @@ changes apply after the server restarts; the page shows the same **Restart now**
 banner as **Home settings**, counting every pending change on the Home. Admins
 see the rows as facts; only owners change them.
 
+> **0.3 development.** On a Home with a Private Broker, the Broker-backed WorkOS
+> setup uses the same **WorkOS** form. The Broker holds the sealed API key and the
+> Home keeps the public client ID, readiness and exact binding references. The
+> restart and environment rules above describe WorkOS on a standalone Home.
+> Choose **Use connection** to sign the exact WorkOS link before running **Test sign-in**
+> or turning it on.
+> See [WorkOS setup and administration](/self-hosting/auth-enterprise-identity#workos).
+
 These credentials are the Home's; supplying them alone does not connect anyone's
 company account.
 
@@ -259,9 +267,9 @@ company account.
 
 In **Sign-in providers → Company sign-in**, an owner adds a company Home sign-in
 connection through WorkOS. The connection uses the same setup as a Team connection:
-open the **Admin Portal**, choose the exact SSO connection, **Test sign-in**, then
-turn it on. Test sign-in checks the connection without creating or linking an
-account. If the platform credentials are missing, follow the link to **WorkOS**
+open the **Admin Portal** and choose the exact SSO connection. On a standalone Home,
+use **Test sign-in**, then turn it on. Test sign-in checks the connection without
+creating or linking an account. If the platform credentials are missing, follow the link to **WorkOS**
 in **Sign-in platforms** first.
 
 Members see the company's name when signing in. A verified company domain can

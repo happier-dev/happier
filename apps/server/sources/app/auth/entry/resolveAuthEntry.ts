@@ -48,7 +48,10 @@ import type { JoinScreenHomeIdentity } from '@/app/teams/invitations/invitationS
 import { readNativeAuthOneTimeOperation } from '@/app/auth/email/nativeAuthOneTimeOperations';
 import { resolvePublicSignupProvisioningActionMode } from '@/app/integrations/publicUrl/publicSignupProvisioningPolicy';
 import { createWorkosAdministrationAdapter } from '@/app/integrations/workos/workosAdministrationAdapter';
-import { resolveWorkosPlatformConfig } from '@/app/integrations/workos/workosPlatform';
+import { readWorkosBrokerHomeConfiguration, resolveWorkosPlatformConfig } from '@/app/integrations/workos/workosPlatform';
+import { resolveWorkosBrokerConnection, submitWorkosBrokerStandingRead } from '@/app/integrations/workos/workosBrokerHome';
+import { WORKOS_BROKER_ACTIONS } from '@happier-dev/protocol/teams';
+import { z } from 'zod/mini';
 import type { Tx } from '@/storage/inTx';
 
 import {
@@ -399,17 +402,26 @@ async function resolveHomeCompanyChoicesByEmail(
                 && connection.externalReference.connectionId !== null
                 && publishedIds.has(connection.providerInstanceId)));
     if (connections.length === 0) return { status: 'unavailable' };
-    const platform = resolveWorkosPlatformConfig(request.env);
-    if (!platform.available) return { status: 'unavailable' };
-    const adapter = createWorkosAdministrationAdapter(platform.client);
     try {
-        const uniqueOrganizationIds = [...new Set(connections.flatMap((connection) => (
-            connection.externalReference.kind === 'workos_sso' && connection.externalReference.organizationId !== null
-                ? [connection.externalReference.organizationId]
-                : []
-        )))];
-        const domainsByOrganizationId = new Map(await Promise.all(uniqueOrganizationIds.map(async (organizationId) => (
-            [organizationId, await adapter.getVerifiedOrganizationDomains(organizationId)] as const
+        const organizations = new Map(connections.flatMap(({ externalReference }) =>
+            externalReference.kind === 'workos_sso' && externalReference.organizationId !== null
+                ? [[externalReference.organizationId, externalReference] as const] : []));
+        const broker = readWorkosBrokerHomeConfiguration(request.env);
+        const readDomains = broker ? async (organizationId: string) => {
+            const binding = resolveWorkosBrokerConnection(request.env, null, organizations.get(organizationId))?.binding;
+            if (!binding) throw new Error('workos_platform_unavailable');
+            const outcome = await submitWorkosBrokerStandingRead(request.env, binding, WORKOS_BROKER_ACTIONS.readHomeDomains);
+            if (!outcome.ok) throw new Error(outcome.errorCode);
+            return z.strictObject({ domains: z.array(z.string()) }).parse(outcome.result).domains;
+        } : (() => {
+            const platform = resolveWorkosPlatformConfig(request.env);
+            if (!platform.available) return null;
+            const adapter = createWorkosAdministrationAdapter(platform.client);
+            return (organizationId: string) => adapter.getVerifiedOrganizationDomains(organizationId);
+        })();
+        if (!readDomains) return { status: 'unavailable' };
+        const domainsByOrganizationId = new Map(await Promise.all(Array.from(organizations.keys(), async organizationId => (
+            [organizationId, await readDomains(organizationId)] as const
         ))));
         const matches = connections.filter((connection) => (
             connection.externalReference.kind === 'workos_sso'

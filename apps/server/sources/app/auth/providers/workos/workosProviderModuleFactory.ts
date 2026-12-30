@@ -7,6 +7,8 @@ import { prepareIdentityLink, unlinkIdentity } from "@/app/auth/providers/accoun
 import { bindDirectoryProvisionedIdentitiesInTx, type DirectoryProvisionedIdentityMatch } from "@/app/teams/directory/provisionedIdentityBinding";
 import { inTx } from "@/storage/inTx";
 import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships/sessionAccessEffects";
+import { readHomeBrokerSignIn, startHomeBrokerSignIn } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
+import type { WorkosBrokerSignInRuntime } from "./teamWorkosConnectionRuntime";
 import type { WorkosPlatformConfigResolution } from "@/app/integrations/workos/workosPlatform";
 
 import {
@@ -22,7 +24,6 @@ export type WorkosProviderModuleInput = Readonly<{
     enabled: boolean;
     redirectUrl: string;
     externalReference: Readonly<WorkosTeamExternalReferenceV1>;
-    platform: WorkosPlatformConfigResolution;
     connectionBinding?: Readonly<{ id: string; revision: number }>;
     /**
      * The exact Team connection this module signs in through. Directory sources
@@ -30,7 +31,10 @@ export type WorkosProviderModuleInput = Readonly<{
      * provisioned person may be recognized as this Account.
      */
     teamConnection?: Readonly<{ teamId: string; connectionId: string }>;
-}>;
+}> & (
+    | Readonly<{ platform: WorkosPlatformConfigResolution; brokerSignIn?: never }>
+    | Readonly<{ brokerSignIn: WorkosBrokerSignInRuntime; platform?: never }>
+);
 
 export function resolveWorkosAuthProviderFeatures(
     input: Readonly<{ displayName: string; enabled: boolean; configured: boolean; scope?: "home" | "team" }>,
@@ -70,9 +74,29 @@ export function extractWorkosLinkedProvider(
 }
 
 export function createWorkosProviderModule(input: WorkosProviderModuleInput): ProviderModule {
-    const oauthAdapter = createWorkosOAuthAdapter(input);
+    const oauthAdapter = input.platform && createWorkosOAuthAdapter({ ...input, platform: input.platform });
     const connectionId = input.externalReference.connectionId;
-    const status = oauthAdapter.resolveStatus();
+    const status = oauthAdapter?.resolveStatus() ?? { enabled: input.enabled, configured: true };
+    const brokerSignIn = input.brokerSignIn;
+    const broker = brokerSignIn ? {
+        returnUrl: brokerSignIn.returnUrl,
+        start: async (signal: AbortSignal) => await startHomeBrokerSignIn(brokerSignIn.start, signal),
+        read: async (attempt: Readonly<{ attemptDigest: string; returnValue: string }>, signal: AbortSignal) => {
+            const { homeId, brokerId } = brokerSignIn.start;
+            const answer = await readHomeBrokerSignIn({ kind: "signIn.read", v: 1, homeId, brokerId, ...attempt }, signal);
+            if (!answer.body.ok) return answer.body;
+            const { identity, membership } = answer.body;
+            const profile = normalizeProfile({
+                id: identity.subject,
+                email: identity.email,
+                name: identity.displayName,
+                organizationId: identity.organizationId,
+                connectionId: identity.connectionId,
+                idpId: identity.idpId,
+            });
+            return { ok: true as const, membership, profile };
+        },
+    } : undefined;
 
     function normalizeProfile(profile: unknown) {
         if (!connectionId) throw new Error("team_identity_not_configured");
@@ -169,15 +193,18 @@ export function createWorkosProviderModule(input: WorkosProviderModuleInput): Pr
             id: input.providerInstanceId,
             ...(input.connectionBinding ? { connectionBinding: input.connectionBinding } : {}),
             accessTokenCustody: "identity_proof_only",
-            resolveStatus: () => oauthAdapter.resolveStatus(),
-            isConfigured: () => oauthAdapter.resolveStatus().configured,
-            resolveRedirectUrl: () => oauthAdapter.resolveRedirectUrl(),
+            ...(broker ? { brokerSignIn: broker } : {}),
+            resolveStatus: () => status,
+            isConfigured: () => status.configured,
+            resolveRedirectUrl: () => input.redirectUrl,
             resolveScope: () => "",
             resolveAuthorizeUrl: async ({ state, codeChallenge, codeChallengeMethod }) => {
+                if (!oauthAdapter) throw new Error("oauth_not_configured");
                 if (!codeChallenge || !codeChallengeMethod) throw new Error("invalid_pkce");
                 return await oauthAdapter.resolveAuthorizeUrl({ state, codeChallenge, codeChallengeMethod });
             },
             exchangeCodeForAccessToken: async ({ code, pkceCodeVerifier }) => {
+                if (!oauthAdapter) throw new Error("oauth_not_configured");
                 if (!pkceCodeVerifier) throw new Error("invalid_pkce");
                 const exchanged = await oauthAdapter.exchangeCodeForProfile({ code, pkceCodeVerifier });
                 return { accessToken: exchanged.accessToken, profile: exchanged.profile };
@@ -185,8 +212,22 @@ export function createWorkosProviderModule(input: WorkosProviderModuleInput): Pr
             fetchProfile: async () => {
                 throw new Error("profile_not_available_separately");
             },
-            getLogin: (profile) => oauthAdapter.getLogin(profile),
-            getProviderUserId: (profile) => oauthAdapter.getProviderUserId(profile),
+            getLogin: (profile) => {
+                if (oauthAdapter) return oauthAdapter.getLogin(profile);
+                try {
+                    return normalizeProfile(profile).email;
+                } catch {
+                    return null;
+                }
+            },
+            getProviderUserId: (profile) => {
+                if (oauthAdapter) return oauthAdapter.getProviderUserId(profile);
+                try {
+                    return normalizeProfile(profile).id;
+                } catch {
+                    return null;
+                }
+            },
             getDirectoryIdentityMatch,
         });
 

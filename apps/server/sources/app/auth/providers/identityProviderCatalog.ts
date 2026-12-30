@@ -50,6 +50,7 @@ import {
 } from "@/app/home/governance/governancePolicy";
 import {
     computeTeamWorkosConnectionRuntimeFingerprint,
+    resolveWorkosBrokerSignInRuntime,
     resolveTeamWorkosConnectionRuntimeInTx,
     resolveTeamWorkosProviderInstanceFromRuntimeResult,
 } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
@@ -689,6 +690,13 @@ function projectTeamManagedProviderDescriptor(input: Readonly<{
         && connection.externalReference.organizationId !== null
         && connection.externalReference.connectionId !== null
         && input.platform.available
+        && (!("mode" in input.platform) || resolveWorkosBrokerSignInRuntime({
+            env: input.env,
+            providerId: id,
+            teamId: input.context.kind === "team" ? input.context.teamId : null,
+            externalReference: connection.externalReference,
+            platform: input.platform,
+        }))
     ) {
         return {
             providerKind: provider.kind,
@@ -1111,9 +1119,10 @@ async function resolveTeamWorkosModuleWithReferenceInTx(
             providerInstanceId: runtime.provider.id,
             displayName: runtime.provider.displayName,
             enabled: runtime.provider.enabled && runtime.connection.enabled,
-            redirectUrl: managedIdentityProviderCallbackUrl(publicServerUrl, { id: runtime.provider.id, kind: "workos_sso" }),
+            redirectUrl: runtime.brokerSignIn?.returnUrl
+                ?? managedIdentityProviderCallbackUrl(publicServerUrl, { id: runtime.provider.id, kind: "workos_sso" }),
             externalReference: runtime.connection.externalReference,
-            platform: runtime.platform,
+            ...(runtime.brokerSignIn ? { brokerSignIn: runtime.brokerSignIn } : { platform: runtime.platform }),
             connectionBinding: { id: runtime.connection.id, revision: runtime.connection.revision },
             ...(context.kind === "team" ? { teamConnection: { teamId: context.teamId, connectionId: connection.id } } : {}),
         }),

@@ -15,6 +15,7 @@ type Credential = z.output<typeof brokerEntrySecret>;
 type LifecycleInput = Credential & Readonly<{ destination: BrokerEntryHeaderV1['destination']; http: ReturnType<typeof createFetchPluginHttpRuntime>; signal: AbortSignal }>;
 export type HostedBrokerCredentialLifecycle<Material = string> = Readonly<{
     materialize(input: LifecycleInput): Promise<Material>;
+    validateReplacement?(input: LifecycleInput & { settings: BrokerEntryHeaderV1['settings'] }): Promise<void>;
     refresh(input: LifecycleInput & { stagedCredentials: ConnectedAccountCredentialStore }):
         ReturnType<ConnectedAccountRuntime['refresh']>;
 }>;

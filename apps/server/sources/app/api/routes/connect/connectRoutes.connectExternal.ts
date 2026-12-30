@@ -1,3 +1,5 @@
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
+import { BrokerOAuthStartError } from "./oauthExternal/brokerSignInBrowserAttempt";
 import { z } from "zod/mini";
 
 import { type Fastify } from "../../types";
@@ -41,6 +43,8 @@ export function connectConnectExternalRoutes(app: Fastify) {
                 400: ExternalOAuthErrorResponseSchema,
                 403: ExternalOAuthErrorResponseSchema,
                 404: z.union([NotFoundSchema, z.object({ error: z.literal("unsupported-provider") })]),
+                409: ExternalOAuthErrorResponseSchema,
+                503: ExternalOAuthErrorResponseSchema,
             },
         },
     }, async (request, reply) => {
@@ -97,7 +101,7 @@ export function connectConnectExternalRoutes(app: Fastify) {
                     // itself: this start never offers the predecessor direct-connect path.
                     connectFinalization: "credential_adoption_v1",
                     ...(webAppOAuthReturnUrl ? { webAppOAuthReturnUrl } : {}),
-                });
+                }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
                 if (!attempt) return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });
                 return reply.send({
                     url: attempt.url,
@@ -115,10 +119,13 @@ export function connectConnectExternalRoutes(app: Fastify) {
                 userId: request.userId,
                 connectFinalization: "credential_adoption_v1",
                 ...(webAppOAuthReturnUrl ? { webAppOAuthReturnUrl } : {}),
-            });
+            }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
             if (!url) return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });
             return reply.send({ url });
         } catch (error) {
+            if (error instanceof BrokerOAuthStartError) {
+                return reply.code(error.status).send({ error: error.message });
+            }
             if (error instanceof Error && error.message === OAUTH_NOT_CONFIGURED_ERROR) {
                 return reply.code(400).send({ error: OAUTH_NOT_CONFIGURED_ERROR });
             }

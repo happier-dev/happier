@@ -475,8 +475,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                 }
                 portalReturnController.markOpened();
             };
-            const result = await client.execute(
-                'teams.identity.workos.adminPortalLink.create',
+            const result = await client.executeWorkosAdminPortal(
                 {
                     v: 1,
                     teamId: props.teamId,
@@ -484,6 +483,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                     directorySourceId: source.id,
                     intent: 'dsync',
                 },
+                { binding: source.workosBroker, displayName: source.displayName },
                 { onApprovalSucceeded: continuePortal, onApprovalFailed: reportActionFailure },
             );
             if (!result.ok) {

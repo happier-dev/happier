@@ -1,3 +1,4 @@
+import { WorkosBrokerPlatformBindingV1Schema } from '../../teams/identity/workosBrokerV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -97,6 +98,7 @@ export const HomeSettingsProjectionV1Schema = lazyZodSchema(() => z.strictObject
   /** When the running server process applied its startup configuration (ISO time), if known. */
   startedAt: z.nullable(z.string().check(z.minLength(1))),
   entries: z.array(HomeSettingEntryV1Schema),
+  workosBroker: z.optional(z.strictObject({ binding: z.nullable(WorkosBrokerPlatformBindingV1Schema) })),
   /**
    * Why each server feature is on or off right now (§3.8): one decision per server-represented
    * feature, computed by the canonical engine from the Home's effective configuration — build

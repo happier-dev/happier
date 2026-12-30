@@ -6,13 +6,86 @@ import {
     type IdentityProviderInstanceView,
 } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
 import type { TeamIdentityConnectionDocuments } from "@/app/auth/providers/managed/identityProviderDocuments";
-import { readTeamIdentityConnectionInTx, type TeamIdentityConnectionReadResult } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
+import { readHomeWorkosOrganizationReferencesInTx, readTeamIdentityConnectionInTx, type TeamIdentityConnectionReadResult } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import type {
     WorkosPlatformConfigResolution,
+    WorkosBrokerPlatform,
     WorkosPlatformRequestPolicy,
 } from "@/app/integrations/workos/workosPlatform";
-import { resolveWorkosPlatformConfig } from "@/app/integrations/workos/workosPlatform";
+import { resolveWorkosPlatformConfig, resolveWorkosPlatformRuntimeMetadata } from "@/app/integrations/workos/workosPlatform";
 import type { Tx } from "@/storage/inTx";
+import { WORKOS_BROKER_ACTIONS } from "@happier-dev/protocol/teams";
+import type { BrokerSignInStartV1 } from "@happier-dev/protocol/broker/brokerOAuthV1";
+import { resolveWorkosBrokerConnection, resolveWorkosBrokerSignInReturnUrl, type WorkosReadBinding } from "@/app/integrations/workos/workosBrokerHome";
+
+type WorkosExternalReference = Extract<TeamIdentityConnectionDocuments["externalReference"], { kind: "workos_sso" }>;
+
+export type WorkosBrokerSignInRuntime = Readonly<{
+    start: BrokerSignInStartV1;
+    returnUrl: string;
+}>;
+
+/** The shared WorkOS sign-in selection for discovery and the exact callback runtime. */
+export function resolveWorkosBrokerSignInRuntime(input: Readonly<{
+    env: NodeJS.ProcessEnv;
+    providerId: string;
+    teamId: string | null;
+    externalReference: WorkosExternalReference;
+    platform: WorkosBrokerPlatform;
+}>): WorkosBrokerSignInRuntime | undefined {
+    const { brokerOrganization, brokerSignIn, organizationId, connectionId } = input.externalReference;
+    const platform = input.platform.binding;
+    if (!brokerOrganization || !brokerSignIn || !organizationId || !connectionId
+        || brokerOrganization.operatorEntryDigest !== platform.entryDigest
+        || brokerOrganization.organizationId !== organizationId
+        || brokerSignIn.binding.operatorEntryDigest !== brokerOrganization.operatorEntryDigest
+        || brokerSignIn.binding.setupOperationId !== brokerOrganization.setupOperationId
+        || brokerSignIn.binding.organizationId !== organizationId
+        || brokerSignIn.binding.connectionId !== connectionId) return;
+    const returnUrl = resolveWorkosBrokerSignInReturnUrl(input.env, input.providerId);
+    if (!returnUrl) return;
+    return {
+        returnUrl,
+        start: {
+            kind: "signIn.start",
+            v: 1,
+            homeId: platform.homeId,
+            brokerId: platform.brokerId,
+            owner: input.teamId === null ? { kind: "home" } : { kind: "team", teamId: input.teamId },
+            entryDigest: brokerSignIn.entryDigest,
+            actionId: WORKOS_BROKER_ACTIONS.signIn,
+            permission: { permissionId: brokerSignIn.permissionId, permissionDigest: brokerSignIn.permissionDigest },
+            binding: brokerSignIn.binding,
+        },
+    };
+}
+
+type HomeWorkosOrganizationReferences = Awaited<ReturnType<typeof readHomeWorkosOrganizationReferencesInTx>>;
+
+/** A Team carrier takes its scope from the existing Home organization, when there is one. */
+export async function resolveWorkosDirectoryOrganizationBrokerInTx(
+    tx: Tx,
+    input: Readonly<{
+        env: NodeJS.ProcessEnv;
+        teamId: string;
+        reference: WorkosOrganizationExternalReference;
+        homeOrganizations?: HomeWorkosOrganizationReferences;
+    }>,
+) {
+    const homeOrganizations = input.homeOrganizations ?? await readHomeWorkosOrganizationReferencesInTx(tx);
+    const homeReferences = homeOrganizations.filter(reference => reference.organizationId === input.reference.organizationId);
+    const candidates = homeReferences.length ? homeReferences : [input.reference];
+    const ownerTeamId = homeReferences.length ? null : input.teamId;
+    for (const reference of candidates) {
+        const broker = resolveWorkosBrokerConnection(input.env, ownerTeamId, reference);
+        if (broker?.binding) return { projection: broker.projection, binding: broker.binding };
+    }
+}
+
+type WorkosDirectoryOrganizationBroker = Readonly<{
+    projection: NonNullable<ReturnType<typeof resolveWorkosBrokerConnection>>["projection"];
+    binding: WorkosReadBinding;
+}>;
 
 type ConfiguredWorkosExternalReference = Omit<
     Extract<TeamIdentityConnectionDocuments["externalReference"], { kind: "workos_sso" }>,
@@ -47,16 +120,21 @@ type TeamWorkosRuntimeReadyResult<
             externalReference: TExternalReference;
             settings: Extract<TeamIdentityConnectionDocuments["settings"], { kind: "workos_sso" }>;
         }>;
-        platform: Extract<WorkosPlatformConfigResolution, { available: true }>;
         runtimeFingerprint: string;
-    }>;
+    }> & (TPurpose extends "directory"
+        ? Readonly<{ platform: Extract<WorkosPlatformConfigResolution, { available: true }> | WorkosBrokerPlatform }>
+        : (
+            | Readonly<{ platform: Extract<WorkosPlatformConfigResolution, { available: true }>; brokerSignIn?: never }>
+            | Readonly<{ platform: WorkosBrokerPlatform; brokerSignIn: WorkosBrokerSignInRuntime }>
+        ));
 
 export type TeamWorkosConnectionRuntimeResult<TeamId extends string | null = string> =
     | TeamWorkosRuntimeReadyResult<"sso", ConfiguredWorkosExternalReference, TeamId>
     | TeamWorkosRuntimeUnavailableResult;
 
 export type TeamWorkosDirectoryRuntimeResult =
-    | TeamWorkosRuntimeReadyResult<"directory", WorkosOrganizationExternalReference>
+    | (TeamWorkosRuntimeReadyResult<"directory", WorkosOrganizationExternalReference>
+        & Readonly<{ directoryBroker?: WorkosDirectoryOrganizationBroker }>)
     | TeamWorkosRuntimeUnavailableResult;
 
 type TeamWorkosRuntimeInput = Readonly<{
@@ -66,6 +144,7 @@ type TeamWorkosRuntimeInput = Readonly<{
     includeDisabled?: boolean;
     purpose?: "sso" | "directory";
     requestPolicy?: WorkosPlatformRequestPolicy;
+    homeWorkosOrganizations?: HomeWorkosOrganizationReferences;
     /** Current facts captured by the catalog in this same transaction. */
     admitted?: Readonly<{
         connection: TeamIdentityConnectionReadResult<string | null>;
@@ -159,7 +238,6 @@ export async function resolveTeamWorkosConnectionRuntimeInTx(
     dependencies: TeamWorkosRuntimeDependencies = {},
 ): Promise<TeamWorkosConnectionRuntimeResult<string | null> | TeamWorkosDirectoryRuntimeResult> {
     const purpose = input.purpose ?? "sso";
-    if (purpose === "directory" && input.teamId === null) return { status: "connection_not_found" };
     const current = input.admitted?.connection ?? await readTeamIdentityConnectionInTx(tx, {
         id: input.connectionId, teamId: input.teamId,
     });
@@ -193,7 +271,9 @@ export async function resolveTeamWorkosConnectionRuntimeInTx(
         return { status: "connection_unavailable" };
     }
 
-    const platform = input.admitted?.platform ?? (dependencies.resolvePlatform
+    const metadata = resolveWorkosPlatformRuntimeMetadata(input.env);
+    const broker = metadata.available && 'mode' in metadata ? metadata : undefined;
+    const platform = broker ?? input.admitted?.platform ?? (dependencies.resolvePlatform
         ? dependencies.resolvePlatform(input.env, input.requestPolicy)
         : resolveWorkosPlatformConfig(input.env, {}, input.requestPolicy));
     if (!platform.available) return { status: "platform_unavailable" };
@@ -215,23 +295,27 @@ export async function resolveTeamWorkosConnectionRuntimeInTx(
         settings: row.settings,
     };
     if (purpose === "directory") {
+        if (input.teamId === null) return { status: "connection_not_found" };
+        const externalReference = { ...row.externalReference, organizationId };
+        const directoryBroker = platform.mode === "broker" ? await resolveWorkosDirectoryOrganizationBrokerInTx(tx, {
+            env: input.env, teamId: input.teamId, reference: externalReference, homeOrganizations: input.homeWorkosOrganizations,
+        }) : undefined;
+        if (platform.mode === "broker" && !directoryBroker) return { status: "platform_unavailable" };
         return {
             status: "ready",
             purpose,
             provider: resolvedProvider.instance,
             connection: {
                 ...connection,
-                teamId: input.teamId!,
-                externalReference: {
-                    ...row.externalReference,
-                    organizationId,
-                },
+                teamId: input.teamId,
+                externalReference,
             },
             platform,
+            directoryBroker,
             runtimeFingerprint,
         };
     }
-    return {
+    const signIn = {
         status: "ready",
         purpose,
         provider: resolvedProvider.instance,
@@ -243,7 +327,15 @@ export async function resolveTeamWorkosConnectionRuntimeInTx(
                 connectionId: connectionId!,
             },
         },
-        platform,
         runtimeFingerprint,
-    };
+    } as const;
+    if (platform.mode !== "broker") return { ...signIn, platform };
+    const brokerSignIn = resolveWorkosBrokerSignInRuntime({
+        env: input.env,
+        providerId: row.providerInstanceId,
+        teamId: row.teamId,
+        externalReference: signIn.connection.externalReference,
+        platform,
+    });
+    return brokerSignIn ? { ...signIn, platform, brokerSignIn } : { status: "platform_unavailable" };
 }

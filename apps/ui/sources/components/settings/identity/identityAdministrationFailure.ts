@@ -108,6 +108,7 @@ const EXACT: Readonly<Record<string, IdentityAdministrationFailureKind>> = Objec
     directory_snapshot_incomplete: 'provider_unavailable',
     team_identity_not_allowed: 'not_allowed',
     workos_platform_unavailable: 'setup_required',
+    workos_organization_link_required: 'invalid',
     home_policy_prohibited: 'not_allowed',
     home_policy_unavailable: 'policy_unavailable',
     provider_disabled: 'disabled',

@@ -1,3 +1,4 @@
+import { resolveWorkosBrokerConnection } from '@/app/integrations/workos/workosBrokerHome';
 import type { TeamIdentityConnectionUserActionIdV1, IdentityConnectionUserActionIdV1, HomeIdentityConnectionUserActionIdV1 } from '@happier-dev/protocol/teams/identity/actionIds';
 import type { IdentityConnectionV1, TeamIdentityConnectionV1 } from '@happier-dev/protocol/teams';
 import type { HomeIdentityConnectionV1 } from '@happier-dev/protocol/home';
@@ -10,7 +11,7 @@ import { readHomeGovernancePolicyInTx, resolveIdentityConnectionProviderKindPoli
 import { resolveWorkosPlatformRuntimeMetadata } from "@/app/integrations/workos/workosPlatform";
 import type { Tx } from "@/storage/inTx";
 
-import type { TeamIdentityConnectionView as LifecycleConnectionView } from "./teamIdentityConnectionLifecycle";
+import { readHomeWorkosOrganizationReferencesInTx, type TeamIdentityConnectionView as LifecycleConnectionView } from "./teamIdentityConnectionLifecycle";
 import { identityConnectionOwner } from "./teamIdentityAdministrationAuthority";
 
 type TeamIdentityConnectionView = LifecycleConnectionView<string | null>;
@@ -34,14 +35,13 @@ export function readWorkosOrganizationId(externalReference: unknown): string | n
 
 /** WorkOS organizations the Home itself signs in with. Their administration page belongs to who manages sign-in for the Home. */
 export async function readHomeWorkosOrganizationIdsInTx(tx: Tx): Promise<ReadonlySet<string>> {
-    const connections = await tx.teamIdentityConnection.findMany({
-        where: { teamId: null, providerInstance: { kind: "workos_sso" } }, select: { externalReference: true },
-    });
-    return new Set(connections.flatMap(({ externalReference }) => readWorkosOrganizationId(externalReference) ?? []));
+    const references = await readHomeWorkosOrganizationReferencesInTx(tx);
+    return new Set(references.map(({ organizationId }) => organizationId));
 }
 
 export type TeamIdentityConnectionCurrentness = Readonly<{
     runtimeAvailable: boolean;
+    workosBrokerEnableAvailable?: boolean;
     providerAllowedByHome: boolean;
     policyStatus: "available" | "in_use" | "unavailable";
     workosPlatformAvailable: boolean;
@@ -209,7 +209,13 @@ export async function projectCurrentTeamIdentityConnectionV1InTx(
     }>,
 ): Promise<ScopedIdentityConnectionV1> {
     const current = await resolveTeamIdentityConnectionCurrentnessInTx(tx, input);
-    return projectTeamIdentityConnectionV1(input.connection, current.currentness, current.runtimeFingerprint);
+    const reference = input.connection.externalReference;
+    const broker = resolveWorkosBrokerConnection(input.env, input.teamId, reference, input.connection.providerInstanceId);
+    const connection = projectTeamIdentityConnectionV1(input.connection, {
+        ...current.currentness,
+        workosBrokerEnableAvailable: broker?.binding !== undefined && reference.kind === "workos_sso" && reference.connectionId !== null,
+    }, current.runtimeFingerprint);
+    return broker ? { ...connection, workosBroker: broker.projection } : connection;
 }
 
 export function projectTeamIdentityConnectionV1(
@@ -275,7 +281,7 @@ function projectTeamIdentityConnectionScope(
         if (current.policyStatus === "available") {
             actions.unshift("teams.identity.connections.disable");
         }
-    } else if (current.providerAllowedByHome && current.runtimeAvailable) {
+    } else if (current.providerAllowedByHome && (current.runtimeAvailable || current.workosBrokerEnableAvailable)) {
         actions.unshift("teams.identity.connections.enable");
     }
     if (current.providerAllowedByHome && current.runtimeAvailable) {

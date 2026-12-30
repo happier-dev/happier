@@ -1,4 +1,4 @@
-import { TeamErrorV1Schema, TeamIdentityConnectionCreateInputV1Schema, TeamIdentityConnectionListInputV1Schema, TeamIdentityConnectionListResultV1Schema, TeamIdentityConnectionMutationResultV1Schema, TeamIdentityConnectionRefInputV1Schema, TeamIdentityConnectionSettingsUpdateInputV1Schema, TeamIdentityConnectionRemoveResultV1Schema, TeamIdentityConnectionRemovalPreflightV1Schema, TeamIdentityConnectionTestConsumeInputV1Schema, TeamIdentityConnectionTestConsumeResultV1Schema, TeamIdentityConnectionTestStartInputV1Schema, TeamIdentityConnectionTestStartResultV1Schema, TeamIdentityErrorV1Schema, TeamIdentityWorkosAdminPortalLinkCreateInputV1Schema, TeamIdentityWorkosAdminPortalLinkCreateResultV1Schema, TeamIdentityWorkosConnectionCreateInputV1Schema, TeamIdentityWorkosConnectionSetInputV1Schema, TeamIdentityWorkosReconcileInputV1Schema, TeamIdentityWorkosReconcileResultV1Schema, teamIdentityErrorHttpStatusV1, type TeamIdentityErrorCodeV1 } from '@happier-dev/protocol/teams';
+import { TeamErrorV1Schema, TeamIdentityConnectionCreateInputV1Schema, TeamIdentityConnectionListInputV1Schema, TeamIdentityConnectionListResultV1Schema, TeamIdentityConnectionMutationResultV1Schema, TeamIdentityConnectionRefInputV1Schema, TeamIdentityConnectionRemoveInputV1Schema, TeamIdentityConnectionSettingsUpdateInputV1Schema, TeamIdentityConnectionRemoveResultV1Schema, TeamIdentityConnectionRemovalPreflightV1Schema, TeamIdentityConnectionTestConsumeInputV1Schema, TeamIdentityConnectionTestConsumeResultV1Schema, TeamIdentityConnectionTestStartInputV1Schema, TeamIdentityConnectionTestStartResultV1Schema, TeamIdentityErrorV1Schema, TeamIdentityWorkosAdminPortalLinkCreateInputV1Schema, TeamIdentityWorkosAdminPortalLinkCreateResultV1Schema, TeamIdentityWorkosConnectionCreateInputV1Schema, TeamIdentityWorkosConnectionSetInputV1Schema, TeamIdentityWorkosReconcileInputV1Schema, TeamIdentityWorkosReconcileResultV1Schema, teamIdentityErrorHttpStatusV1, type TeamIdentityErrorCodeV1 } from '@happier-dev/protocol/teams';
 import { buildTeamMemberSignInUrl } from '@happier-dev/protocol/teams/invitation';
 import { HOME_IDENTITY_ACTION_PATHS_V1, TEAM_IDENTITY_ACTION_PATHS_V1 } from "@happier-dev/protocol/actions";
 import * as home from "@happier-dev/protocol/home";
@@ -89,6 +89,7 @@ export function registerScopedIdentityRoutes(
         createInput: isHome ? homeInput(home.HomeIdentityConnectionCreateInputV1Schema) : TeamIdentityConnectionCreateInputV1Schema,
         updateInput: isHome ? homeInput(home.HomeIdentityConnectionSettingsUpdateInputV1Schema) : TeamIdentityConnectionSettingsUpdateInputV1Schema,
         refInput: isHome ? homeInput(home.HomeIdentityConnectionRefInputV1Schema) : TeamIdentityConnectionRefInputV1Schema,
+        removeInput: isHome ? homeInput(home.HomeIdentityConnectionRemoveInputV1Schema) : TeamIdentityConnectionRemoveInputV1Schema,
         mutationResult: isHome ? home.HomeIdentityConnectionMutationResultV1Schema : TeamIdentityConnectionMutationResultV1Schema,
         removalPreflight: isHome ? home.HomeIdentityConnectionRemovalPreflightV1Schema : TeamIdentityConnectionRemovalPreflightV1Schema,
         testStartInput: isHome ? homeInput(home.HomeIdentityConnectionTestStartInputV1Schema) : TeamIdentityConnectionTestStartInputV1Schema,
@@ -206,7 +207,7 @@ export function registerScopedIdentityRoutes(
     app.post(paths("teams.identity.connections.remove"), {
         preHandler: app.authenticate,
         schema: {
-            body: schemas.refInput,
+            body: schemas.removeInput,
             response: { 200: TeamIdentityConnectionRemoveResultV1Schema, ...ErrorResponses },
         },
     }, async (request, reply) => {

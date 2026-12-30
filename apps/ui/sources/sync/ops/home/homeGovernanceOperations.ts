@@ -39,10 +39,12 @@ import {
     type HomeTeamProviderPolicyV1,
     type TeamCreationPolicyV1,
 } from '@happier-dev/protocol/home/governance';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
+import { editWorkosBrokerPlatform } from '@/sync/ops/workos/workosBrokerAdministration';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -504,6 +506,7 @@ export function getHomeEmptiness(params: Readonly<{
 export async function setHomeSettings(params: Readonly<{
     scope: ServerAccountScope;
     expectedRevision: number;
+    currentSettings?: HomeSettingsProjectionV1;
     values: Readonly<Record<string, unknown>>;
     secrets?: Readonly<Record<string, HomeSettingSecretWriteV1>>;
     mtlsMappingConfirmation?: string;
@@ -511,15 +514,66 @@ export async function setHomeSettings(params: Readonly<{
     /** Discard: the Home returns every pending restart value to what its server started with. */
     discardPendingRestart?: true;
 }>): Promise<HomeGovernanceValueMutationOutcome<HomeSettingsProjectionV1>> {
-    const outcome = await mutateHomeGovernanceForValue({
+    let { values, secrets, expectedRevision } = params;
+    const workosKey = secrets?.WORKOS_API_KEY;
+    let activated: HomeSettingsProjectionV1 | undefined;
+    if (secrets && workosKey) {
+        let handled: boolean;
+        let settingsFailure: Extract<HomeGovernanceQueryOutcome<HomeSettingsProjectionV1>, { kind: 'failed' }> | undefined;
+        try {
+            handled = await editWorkosBrokerPlatform({
+                scope: params.scope,
+                async readEdit() {
+                    let settings = params.currentSettings;
+                    if (!settings) {
+                        const current = await getHomeSettings({ scope: params.scope });
+                        if (current.kind === 'failed') {
+                            settingsFailure = current;
+                            throw new Error('Home settings unavailable');
+                        }
+                        settings = current.value;
+                    }
+                    const clientId = Object.hasOwn(values, 'WORKOS_CLIENT_ID')
+                        ? values.WORKOS_CLIENT_ID : settings.entries.find(entry => entry.key === 'WORKOS_CLIENT_ID')?.value;
+                    return {
+                        previous: settings.workosBroker?.binding,
+                        edit: 'replace' in workosKey
+                            ? { kind: 'save', clientId, apiKey: workosKey.replace }
+                            : { kind: 'remove' },
+                    };
+                },
+            });
+        } catch (error) {
+            if (settingsFailure) return settingsFailure;
+            const failure = parseActionExecuteFailure(error);
+            if (!failure) throw error;
+            return { kind: 'failed', failure: homeDomainFailureFromActionFailure(failure) };
+        }
+        if (handled) {
+            const reread = await getHomeSettings({ scope: params.scope });
+            if (reread.kind === 'failed') return reread;
+            activated = reread.value;
+            expectedRevision = activated.revision;
+            const { WORKOS_CLIENT_ID: _workosClient, ...remainingValues } = values;
+            const { WORKOS_API_KEY: _workosKey, ...remainingSecrets } = secrets;
+            values = remainingValues;
+            secrets = remainingSecrets;
+        }
+    }
+
+    const noRemainingSettings = Object.keys(values).length === 0 && !Object.keys(secrets ?? {}).length
+        && !params.mtlsMappingConfirmation && !params.mtlsMappingCursor && !params.discardPendingRestart;
+    const outcome = activated && noRemainingSettings
+        ? { kind: 'succeeded' as const, value: activated }
+        : await mutateHomeGovernanceForValue({
         scope: params.scope,
         actionId: 'home.settings.set',
         input: {
-            expectedRevision: params.expectedRevision,
-            values: params.values,
+            expectedRevision,
+            values,
             ...(params.mtlsMappingConfirmation === undefined ? {} : { mtlsMappingConfirmation: params.mtlsMappingConfirmation }),
             ...(params.mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor: params.mtlsMappingCursor }),
-            ...(params.secrets && Object.keys(params.secrets).length > 0 ? { secrets: params.secrets } : {}),
+            ...(secrets && Object.keys(secrets).length > 0 ? { secrets } : {}),
             ...(params.discardPendingRestart ? { discardPendingRestart: true as const } : {}),
         },
         parse: (value) => HomeSettingsProjectionV1Schema.safeParse(value),
