@@ -13,14 +13,18 @@ import { Typography } from '@/constants/Typography';
 const EDITOR = { title: 'Little Kiln Office', destination: 'https://office.littlekiln.example' } as const;
 const FILE = 'Riverbank prices 2026.xlsx';
 
+const OPEN = { kind: 'open', launch: { editorUrl: 'https://office.littlekiln.example/edit', form: { access_token: 'specimen', access_token_ttl: '0', ui_defaults: 'TextSidebar=false' } } } as const satisfies ConnectedEditorStage;
 const STAGES: Readonly<Record<string, ConnectedEditorStage>> = {
     opening: { kind: 'opening' },
-    open: { kind: 'open', launch: { editorUrl: 'https://office.littlekiln.example/edit', form: { access_token: 'specimen', access_token_ttl: '0', ui_defaults: 'TextSidebar=false' } } },
+    open: OPEN,
+    away: OPEN,
+    awayDownload: OPEN,
     closing: { kind: 'closing' },
 };
 const NEWS: Readonly<Record<string, ConnectedEditorNews>> = {
     elsewhere: { kind: 'elsewhere' },
     saved: { kind: 'saved' },
+    unconfirmed: { kind: 'unconfirmed' },
     unreachable: { kind: 'notOpened', why: 'unreachable' },
     cannotLoad: { kind: 'notOpened', why: 'cannotLoad' },
     format: { kind: 'notOpened', why: 'format' },
@@ -52,7 +56,8 @@ export function ConnectedEditorSpecimen(props: Readonly<{ state: string }>) {
     }, [props.state]);
     const stage = STAGES[props.state];
     if (stage) {
-        return <ConnectedEditorStageView fileName={FILE} editor={EDITOR} stage={stage} onClose={noop} onLeave={noop} onFrameEvent={noop} />;
+        return <ConnectedEditorStageView fileName={FILE} editor={EDITOR} stage={stage} awayComputer={props.state.startsWith('away') ? 'Studio Mac' : undefined}
+            canDownload={props.state === 'awayDownload'} onClose={noop} onLeave={noop} onFrameEvent={noop} />;
     }
     const news = NEWS[props.state];
     const two = ['changed', 'refused', 'stoppedRefused'].includes(props.state);
