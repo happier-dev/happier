@@ -13,7 +13,8 @@ import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_S
 import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectPagesListOutputV1Schema, REGISTRY_SOURCE_CREATE_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
-import { createPluginTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { ArtifactReviewAnchorV1, PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -78,7 +79,7 @@ type StudioScenario = Readonly<{
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   suggestExpressions?: PluginUiHostApi['suggestExpressions'];
   resolveExpression?: NonNullable<PluginUiHostApi['resolveExpression']>;
-  mutateDiscussionReaction?: NonNullable<PluginUiHostApi['mutateDiscussionReaction']>;
+  reactionHost?: Pick<PluginUiHostApi, 'mutateDiscussionReaction' | 'presentActionFailure' | 'version'>;
   selectActionInput?: PluginUiHostApi['selectActionInput'];
   actionControl?: PluginUiHostApi['actionControl'];
   watchResource?: PluginUiHostApi['watchResource'];
@@ -338,10 +339,6 @@ async function mountStudio(scenario: StudioScenario = {}) {
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['resolveExpression', 'watchContext', 'openResource'] }),
           watchResource: async () => ({ dispose() {} }),
         } : {}),
-        ...(scenario.mutateDiscussionReaction ? {
-          mutateDiscussionReaction: scenario.mutateDiscussionReaction,
-          version: () => ({ apiVersion: '1.11.0', wireVersion: 1, methods: ['mutateDiscussionReaction'] }),
-        } : {}),
         ...(scenario.browseMedia ? {
           browseMedia: scenario.browseMedia,
           version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
@@ -353,6 +350,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
           presentActionFailure: scenario.presentActionFailure,
         } : {}),
+        ...scenario.reactionHost,
         watchContext,
         ...(scenario.watchResource ? { watchResource: scenario.watchResource } : {}),
         ...(scenario.readResource ? { readResource: scenario.readResource } : {}),
@@ -3833,7 +3831,7 @@ it('freezes preference-only and checkout-only changes from Studio Share and keep
   expect(checkoutOnly.bytes).not.toBe(preferenceOnly.bytes);
 });
 
-it('follows the first guest pin on an open checkout Design and sends the reply back to that link', async () => {
+it('follows a guest pin, preserves a refused reaction, and sends the reply back to the link', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-link-review-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -3890,15 +3888,31 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   const guestReaction = { actorId: 'guest:reviewer', equalityToken: 'A'.repeat(43), mine: false,
     reaction: ownerReaction.reaction };
   let ownerReacted = true;
-  const mutateDiscussionReaction: NonNullable<PluginUiHostApi['mutateDiscussionReaction']> =
-    async ({ discussionId, messageId, change }) => {
-      expect({ discussionId, messageId }).toEqual({ discussionId: 'guest-review', messageId: 'guest-pin' });
-      expect(change).toEqual(ownerReacted
-        ? { operation: 'remove', equalityToken: ownerReaction.equalityToken }
-        : { operation: 'add', reaction: ownerReaction.reaction });
-      ownerReacted = change.operation === 'add';
-      return { ok: true, reactions: ownerReacted ? [ownerReaction] : [] };
-    };
+  let refuseReaction = false;
+  const failureCause = { phase: 'discussion.reaction.mutate', errorClass: 'Error', errorCode: 'discussion_not_found', httpStatus: 404 } as const;
+  const requestId = 'reaction-request';
+  const notice = 'The discussion is unavailable.';
+  const presentActionFailure = vi.fn(() => ({ reason: notice, nextStep: null, technicalDetails: [] }));
+  const reactionHost = await createPluginUiTestkit({
+    identity: { instanceId: 'studio-reaction', mountNonce: 'guest-pin' },
+    authorPlugin: { id: design.manifest.id, version: design.manifest.version },
+    surface: () => null,
+    surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      presentActionFailure,
+      async mutateDiscussionReaction({ request: { discussionId, messageId, change } }) {
+        expect({ discussionId, messageId }).toEqual({ discussionId: 'guest-review', messageId: 'guest-pin' });
+        expect(change).toEqual(ownerReacted
+          ? { operation: 'remove', equalityToken: ownerReaction.equalityToken }
+          : { operation: 'add', reaction: ownerReaction.reaction });
+        if (refuseReaction) throw new PluginError({ code: failureCause.errorCode, details: { requestId }, failureCause });
+        ownerReacted = change.operation === 'add';
+        return { ok: true, reactions: ownerReacted ? [ownerReaction] : [] };
+      },
+    },
+  });
+  onTestFinished(() => reactionHost.dispose());
   const workAction = async (id: string, value: unknown) => {
     if (id === 'artifact.public_link.list') {
       const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
@@ -3936,7 +3950,11 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
     return { dispose() {} };
   };
   const open = (ref: typeof REPO | typeof sibling = REPO, width = 1440) => mountStudio({
-    mutateDiscussionReaction,
+    reactionHost: {
+      version: reactionHost.context.hostApi.version,
+      mutateDiscussionReaction: reactionHost.context.hostApi.mutateDiscussionReaction,
+      presentActionFailure: reactionHost.context.hostApi.presentActionFailure,
+    },
     width, fileViewer: { owner: 'project', checkout: ref }, workAction,
     watchResource,
   });
@@ -4018,6 +4036,14 @@ it('follows the first guest pin on an open checkout Design and sends the reply b
   const thread = reopened.root.querySelector<HTMLElement>('.dce-thread')!;
   expect(thread.textContent).toContain('Could we show the yearly price?');
   expect(button(thread, 'Remove reaction 👍, 2').getAttribute('aria-pressed')).toBe('true');
+  refuseReaction = true;
+  await act(async () => button(thread, 'Remove reaction 👍, 2').click());
+  expect(button(thread, 'Remove reaction 👍, 2').getAttribute('aria-pressed')).toBe('true');
+  expect(reopened.root.querySelector('#status')?.textContent).toBe(notice);
+  expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+    failure: expect.objectContaining({ ok: false, errorCode: failureCause.errorCode, requestId, failureCause }),
+  }));
+  refuseReaction = false;
   await act(async () => button(thread, 'Remove reaction 👍, 2').click());
   await act(async () => button(thread, 'Add reaction 👍, 1').click());
   expect(button(thread, 'Remove reaction 👍, 2').getAttribute('aria-pressed')).toBe('true');

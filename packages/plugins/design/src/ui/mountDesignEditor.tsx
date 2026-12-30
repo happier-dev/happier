@@ -1063,7 +1063,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       render();
     } catch (error) {
-      if (root && !observationSignal.aborted) input.onStatus(errorMessage(error, say('plugins.design.ui.theReactionCouldNotBe', 'The reaction could not be changed.')));
+      if (root && !observationSignal.aborted) await presentActionFailure(error, say('plugins.design.ui.theReactionCouldNotBe', 'The reaction could not be changed.'));
     }
   }
 
