@@ -27,6 +27,7 @@ export function managedDataTargets(declarations: readonly Readonly<{ manifest: P
       const protocolFields = roleInputSchemas.get(binding.role)?.jsonSchema.properties ?? {};
       return [{ ...binding, declaration: action, credential: readPluginActionCredentialPurposeV1(manifest, action.id), title: resolvePluginLocalizedStringV2Text(action.title),
         actionId: formatQualifiedPluginActionId({ pluginId: manifest.id, localId: action.id }),
+        previewInput: binding.role === 'branches.create' ? target.dataV1?.branches?.previewInput : undefined,
         inputHints: { ...hints, fields: (hints?.fields ?? []).filter(field => {
           const root = field.path.split('.')[0]!;
           // Custody, paging and request identity come from the host operation, never editable form operands.
@@ -55,9 +56,10 @@ export function managedDataFields(operation: ManagedDataOperation, values: Reado
     .filter(field => field.required || field.widget !== 'json'), values);
 }
 
-/** Whether a person can answer everything an operation needs. One that asks for raw data (a Neon preview branch's pull request) belongs to its own flow. */
+/** Structured values supplied by the preview flow, such as a pull request, are unavailable in this form. */
 export function isPersonManagedDataOperation(operation: ManagedDataOperation): boolean {
-  return !operation.inputHints.fields.some(field => field.required && field.widget === 'json' && field.defaultValue === undefined);
+  return !operation.inputHints.fields.some(field => field.widget === 'json' && field.defaultValue === undefined
+    && (field.required || operation.previewInput?.[field.path]?.kind === 'input'));
 }
 
 /** A provider's answer as rows: what it found, what it offers, or the database it named. */
