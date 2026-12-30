@@ -208,9 +208,7 @@ describe('Rhythm and planet chart datum targets', () => {
     try {
       pointAt(mount.container, 10, 30);
       expect(mount.values()).toContainEqual(expect.objectContaining({ value: '$2.00', subtitle: undefined }));
-      // The busiest hour is read with the values, not as a caption at rest (82E).
-      expect(mount.container.textContent).not.toContain('Peak hour');
-      act(() => mount.container.querySelector<HTMLButtonElement>('[data-testid="chart-values-toggle"]')!.click());
+      // The line under the chart says the busiest hour, as the lab does.
       expect(mount.container.textContent).toContain('Peak hour 1');
       expect(mount.container.textContent).not.toContain('Peak hour 0');
     } finally { mount.unmount(); }

@@ -470,14 +470,33 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
 
   const narrowRowStyle = { paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: props.theme.colors.divider };
+  // A timeline that marks now reads as a calendar: its days stand above the lanes, now beneath them (lab p2sheet-D).
+  const axisAbove = lanesLayout && nowFraction !== null;
+  const axis = <View aria-hidden importantForAccessibility="no-hide-descendants" testID={props.testID ? `${props.testID}-axis` : undefined}
+    style={{ flexDirection: 'row', justifyContent: 'space-between',
+      // Under narrow two-line rows the axis keeps a gap of its own, so it never reads as one more row.
+      ...(!sideLabels && !lanesLayout ? { marginTop: HAPPIER_DATA_METRICS.axisGapPx } : {}),
+      // The axis spans the bars only: past the lane or row labels, and short of a rows timeline's values.
+      marginLeft: !sideLabels ? 0 : lanesLayout ? besideLabels ? 0 : laneLabelWidth + HAPPIER_DATA_METRICS.blockGapPx
+        : rowLabelWidth + HAPPIER_DATA_METRICS.blockGapPx,
+      marginRight: sideLabels && !lanesLayout && rowValuesShown ? rowValueWidth + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
+    <HappierText style={text.caption} tabularNumbers>{axisStart}</HappierText>
+    {/* Centred on its position: a label box of its own width, pulled back by half (a zero-width box clips the text). */}
+    {axisTicks.map((tick) => <View key={tick.value} style={{ position: 'absolute', left: `${tick.fraction * 100}%`, width: tick.width,
+      marginLeft: -tick.width / 2, alignItems: 'center' }}>
+      <HappierText style={{ ...text.caption, textAlign: 'center' }} numberOfLines={1} tabularNumbers>{tick.label}</HappierText>
+    </View>)}
+    <HappierText style={text.caption} tabularNumbers>{axisEnd}</HappierText>
+  </View>;
   const timeline = <View testID={props.testID} onLayout={(event: HappierLayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
     style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.basis ? <HappierText style={text.caption}>{props.basis}</HappierText> : null}
     {showPlot ? <View testID={props.testID ? `${props.testID}-plot` : undefined} style={lanesLayout ? { gap: HAPPIER_DATA_METRICS.blockGapPx } : undefined}>
-      {/* Now: its word on a line of its own above the lanes, its line down through every lane to the axis. */}
+      {axisAbove ? axis : null}
+      {/* Now: its word on a line of its own above the lanes, its line down through every lane. */}
       {nowFraction !== null ? <View aria-hidden importantForAccessibility="no-hide-descendants"
         testID={props.testID ? `${props.testID}-now` : undefined}
-        style={{ position: 'absolute', pointerEvents: 'none', top: 0, bottom: captionLine + HAPPIER_DATA_METRICS.blockGapPx,
+        style={{ position: 'absolute', pointerEvents: 'none', top: axisAbove ? captionLine + HAPPIER_DATA_METRICS.blockGapPx : 0, bottom: axisAbove ? 0 : captionLine + HAPPIER_DATA_METRICS.blockGapPx,
           left: labelColumn ? laneLabelWidth + HAPPIER_DATA_METRICS.blockGapPx : 0, right: 0 }}>
         <View style={{ position: 'absolute', left: `${nowFraction * 100}%`, top: captionLine, bottom: 0,
           width: StyleSheet.hairlineWidth, backgroundColor: props.theme.colors.mutedText }} />
@@ -640,22 +659,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
           {visual}
         </HappierPressable>}>{visual}</ChartDatum>;
       })}
-      <View aria-hidden importantForAccessibility="no-hide-descendants" testID={props.testID ? `${props.testID}-axis` : undefined}
-        style={{ flexDirection: 'row', justifyContent: 'space-between',
-          // Under narrow two-line rows the axis keeps a gap of its own, so it never reads as one more row.
-          ...(!sideLabels && !lanesLayout ? { marginTop: HAPPIER_DATA_METRICS.axisGapPx } : {}),
-          // The axis spans the bars only: past the lane or row labels, and short of a rows timeline's values.
-          marginLeft: !sideLabels ? 0 : lanesLayout ? besideLabels ? 0 : laneLabelWidth + HAPPIER_DATA_METRICS.blockGapPx
-            : rowLabelWidth + HAPPIER_DATA_METRICS.blockGapPx,
-          marginRight: sideLabels && !lanesLayout && rowValuesShown ? rowValueWidth + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
-        <HappierText style={text.caption} tabularNumbers>{axisStart}</HappierText>
-        {/* Centred on its position: a label box of its own width, pulled back by half (a zero-width box clips the text). */}
-        {axisTicks.map((tick) => <View key={tick.value} style={{ position: 'absolute', left: `${tick.fraction * 100}%`, width: tick.width,
-          marginLeft: -tick.width / 2, alignItems: 'center' }}>
-          <HappierText style={{ ...text.caption, textAlign: 'center' }} numberOfLines={1} tabularNumbers>{tick.label}</HappierText>
-        </View>)}
-        <HappierText style={text.caption} tabularNumbers>{axisEnd}</HappierText>
-      </View>
+      {axisAbove ? null : axis}
     </View> : null}
     {selected ? <HappierText testID={props.testID ? `${props.testID}-readout` : undefined} style={text.captionStrong}
       accessibilityLiveRegion="polite" tabularNumbers>{describe(selected)}</HappierText> : null}

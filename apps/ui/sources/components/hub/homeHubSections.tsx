@@ -108,7 +108,7 @@ export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Objec
     },
     {
         ...builtin('automations'),
-        icon: 'timer',
+        icon: 'tree-structure',
         description: () => t('navigation.automations'),
         render: ({ menu, frameStyle, widgetPresentation }) => <AutomationsLatestRunsSection menu={menu} frameStyle={frameStyle}
             {...(widgetPresentation ? { widgetPresentation } : {})} />,

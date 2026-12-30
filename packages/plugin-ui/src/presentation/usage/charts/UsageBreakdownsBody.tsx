@@ -19,7 +19,7 @@ export function UsageBreakdownsBody(props: Readonly<{ theme: HappierUiTheme; mod
   return <View style={{ gap: spacing.s20 }} testID={props.testID}>
     {props.model.blocks.map(({ id, footer, ...ranked }) => <View key={id} style={{ gap: spacing.s10 }}>
       {props.model.namedByCard ? null : <HappierText style={{ ...heading, color: props.theme.colors.secondaryText }} accessibilityRole="header">{ranked.label}</HappierText>}
-      <RankedRows {...ranked} theme={props.theme} size="full" />
+      <RankedRows {...ranked} theme={props.theme} size="full" ranked />
       {footer}
     </View>)}
     {props.coverage}

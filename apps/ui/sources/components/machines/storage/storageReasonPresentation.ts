@@ -94,16 +94,17 @@ export type StorageVerdictChip = Readonly<{
 }>;
 
 /**
- * An item's verdict as its row's chip: the good news (Safe, Can delete), a caution and a check read quietly
- * (a plain mark and word); a reason to stop (Keep, Forbidden) reads as a bordered pill.
+ * An item's verdict as its row's chip. What Happier can rebuild (Safe), a caution and a check read quietly (a plain
+ * mark and word); a finished piece of work (Can delete, tinted) and a reason to stop (Keep, Forbidden) are pills.
  */
 export function describeStorageVerdict(item: Pick<StorageItemV1, 'verdict' | 'reason'>): StorageVerdictChip {
     const reason = storageReasonLabel(item.reason);
     const withReason = (word: string) => ({ label: `${word} · ${reason}`, word, detail: reason });
     switch (item.verdict) {
         case 'safe':
-            return { variant: 'success', chrome: 'plain', icon: 'check-circle',
-                ...withReason(t(CAN_DELETE_REASONS.has(item.reason.code) ? 'machineStorage.verdicts.canDelete' : 'machineStorage.verdicts.safe')) };
+            return CAN_DELETE_REASONS.has(item.reason.code)
+                ? { variant: 'success', chrome: 'pill', icon: 'check', ...withReason(t('machineStorage.verdicts.canDelete')) }
+                : { variant: 'success', chrome: 'plain', icon: 'check-circle', ...withReason(t('machineStorage.verdicts.safe')) };
         case 'caution':
             return { variant: 'attention', chrome: 'plain', icon: 'warning-circle', ...withReason(t('machineStorage.verdicts.caution')) };
         case 'keep':

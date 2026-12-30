@@ -7,6 +7,7 @@ import {
   HAPPIER_DATA_METRICS,
   HappierDataMetric,
   IntervalTimeline,
+  UsageChartKey,
 } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useWidgetBodyRowHeight, WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
@@ -74,6 +75,9 @@ const PLOT_MIN_WIDTH_PX = 320;
 const LATER_COLUMN_SHARE = 0.27;
 /** Below this column width a run's name and time cannot stand in Later today; the card is the day so far. */
 const LATER_COLUMN_MIN_WIDTH_PX = 150;
+
+/** At this card width the Agents' key stands beside the figure; below it, under it (lab Home widgets, Today). */
+const KEY_BESIDE_MIN_WIDTH_PX = 640;
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 
@@ -176,7 +180,20 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   // A bar is one caption line, not a list row: the card fits bars, the summary above them and the axis and Details
   // under them in its body rows, measured in those rows.
   const rowPx = useWidgetBodyRowHeight();
-  const summaryPx = useWidgetSummaryHeightPx(card ? { unit: true, sentence: (day?.maxParallel ?? 0) > 1 } : null);
+  const summaryPx = useWidgetSummaryHeightPx(card ? { unit: true, sentence: (day?.maxParallel ?? 0) > 1, hairline: false } : null);
+  // Whose work the day was: each Agent's own time, in its colour, the longest first.
+  const agentKey = React.useMemo(() => {
+    if (!card) return [];
+    const byAgent = new Map<string, { minutes: number; color: string }>();
+    for (const interval of intervals) {
+      if (interval.pattern === 'hatched' || !interval.annotation || interval.start === null || interval.end === null) continue;
+      const held = byAgent.get(interval.annotation);
+      byAgent.set(interval.annotation, { minutes: (held?.minutes ?? 0) + interval.end - interval.start, color: interval.color ?? '' });
+    }
+    return [...byAgent].sort((a, b) => b[1].minutes - a[1].minutes).map(([label, { minutes, color }]) => ({
+      id: label, label, value: formatUsageDuration(minutes * MINUTE_MS), swatch: { kind: 'dot' as const, color } }));
+  }, [card, intervals]);
+  const keyBeside = width !== undefined && width >= KEY_BESIDE_MIN_WIDTH_PX;
   const captionStepPx = chartTheme.typography.caption.lineHeight + HAPPIER_DATA_METRICS.blockGapPx;
   // In a card, the bars and Later today share the card's rows (review 10.8), measured in caption lines (a run is its name
   // over its time); the Usage page has the rest.
@@ -191,7 +208,7 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   const fit = bySession === null || rows === null ? null
     : fitWidgetBodyRows({ count: bySession.order.length, allowance: rows - laterUnder,
       rowHeight: (chartTheme.typography.caption.lineHeight + HAPPIER_DATA_METRICS.laneTrackGapPx) / rowPx,
-      leadingHeight: (summaryPx + 2 * captionStepPx) / rowPx, overflowHeight: captionStepPx / rowPx });
+      leadingHeight: (summaryPx + (agentKey.length === 0 || keyBeside ? 2 : 3) * captionStepPx) / rowPx, overflowHeight: captionStepPx / rowPx });
   const shownIntervals = React.useMemo(() => {
     if (bySession === null || fit === null || expanded || fit.count >= bySession.order.length) return bySession?.intervals ?? intervals;
     const shown = new Set(bySession.order.slice(0, fit.count));
@@ -293,9 +310,12 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   </>;
   return (
     <View style={styles.body} testID={`${props.testID}.parallel`}>
-      {card ? <WidgetSummary testID={`${props.testID}.summary`} figure={formatUsageDuration(day.agentTimeMs)}
-        unit={dayLabel ?? t('usage.board.howYouWork.agentWorkToday')}
-        {...(day.maxParallel > 1 ? { sentence: t('usage.board.howYouWork.peakAtOnce', { count: day.maxParallel }) } : {})} />
+      {card ? <View style={keyBeside ? styles.lead : styles.leadStacked}>
+        <View style={keyBeside ? styles.leadFigure : null}><WidgetSummary testID={`${props.testID}.summary`} figure={formatUsageDuration(day.agentTimeMs)}
+          unit={dayLabel ?? t('usage.board.howYouWork.agentWorkToday')} hairline={false}
+          {...(day.maxParallel > 1 ? { sentence: t('usage.board.howYouWork.peakAtOnce', { count: day.maxParallel }) } : {})} /></View>
+        {agentKey.length > 0 ? <UsageChartKey theme={chartTheme} items={agentKey} testID={`${props.testID}.agents`} /> : null}
+      </View>
       : <View style={styles.metrics}>
         <HappierDataMetric
           theme={chartTheme}
@@ -417,6 +437,9 @@ function UsageLaterToday(props: Readonly<{ later: ReturnType<typeof useUsageLate
 
 const styles = StyleSheet.create(() => ({
   body: { gap: BODY_GAP_PX, minWidth: 0 },
+  lead: { flexDirection: 'row', alignItems: 'center', gap: BODY_GAP_PX, minWidth: 0 },
+  leadStacked: { gap: 6, minWidth: 0 },
+  leadFigure: { flex: 1, minWidth: 0 },
   split: { flexDirection: 'row', gap: BODY_GAP_PX, minWidth: 0 },
   splitDay: { flex: 1, minWidth: 0, gap: BODY_GAP_PX },
   splitLater: { flex: LATER_COLUMN_SHARE / (1 - LATER_COLUMN_SHARE), minWidth: 0 },

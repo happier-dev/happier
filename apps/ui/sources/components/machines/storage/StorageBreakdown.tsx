@@ -78,7 +78,7 @@ export const StorageBreakdown = React.memo(function StorageBreakdown(props: Read
         <View testID="machine-storage-breakdown">
             <ItemGroup
                 title={t('machineStorage.breakdown.title', { amount: formatMachineBytes(total, 'storage') })}
-                titleAccessory={<StorageSectionAccessory text={t(props.compact ? 'machineStorage.breakdown.accessoryShort' : 'machineStorage.breakdown.accessory')} />}>
+                titleAccessory={props.compact ? undefined : <StorageSectionAccessory text={t('machineStorage.breakdown.accessory')} />}>
                 <View onLayout={event => {
                     const visibleWidth = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
                     if (visibleWidth !== null) setWidth(Math.round(visibleWidth));

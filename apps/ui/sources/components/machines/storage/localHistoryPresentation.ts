@@ -66,7 +66,16 @@ export function localHistoryFailureMessage(failure: MachineStorageFailure): stri
     return describeStorageFailure(failure, { closedCopyOnly: true }).reason ?? t('machineStorage.tryAgain');
 }
 
-export function describeAgentRetention(row: LocalHistorySourceStatus): string {
+/** How long the Agent keeps its logs, in one sentence; `strong` is the period the sentence is about (lab `lhTable`). */
+export function describeAgentRetention(row: LocalHistorySourceStatus): Readonly<{ text: string; strong?: string }> {
+    const retention = row.retention;
+    if (row.unavailableCode || !retention || retention.blockedReason || retention.never) return { text: describeRetentionState(row) };
+    const strong = formatLocalHistoryDays(retention.currentDays ?? retention.defaultDays);
+    const period = t('machineStorage.localHistory.retentionDays', { days: strong });
+    return { strong, text: retention.currentDays === null ? `${period} ${t('machineStorage.localHistory.retentionDefault')}` : period };
+}
+
+function describeRetentionState(row: LocalHistorySourceStatus): string {
     if (row.unavailableCode) return t('machineStorage.localHistory.sourceUnavailable');
     const retention = row.retention;
     if (retention) {
@@ -75,28 +84,31 @@ export function describeAgentRetention(row: LocalHistorySourceStatus): string {
         if (retention.never && retention.neverDays !== null) {
             return describeNeverRetention(row.label, retention.neverDays);
         }
-        return t('machineStorage.localHistory.retentionDays', {
-            label: row.label, days: formatLocalHistoryDays(retention.currentDays ?? retention.defaultDays),
-        });
+        return t('machineStorage.localHistory.retentionDays', { days: formatLocalHistoryDays(retention.currentDays ?? retention.defaultDays) });
     }
     if (row.storage === 'database') return t('machineStorage.localHistory.cleanupDatabase');
     if (row.olderThanDays === null) {
         return t(row.cleanup?.allowed ? 'machineStorage.localHistory.cleanupAvailable' : 'machineStorage.localHistory.cleanupOff');
     }
-    return t('machineStorage.localHistory.cleanupOn', { days: formatLocalHistoryDays(row.olderThanDays) });
+    return t('machineStorage.localHistory.cleanupOn');
 }
 
-/** When a Session's log leaves this machine or, where Happier could move it to Trash, why it stays. */
-export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean, linkedReasonInLink: boolean): string | null {
+/**
+ * When a Session's log leaves this machine or, where Happier could move it to Trash, why it stays. On a phone the words
+ * stand alone and the link says that a linked one stays; in the table the "Leaves" column names a bare date.
+ */
+export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean, phone: boolean): string | null {
     const held = row.item?.verdict === 'forbidden' ? row.item.reason.code : null;
     if (held === 'in_use') return t('machineStorage.localHistory.inUse');
     if (row.leavesAtMs !== null) {
         if (!row.kept && row.leavesAtMs <= Date.now()) return t('machineStorage.localHistory.leavesNextCleanup');
-        return t(row.kept ? 'machineStorage.localHistory.keptUntil' : 'machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs) });
+        const date = formatStorageDay(row.leavesAtMs);
+        if (row.kept) return t('machineStorage.localHistory.keptUntil', { date });
+        return phone ? t('machineStorage.localHistory.leavesOn', { date }) : date;
     }
     if (removable && held === 'always_kept') return t('machineStorage.localHistory.staysKept');
     if (removable && held === 'facts_unavailable') {
-        if (row.linkedSessionId) return linkedReasonInLink ? null : t('machineStorage.localHistory.staysLinked');
+        if (row.linkedSessionId) return phone ? null : t('machineStorage.localHistory.staysLinked');
         return t('machineStorage.localHistory.staysUnchecked');
     }
     return t('machineStorage.localHistory.stays');
@@ -127,6 +139,7 @@ function readAgentRemovalDays(row: LocalHistorySourceStatus): number | null {
 export function describeAgentSessionFootprint(row: LocalHistorySourceStatus): string {
     return [
         row.count === null ? null : formatLocalHistoryCount(row.count),
-        row.sizeBytes === null ? null : formatMachineBytes(row.sizeBytes, 'storage'),
+        row.sizeBytes !== null ? formatMachineBytes(row.sizeBytes, 'storage')
+            : row.storage === 'database' && row.count !== null ? t('machineStorage.localHistory.inDatabase') : null,
     ].filter(Boolean).join(' · ');
 }

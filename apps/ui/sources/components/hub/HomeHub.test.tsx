@@ -1236,7 +1236,8 @@ describe('HomeHub plugin widgets', () => {
         const screen = await renderHome(artifact.request, 'missing');
         const limits = screen.findByTestId('home-hub.section.default:builtin:usage_capacity');
         expect(limits).toBeTruthy();
-        expect(holdsText(limits!, 'usage.board.plans.capacityCaption')).toBe(true);
+        // Home's cards say their name and their figure, without a line under the name.
+        expect(holdsText(limits!, 'usage.board.plans.capacityCaption')).toBe(false);
         expect(holdsText(limits!, 'widgetAdd.inputLabels.bestAvailableCost')).toBe(false);
         expect(screen.findByTestId('home-hub.section.usage')).toBeNull();
         expect(artifact.writes).toEqual([]);

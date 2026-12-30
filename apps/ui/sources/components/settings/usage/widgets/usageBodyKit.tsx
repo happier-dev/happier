@@ -9,7 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { UsageAccountingMetricSchema, type UsageAccountingMetric, type UsageHistoryReadState, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
-import { UsageCardScopeSaidContext, UsagePageCaptionFactsContext } from './usageWidgetCaption';
+import { UsagePageCaptionFactsContext } from './usageWidgetCaption';
 import type { UsageRouteAllowance } from '../usageRouteParams';
 import {
   canRetryUsageCoverageFailure, isUsageCoverageFailure, isUsageQuotaOwnershipUnproven, isUsageQuotaReconnectRequired, needsNewerServer,
@@ -179,14 +179,11 @@ export const USAGE_COST_BASIS_CHIP_WIDGETS: ReadonlySet<string> = new Set(['usag
 
 const UsagePageCostBasisKindContext = React.createContext<string | null>(null);
 
-/** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards keep naming both. */
+/** Mounted by the Usage page around its cards. Home, boards and a share mount none, so their cards name the metric too. */
 export function UsagePageCaptionHost(props: Readonly<{
   layoutId?: string | null;
   /** The allowance the page's route names (an Inbox usage notice). */
   allowance?: UsageRouteAllowance | null;
-  period: UsageQuery['period'] | null;
-  /** The one Session the page's scope chip reads ("This session"), so cards reading it don't name it again. */
-  session?: string | null;
   metric: UsageAccountingMetric | null;
   /** The shown view holds one of `USAGE_COST_BASIS_CHIP_WIDGETS`. */
   basisSaid: boolean;
@@ -194,13 +191,11 @@ export function UsagePageCaptionHost(props: Readonly<{
   costBasisKind?: string | null;
   children: React.ReactNode;
 }>) {
-  const periodKey = props.period ? JSON.stringify(props.period) : null;
-  const session = props.session ?? null;
   const costBasisKind = props.costBasisKind ?? null;
   const layoutId = props.layoutId ?? null;
   const allowance = props.allowance ?? null;
-  const value = React.useMemo(() => ({ layoutId, allowance, periodKey, session, metric: props.metric, basisSaid: props.basisSaid }),
-    [layoutId, allowance, periodKey, session, props.metric, props.basisSaid]);
+  const value = React.useMemo(() => ({ layoutId, allowance, metric: props.metric, basisSaid: props.basisSaid }),
+    [layoutId, allowance, props.metric, props.basisSaid]);
   return <UsagePageCaptionFactsContext.Provider value={value}>
     <UsagePageCostBasisKindContext.Provider value={costBasisKind}>{props.children}</UsagePageCostBasisKindContext.Provider>
   </UsagePageCaptionFactsContext.Provider>;
@@ -229,18 +224,17 @@ export function useUsageCostBasisChipRepeatsPage(kind: string | null, appCalls: 
 }
 
 /**
- * What a card's caption still has to say about its period and measure: on the Usage page a card that follows the page's
- * period (and Session, "This session", 82 #9) names neither, because the period chip says them once (design clarity 1203
- * §3.4); its frame decided that with `isUsageCardScopeSaidByPage` and holds the caption line by the same answer. A card
- * reading the page's lens names no metric. A card that pins either keeps naming it, and so does every card off the page.
+ * What a card's caption says about its period and measure: every card names its period (lab `d2views`: "30 days" beside
+ * each title). A card reading the page's lens names no metric; one that pins it does, and so does every card off the page.
+ * On the Usage page the filter bar's chip says "This session" once, so its cards name only the period.
  */
 export function useUsageCardCaptionFacts(query: Pick<UsageQuery, 'period' | 'timeZoneOffsetMinutes'> & Partial<Pick<UsageQuery, 'session' | 'metric'>>,
-  options?: Readonly<{ viewerOwn?: boolean }>): Readonly<{ period: string | null; metric: string | null; basisSaid: boolean }> {
+  options?: Readonly<{ viewerOwn?: boolean }>): Readonly<{ period: string; metric: string | null; basisSaid: boolean }> {
   const page = React.useContext(UsagePageCaptionFactsContext);
-  const samePeriod = React.useContext(UsageCardScopeSaidContext);
   const metric = query.metric === undefined ? null : query.metric === 'cost' ? t('usage.cost') : t('usage.tokens');
   return {
-    period: samePeriod ? null : usagePeriodPhrase(query, options),
+    period: page?.layoutId != null && !('relative' in query.period && query.period.relative === 'all')
+      ? usagePeriodPhrase({ period: query.period, timeZoneOffsetMinutes: query.timeZoneOffsetMinutes }) : usagePeriodPhrase(query, options),
     metric: page?.metric != null && query.metric === page.metric ? null : metric,
     // The view's lead money says its basis with a chip; other cards' money does not repeat "not your bill".
     basisSaid: page?.basisSaid === true,

@@ -28,7 +28,7 @@ describe('Score on a phone', () => {
         labels={labels} />,
     );
     try {
-      expect(chart.container.querySelectorAll('svg[width="360"] rect')).toHaveLength(days.length * hours.length);
+      expect(chart.container.querySelectorAll('svg[width="360"] circle')).toHaveLength(days.length * hours.length);
       expect(chart.container.querySelectorAll('svg[width="360"]')).toHaveLength(1);
     } finally {
       chart.unmount();
@@ -42,23 +42,23 @@ describe('Score on a phone', () => {
         labels={labels} />,
     );
     try {
-      const days = [...chart.container.querySelectorAll('svg[width="360"] > g')].filter((band) => band.querySelector('rect'));
+      const days = [...chart.container.querySelectorAll('svg[width="360"] > g')].filter((band) => band.querySelector('circle'));
       expect(days.length).toBe(2);
       for (const day of days) {
         const label = [...day.querySelectorAll('text')].find((text) => text.textContent?.startsWith('Wed'));
         expect(label).toBeDefined();
         const size = Number(label!.getAttribute('font-size'));
-        const ticks = [...day.querySelectorAll('rect')];
-        const left = Math.min(...ticks.map((tick) => Number(tick.getAttribute('x'))));
+        const ticks = [...day.querySelectorAll('circle')];
+        const left = Math.min(...ticks.map((tick) => Number(tick.getAttribute('cx')) - Number(tick.getAttribute('r'))));
         // The name sits beside its day's rows, and the gutter is at least as wide as the name.
         expect(left).toBeGreaterThanOrEqual(Number(label!.getAttribute('x')) + label!.textContent!.length * size * 0.6);
-        const top = Math.min(...ticks.map((tick) => Number(tick.getAttribute('y'))));
+        const top = Math.min(...ticks.map((tick) => Number(tick.getAttribute('cy')) - Number(tick.getAttribute('r'))));
         expect(top).toBeLessThan(Number(label!.getAttribute('y')));
       }
       // The clock axis starts where the hours start, not under the gutter.
       const axis = [...chart.container.querySelectorAll('svg text')].find((text) => text.textContent === '0')!;
-      const firstTicks = [...days[0]!.querySelectorAll('rect')].map((tick) => Number(tick.getAttribute('x')));
-      expect(Number(axis.getAttribute('x'))).toBeCloseTo(Math.min(...firstTicks));
+      const [first, second] = [...new Set([...days[0]!.querySelectorAll('circle')].map((tick) => Number(tick.getAttribute('cx'))))].sort((a, b) => a - b);
+      expect(Number(axis.getAttribute('x'))).toBeCloseTo(first! - (second! - first!) / 2, 0);
     } finally {
       chart.unmount();
     }
@@ -72,36 +72,38 @@ describe('Score on a phone', () => {
         model={{ weekStart: '2026-11-09', dayCount: 1, encoding, rows: [{ agentId: 'codex', hours: [read] }] }} labels={labels} />
     </ChartInteractionProvider>,
   );
-  const tickHeightAt = (chart: ReturnType<typeof mountPhone>, hour: number) => {
-    const ticks = [...chart.container.querySelectorAll('svg[width="360"] rect')].sort((a, b) => Number(a.getAttribute('x')) - Number(b.getAttribute('x')));
-    // Unread hours draw nothing, so the drawn ticks are hours 1–23 in order.
-    expect(ticks).toHaveLength(23);
-    return Number(ticks[hour - 1]!.getAttribute('height'));
+  const dotAt = (chart: ReturnType<typeof mountPhone>, hour: number) => {
+    const dots = [...chart.container.querySelectorAll('svg[width="360"] circle')].sort((a, b) => Number(a.getAttribute('cx')) - Number(b.getAttribute('cx')));
+    // Unread hours draw nothing, so the drawn dots are hours 1–23 in order.
+    expect(dots).toHaveLength(23);
+    const dot = dots[hour - 1]!;
+    return { fill: dot.getAttribute('fill'), size: Number(dot.getAttribute('r')), strength: Number(dot.getAttribute('fill-opacity') ?? 1) };
   };
 
-  it('draws an idle hour at the light tier\'s size and an unread hour not at all', () => {
+  it('draws an idle hour as a track dot and an unread hour not at all', () => {
     const chart = mountPhone('minutes');
     try {
-      expect(tickHeightAt(chart, 1)).toBe(tickHeightAt(chart, 2));
-      expect(tickHeightAt(chart, 3)).toBeGreaterThan(tickHeightAt(chart, 2));
+      expect(dotAt(chart, 1).size).toBe(dotAt(chart, 2).size);
+      expect(dotAt(chart, 1).fill).not.toBe(dotAt(chart, 2).fill);
+      expect(dotAt(chart, 3).strength).toBeGreaterThan(dotAt(chart, 2).strength);
     } finally {
       chart.unmount();
     }
   });
 
-  it('draws every busy hour at full size under presence, keyed by one item, with idle hours not interactive', () => {
+  it('draws every busy hour alike under presence, keyed by one item, with idle hours not interactive', () => {
     const chart = mountPhone('presence');
     try {
-      expect(tickHeightAt(chart, 2)).toBe(tickHeightAt(chart, 3));
-      expect(tickHeightAt(chart, 1)).toBeLessThan(tickHeightAt(chart, 2));
+      expect(dotAt(chart, 2)).toEqual(dotAt(chart, 3));
+      expect(dotAt(chart, 1).fill).not.toBe(dotAt(chart, 2).fill);
       const text = chart.container.textContent ?? '';
       expect(text).toContain('Present');
       expect(text).not.toContain('Light');
       const plot = chart.container.querySelector('[data-testid="chart.plot"]')!;
-      const ticks = [...chart.container.querySelectorAll('svg[width="360"] rect')];
+      const ticks = [...chart.container.querySelectorAll('svg[width="360"] circle')];
       const moveToHour = (hour: number) => {
         const tick = ticks[hour - 1]!;
-        const clientX = Number(tick.getAttribute('x')) + Number(tick.getAttribute('width')) / 2;
+        const clientX = Number(tick.getAttribute('cx'));
         act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY: 3 })));
         return chart.container.querySelector(`[data-testid="chart.hour.0.0.${hour}"]`);
       };

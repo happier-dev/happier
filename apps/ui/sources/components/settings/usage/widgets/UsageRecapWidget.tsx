@@ -24,7 +24,7 @@ import type { UsageFilterState } from '@/sync/api/account/usageAnalytics';
 import { qualifyUsageRecapTotal, readUsageRecapTotals, readUsageRecapViewStreak, buildUsageRecapCardModels } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { deliverUsageExportDocument, deliverUsageTextDocument } from '../usageExportFile';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -48,6 +48,7 @@ import { formatIdentifierLabel } from '@/utils/format/usageNumbers';
 import { UsageWorkAutopsy } from './UsageWorkAutopsy';
 import { UsageRecordsStyleBody } from './UsageChartStyleBodies';
 import { Text } from '@/components/ui/text/Text';
+import { Icon } from '@/components/ui/icons/Icon';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
@@ -242,11 +243,12 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
   const bests = React.useMemo((): UsageRecapHighlight[] => {
     const rows: UsageRecapHighlight[] = [];
     const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
+    const mark = <Icon name="sparkle" size={16} color={appTheme.colors.text.secondary} />;
     const records = projectUsageRecordFacts(props.slice, metric, Date.now());
     const best = records?.busiestDay;
     if (best) {
       const reading = formatUsageChartMetric(metric, best.value, records.currency);
-      rows.push({ id: 'bestDay', testID: `${props.testID}.bestDay`, label: t('usage.board.recap.bestDay'),
+      rows.push({ id: 'bestDay', mark, testID: `${props.testID}.bestDay`, label: t('usage.board.recap.bestDay'),
         value: usageChartDateLabels(shownQuery).day(best.date),
         // A quantity with its unit ("34 tokens"); every other measure's formatter already carries its unit (GO 344 RI D4).
         detail: metric === 'tokens' ? t('usage.board.recap.tokensValue', { value: reading }) : reading });
@@ -256,10 +258,10 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       const ms = usageWorkMergeDurationMs(outcome.pullRequest);
       if (ms !== null && (fastest === null || ms < fastest.ms)) fastest = { ms, pullRequest: outcome.pullRequest };
     }
-    if (fastest) rows.push({ id: 'fastestMerge', testID: `${props.testID}.fastestMerge`, label: t('usage.board.recap.fastestMerge'),
+    if (fastest) rows.push({ id: 'fastestMerge', mark, testID: `${props.testID}.fastestMerge`, label: t('usage.board.recap.fastestMerge'),
       value: formatUsageDuration(fastest.ms), detail: usageWorkPullRequestTitle(fastest.pullRequest) });
     return rows;
-  }, [props.slice, props.query.metric, shownQuery, props.testID]);
+  }, [props.slice, props.query.metric, shownQuery, props.testID, appTheme.colors.text.secondary]);
   // One fact row (lab urecap-M): the period's measure first, then the streak, the busiest window and the go-to model. The
   // measure's cell is named by what it counts, since the sentence and the caption already say the period (V12).
   // A lower bound reads as the Period summary sets it: a small "at least" before the figure, so the cell's value is the
@@ -385,7 +387,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       <FactStrip facts={facts} layout="columns" scale="headline" narrow={phone} testID={`${props.testID}.facts`} />
       <View style={{ gap: appTheme.space.s8 }} testID={`${props.testID}.period`}>
         <Text variant="heading" emphasis="semiBold" style={{ color: appTheme.colors.text.primary }}>
-          {t('usage.widgets.usage_flow')}</Text>
+          {usagePeriodPhrase(shownQuery)}</Text>
+        <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>{(said => said.charAt(0).toLocaleUpperCase(getPreferredLanguage()) + said.slice(1))(t('usage.board.page.byAgent'))}</Text>
         <WidgetFrameBodyCaptionContext.Provider value={null}>
           <UsageFlowWidget {...props} id="usage_flow" presentation={undefined} testID={`${props.testID}.flow`}
             {...(legendShares ? { legendShares } : {})} />

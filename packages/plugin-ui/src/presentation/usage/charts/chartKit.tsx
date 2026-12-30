@@ -243,8 +243,7 @@ type UsageChartValuesProps = Readonly<{
    */
   lead?: ReactNode;
   /**
-   * How to read the chart ("Colour is the agent that led the day"): said at the head of the exact values it opens with,
-   * never as a caption at rest. Without values to open it stays a caption, so it is never lost.
+   * How to read the chart ("Colour is the agent that led the day"): the quiet line under its key (lab `u3how`, `u3ens`).
    */
   reading?: string;
 }> & (Readonly<{ table: UsageChartValuesTable; hasRows?: never }>
@@ -260,15 +259,16 @@ export function UsageChartValues(props: UsageChartValuesProps) {
   const table = useMemo(() => typeof props.table === 'function'
     ? hasRows && (staticMarkup || open) ? props.table() : null
     : props.table, [hasRows, open, props.table, staticMarkup]);
-  if (!hasRows) return <>{props.lead}{props.reading ? <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption> : null}</>;
+  const reading = props.reading ? <View testID={props.testID ? `${props.testID}-reading` : undefined}>
+    <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption>
+  </View> : null;
+  if (!hasRows) return <>{props.lead}{reading}</>;
   const toggleId = props.testID ? `${props.testID}-values-toggle` : undefined;
-  const values = table === null ? null : <>
-    {props.reading ? <HappierText testID={props.testID ? `${props.testID}-reading` : undefined} style={text.caption}>{props.reading}</HappierText> : null}
-    <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
-      label={props.label} columns={table.columns} rows={table.rows} rowLeads={table.rowLeads} columnsOverflow="scroll" />
-  </>;
+  const values = table === null ? null : <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
+    label={props.label} columns={table.columns} rows={table.rows} rowLeads={table.rowLeads} columnsOverflow="scroll" />;
   if (staticMarkup) return <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.lead}
+    {reading}
     <details>
       <summary data-testid={toggleId} aria-label={`${props.label} · ${props.labels.show}`}
         style={{ color: props.theme.colors.secondaryText, cursor: 'pointer', fontSize: text.caption.fontSize,
@@ -287,6 +287,7 @@ export function UsageChartValues(props: UsageChartValuesProps) {
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: KEY_ROOM_PX * text.drawn.scale, minWidth: 0 }}>{props.lead}</View>
       {toggle}
     </View> : toggle}
+    {reading}
     {open ? values : null}
   </View>;
 }

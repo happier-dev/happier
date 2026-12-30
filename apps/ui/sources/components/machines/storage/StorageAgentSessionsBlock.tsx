@@ -63,13 +63,12 @@ export function StorageAgentSessionsBlock({ history, machineName, compact, onOpe
     const dueRows = due.value?.rows;
     const largest = Math.max(0, ...(sources?.map(row => row.sizeBytes ?? 0) ?? []));
     const total = sources?.reduce((sum, row) => sum + (row.sizeBytes ?? 0), 0) ?? 0;
+    const amount = formatStorageSize(total, sources?.some(row => row.sizeBytes === null) === true);
     const count = sources?.length && sources.every(row => row.count !== null) ? sources.reduce((sum, row) => sum + (row.count ?? 0), 0) : null;
     return (
         <ItemGroup title={t('machineStorage.localHistory.title')}
             titleAccessory={total > 0 ? (
-                <StorageSectionAccessory text={t('machineStorage.localHistory.agentsKeep', {
-                    amount: formatStorageSize(total, sources?.some(row => row.sizeBytes === null) === true), machine: machineName,
-                })} />
+                <StorageSectionAccessory text={compact ? amount : t('machineStorage.localHistory.agentsKeep', { amount, machine: machineName })} />
             ) : undefined}
             action={<SectionActionButton testID="machine-storage-agent-sessions-entry" destination onPress={onOpen}
                 title={count === null ? t('machineStorage.localHistory.openTable') : t('machineStorage.localHistory.allCount', { count })}
@@ -81,9 +80,9 @@ export function StorageAgentSessionsBlock({ history, machineName, compact, onOpe
                 }}>
                     {sources.map((row, index) => (
                         <StorageBreakdownRow key={localHistorySourceKey(row.source)} testID={`machine-storage-agent-sessions-${row.source.agentId}-${index}`}
-                            icon={<AgentGlyphSlotMark agentId={row.source.agentId} slotPx={18} />} title={row.label} facts={describeAgentSessionFacts(row)}
-                            bytes={row.sizeBytes} largest={largest} size={row.sizeBytes === null ? '—' : formatStorageSize(row.sizeBytes, false)}
-                            trailing={agentSessionsStay(row) ? <StorageBreakdownTrailingText text={t('machineStorage.localHistory.stays')} /> : null}
+                            icon={<AgentGlyphSlotMark agentId={row.source.agentId} slotPx={18} />} title={row.label} facts={describeAgentSessionFacts(row)} compactFactsLines={2}
+                            bytes={row.sizeBytes} largest={largest} size={row.sizeBytes === null ? '–' : formatStorageSize(row.sizeBytes, false)}
+                            trailing={agentSessionsStay(row) ? <StorageBreakdownTrailingText text={t('machineStorage.localHistory.agentStays')} /> : null}
                             compact={compact} narrowFigures={width < FULL_FIGURES_MIN_ROW}
                             showDivider={index < sources.length - 1} onPress={onOpen} />
                     ))}

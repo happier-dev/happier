@@ -21,6 +21,8 @@ export type RankedRowsProps = Readonly<{
   total?: number | null;
   /** Leading identity marks by row id (an agent or machine glyph). */
   leads?: Readonly<Record<string, ReactNode>>;
+  /** Draw places, facts beside the name and the bar under them (see `HappierDataRows.ranked`). */
+  ranked?: boolean;
   /** Further identity marks by row id, drawn straight after the row's title. */
   trails?: Readonly<Record<string, ReactNode>>;
 }>;
@@ -38,6 +40,7 @@ export function RankedRows(props: RankedRowsProps) {
       rowShares={props.total !== undefined && props.total !== null && Number.isFinite(props.total) && props.total > 0
         ? props.rows.map(row => row.value !== null && Number.isFinite(row.value) && row.value >= 0 ? row.value / props.total! : null) : undefined}
       density={props.size === 'inline' || props.size === 'tile' ? 'compact' : 'comfortable'}
+      ranked={props.ranked}
       renderRow={props.renderRow ? (_row, visual, index) => props.renderRow!(props.rows[index]!, visual) : undefined}
       renderIdentity={props.renderIdentity ? (_row, visual, index) => props.renderIdentity!(props.rows[index]!, visual) : undefined}
       rowDatums={props.rowDatums}

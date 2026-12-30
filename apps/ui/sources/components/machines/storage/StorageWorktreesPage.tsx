@@ -130,10 +130,24 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
   const number = (value: number) =>
     formatWithCachedNumberFormatter(value);
 
+  const order = (
+    <PolicyValueSelect
+      testID="machine-storage-worktrees-sort"
+      label={t('machineStorage.worktrees.sortLabel')}
+      value={t(`machineStorage.worktrees.sort.${sort}`)}
+      selectedId={sort}
+      choices={(['size', 'used', 'name'] as const).map((id) => ({
+        id,
+        title: t(`machineStorage.worktrees.sort.${id}`),
+      }))}
+      onSelect={(id) => setSort(id as Sort)}
+    />
+  );
+
   return (
     <View testID="machine-storage-worktrees" onLayout={layout.onLayout}>
       <StoragePageHead title={t('machineStorage.categories.worktrees.title')} onBack={props.onBack}>
-        {list.page ? (
+        {list.page && items.length > 0 ? (
           <StorageSayLine
             testID="machine-storage-worktrees-sentence"
             lead={t('machineStorage.worktrees.lead', { size: formatMachineBytes(total, 'storage'), count: items.length })}
@@ -147,21 +161,26 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
           <StorageVolumeRow volume={headline} capacityKey={summary.key} compact={layout.compact} />
         </ItemGroup>
       ) : null}
-      <ItemGroup surface="none" header="none">
+      {/* Nothing to search, filter or sort while the machine has no worktrees. */}
+      {list.page && items.length === 0 ? null : <ItemGroup surface="none" header="none">
         <View
           style={[styles.tools, layout.compact ? styles.toolsCompact : null]}
         >
-          <View style={styles.find}>
-            <CompactSearchField
-              testID="machine-storage-worktrees-find"
-              value={query}
-              onChangeText={setQuery}
-              placeholder={t('machineStorage.worktrees.find')}
-            />
+          {/* On a phone the search and the order share the first line and the filter spans the second. */}
+          <View style={layout.compact ? styles.findRow : styles.find}>
+            <View style={styles.find}>
+              <CompactSearchField
+                testID="machine-storage-worktrees-find"
+                value={query}
+                onChangeText={setQuery}
+                placeholder={t('machineStorage.worktrees.find')}
+              />
+            </View>
+            {layout.compact ? order : null}
           </View>
           <SegmentedTabBar<Filter>
             role="radiogroup"
-            segmentSizing="content"
+            segmentSizing={layout.compact ? 'equal-or-label' : 'content'}
             accessibilityLabel={t('machineStorage.worktrees.filterLabel')}
             testIDPrefix="machine-storage-worktrees-filter"
             tabs={(['all', 'canDelete', 'keep'] as const).map((id) => ({
@@ -172,28 +191,16 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
             activeTabId={filter}
             onSelectTab={setFilter}
           />
-          {!layout.compact ? (
-            <PolicyValueSelect
-              testID="machine-storage-worktrees-sort"
-              label={t('machineStorage.worktrees.sortLabel')}
-              value={t(`machineStorage.worktrees.sort.${sort}`)}
-              selectedId={sort}
-              choices={(['size', 'used', 'name'] as const).map((id) => ({
-                id,
-                title: t(`machineStorage.worktrees.sort.${id}`),
-              }))}
-              onSelect={(id) => setSort(id as Sort)}
-            />
-          ) : null}
+          {layout.compact ? null : order}
         </View>
-      </ItemGroup>
+      </ItemGroup>}
       {!list.page ? renderStorageListState(list, props.machineName, 'machine-storage-worktrees') : groups.length === 0 ? (
         <ItemGroup>
           <SurfaceStateCard
             testID="machine-storage-worktrees-empty"
             kind="empty"
             size="line"
-            title={t('machineStorage.worktrees.none')}
+            title={t(items.length === 0 ? 'machineStorage.worktrees.empty' : 'machineStorage.worktrees.none')}
           />
         </ItemGroup>
       ) : (
@@ -349,6 +356,7 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
       {...layout}
       testID={`machine-storage-worktree-${row.itemId}`}
       title={row.title}
+      qualifier={row.reason.code === 'main_checkout' ? t('machineStorage.reasons.main_checkout') : undefined}
       evidence={evidence}
       notice={needsCheck ? failureText || reason || chip.detail : undefined}
       bytes={row.size.allocatedBytes}
@@ -377,11 +385,17 @@ const styles = StyleSheet.create((theme) => ({
   },
   toolsCompact: {
     flexDirection: 'column',
+    flexWrap: 'nowrap',
     alignItems: 'stretch',
   },
   find: {
     flex: 1,
     minWidth: 200,
+  },
+  findRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
   },
   meta: {
     ...Typography.default(),

@@ -56,6 +56,11 @@ export type HappierDataRowsProps = Readonly<{
   /** Each row's share of a whole the caller supplied, shown beside the amount ("44%"). */
   rowShares?: readonly (number | null)[];
   density?: 'compact' | 'comfortable';
+  /**
+   * A ranking (lab `ranked`): each row leads with its place, its facts stand beside the name on the same line and drop
+   * beneath it only where they don't fit, and the bar starts under the name's own column.
+   */
+  ranked?: boolean;
   renderRow?: (row: readonly HappierDataValue[], visual: ReactNode, index: number) => ReactNode;
   /** An admitted exact row reading, including domain units; tables announce it without changing cells. Explicit null keeps the inline reading. */
   rowDatums?: readonly (HappierChartDatum | null)[];
@@ -210,14 +215,22 @@ export function HappierDataRows(props: HappierDataRowsProps) {
           <HappierText style={text.captionStrong} tabularNumbers>{formatHappierDataShare(rowShare, text.locale)}</HappierText>
         </View>;
         const leadInk = lead ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{lead}</View> : null;
-        const titleLine = (leadInTitle: ReactNode) => (
-          <View style={{ flexDirection: 'row', alignItems: leadInTitle ? 'center' : 'baseline', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+        const titleLine = (leadInTitle: ReactNode, factsBeside?: string) => (
+          <View style={{ flexDirection: 'row', alignItems: leadInTitle && factsBeside === undefined ? 'center' : 'baseline', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
             {mark ? <RowMark mark={mark} theme={props.theme} styles={text} testID={props.testID ? `${props.testID}-mark-${rowIndex}` : undefined} /> : null}
             {leadInTitle}
-            {props.renderIdentity ? <View style={{ flexShrink: 1, flexGrow: trail ? 0 : 1 }}>
+            {factsBeside !== undefined ? <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', columnGap: props.theme.spacing.xsmall }}>
+              <View style={{ maxWidth: '100%' }}>
+                {props.renderIdentity ? props.renderIdentity(row, <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>, rowIndex)
+                  : <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>}
+              </View>
+              {trail ? <View style={{ height: text.drawn.body.lineHeight, justifyContent: 'center' }} accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants">{trail}</View> : null}
+              {factsBeside ? <HappierText style={{ ...text.body, color: props.theme.colors.mutedText, maxWidth: '100%' }} tabularNumbers>{factsBeside}</HappierText> : null}
+            </View> : props.renderIdentity ? <View style={{ flexShrink: 1, flexGrow: trail ? 0 : 1 }}>
               {props.renderIdentity(row, <HappierText style={text.body} numberOfLines={1}>{title}</HappierText>, rowIndex)}
             </View> : <HappierText style={{ ...text.body, flexShrink: 1, flexGrow: trail ? 0 : 1 }} numberOfLines={1}>{title}</HappierText>}
-            {trail ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
+            {trail && factsBeside === undefined ? <View style={{ alignSelf: 'center', flexGrow: 1, flexDirection: 'row' }} accessibilityElementsHidden
               importantForAccessibility="no-hide-descendants">{trail}</View> : null}
             {amountTarget}
             {trailingInk}
@@ -229,6 +242,18 @@ export function HappierDataRows(props: HappierDataRowsProps) {
         );
         // The facts under a title wrap to a second line rather than losing the last ones to an ellipsis.
         const factsLine = line ? <HappierText style={text.caption} numberOfLines={2}>{line}</HappierText> : null;
+        const bar = share === null ? null : (
+          <HappierProgress theme={props.theme} label={title} semantics="none" value={share}
+            testID={props.testID ? `${props.testID}-bar-${rowIndex}` : undefined}
+            fillTestID={props.testID ? `${props.testID}-fill-${rowIndex}` : undefined}
+            height={HAPPIER_DATA_METRICS.proportionHeightPx} fillColor={props.proportionColors?.[rowIndex] ?? props.theme.colors.text}
+            minimumVisibleFraction={props.proportionAppearance?.minimumVisibleFraction}
+            fillOpacity={amount === 0 && props.proportionAppearance?.zeroFillOpacity !== undefined ? props.proportionAppearance.zeroFillOpacity
+              : props.proportionAppearance?.fillOpacity ?? (props.proportionColors?.[rowIndex] ? undefined : HAPPIER_DATA_METRICS.proportionOpacity)}
+            trackColor={props.proportionAppearance?.trackColor ?? props.theme.colors.text}
+            trackOpacity={props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity}
+            style={{ marginTop: HAPPIER_DATA_METRICS.axisGapPx }} />
+        );
         const visual = (
           <View
             key={props.rowIds?.[rowIndex] ?? rowIndex}
@@ -245,22 +270,23 @@ export function HappierDataRows(props: HappierDataRowsProps) {
             testID={props.testID ? `${props.testID}-row-${rowIndex}` : undefined}
           >
             {/* The identity mark is centred on the name's line; the facts start under the name, not under the mark. */}
-            {lead && line ? <View style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+            {props.ranked ? <View style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+              <View style={{ height: text.drawn.body.lineHeight, minWidth: props.theme.spacing.medium, justifyContent: 'center' }} accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants">
+                <HappierText style={text.caption} tabularNumbers>{formatHappierDataValue(rowIndex + 1, text.locale)}</HappierText>
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <View style={{ flexDirection: 'row', columnGap: props.theme.spacing.xsmall }}>
+                  {leadInk ? <View style={{ height: text.drawn.body.lineHeight, justifyContent: 'center' }}>{leadInk}</View> : null}
+                  <View style={{ flex: 1, minWidth: 0 }}>{titleLine(null, line)}</View>
+                </View>
+                {bar}
+              </View>
+            </View> : lead && line ? <View style={{ flexDirection: 'row', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
               <View style={{ height: text.drawn.body.lineHeight, justifyContent: 'center' }}>{leadInk}</View>
               <View style={{ flex: 1, minWidth: 0 }}>{titleLine(null)}{factsLine}</View>
             </View> : <>{titleLine(leadInk)}{factsLine}</>}
-            {share === null ? null : (
-              <HappierProgress theme={props.theme} label={title} semantics="none" value={share}
-                testID={props.testID ? `${props.testID}-bar-${rowIndex}` : undefined}
-                fillTestID={props.testID ? `${props.testID}-fill-${rowIndex}` : undefined}
-                height={HAPPIER_DATA_METRICS.proportionHeightPx} fillColor={props.proportionColors?.[rowIndex] ?? props.theme.colors.text}
-                minimumVisibleFraction={props.proportionAppearance?.minimumVisibleFraction}
-                fillOpacity={amount === 0 && props.proportionAppearance?.zeroFillOpacity !== undefined ? props.proportionAppearance.zeroFillOpacity
-                  : props.proportionAppearance?.fillOpacity ?? (props.proportionColors?.[rowIndex] ? undefined : HAPPIER_DATA_METRICS.proportionOpacity)}
-                trackColor={props.proportionAppearance?.trackColor ?? props.theme.colors.text}
-                trackOpacity={props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity}
-                style={{ marginTop: HAPPIER_DATA_METRICS.axisGapPx }} />
-            )}
+            {props.ranked ? null : bar}
           </View>
         );
         return props.renderRow ? <View key={props.rowIds?.[rowIndex] ?? rowIndex}>{props.renderRow(row, visual, rowIndex)}</View> : visual;

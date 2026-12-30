@@ -3769,7 +3769,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       const sessionQuery = normalizeUsageQuery({ ...query, metric: 'tokens', session: 's1', costBasis: 'api_equivalent' });
       const cost = { reportedUsd: 0, estimatedUsd: 0, apiEquivalentUsd: 0.005, currency: 'USD' };
       const rows = [{ ...contribution('turn-0', 's1', 't0'), cost }];
-      const screen = await renderScreen(<UsagePageCaptionHost period={null} metric="tokens" basisSaid={false} costBasisKind={pageBasis}>
+      const screen = await renderScreen(<UsagePageCaptionHost metric="tokens" basisSaid={false} costBasisKind={pageBasis}>
         <UsageSessionValueWidget {...props} query={sessionQuery} slice={withFixtureWorkAccounting({ ...slice, shownQuery: sessionQuery,
           accounting: { ...slice.accounting!, coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [],
               range: { startMs: 0, endMs: 1000, complete: false }, ranked: [], sources: [] },
@@ -3821,7 +3821,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const phrase = t('usage.board.page.kindApiEquivalent');
     const offPage = await renderScreen(ledger);
     try { expect(offPage.getTextContent()).toContain(`$7.00 ${phrase}`); } finally { await offPage.unmount(); }
-    const onPage = await renderScreen(<UsagePageCaptionHost period={workQuery.period} metric="cost" basisSaid={false} costBasisKind="api_equivalent">
+    const onPage = await renderScreen(<UsagePageCaptionHost metric="cost" basisSaid={false} costBasisKind="api_equivalent">
       {ledger}
     </UsagePageCaptionHost>);
     try {

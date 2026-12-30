@@ -36,8 +36,8 @@ export function useHomeWidgetFrameLabel(): string {
 }
 
 /** What each surface's preview shows: the frame around a familiar widget of that surface. */
-const PREVIEW_CONTENT: Readonly<Record<WidgetFramePlacement, () => Readonly<{ mark: 'timer' | 'list-checks' | 'git-branch'; title: string; source: string }>>> = {
-    home: () => ({ mark: 'timer', title: t('homeWidgets.latestRunsTitle'), source: t('navigation.automations') }),
+const PREVIEW_CONTENT: Readonly<Record<WidgetFramePlacement, () => Readonly<{ mark: 'tree-structure' | 'list-checks' | 'git-branch'; title: string; source: string }>>> = {
+    home: () => ({ mark: 'tree-structure', title: t('homeWidgets.latestRunsTitle'), source: t('navigation.automations') }),
     board: () => ({ mark: 'list-checks', title: t('sessionCompanion.plan.title'), source: t('sessionCompanion.status.agentFallback') }),
     companion: () => ({ mark: 'git-branch', title: t('widgetGlances.changesTitle'), source: t('widgetFrame.surfaceCompanion') }),
 };

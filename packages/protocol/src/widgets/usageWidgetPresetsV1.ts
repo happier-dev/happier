@@ -80,27 +80,26 @@ const w = (id: string, size: WidgetSizeV1, extra?: Omit<PresetWidget, 'id' | 'si
  */
 const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>> = {
     // The top band (lab d2top-A, PLAN U5): the daily bars take the left half and the period's figures over
-    // Capacity the right half; a phone stacks them in that reading order. Efficiency beside Rhythm (both fill
-    // from sessions), so on a first run both partners are empty together.
+    // Capacity the right half; a phone stacks them in that reading order. Then the lab's own order (d2views-OV): Coach,
+    // where the live windows land beside Efficiency, and active days beside weekday and hour across the full width.
     overview: [{ width: 'full', widgets: [w('usage_daily', 'tall'), w('usage_period_summary', 'medium'),
-        w('usage_capacity', 'medium'), w('usage_projections', 'full'), w('usage_coach', 'full'),
+        w('usage_capacity', 'medium'), w('usage_coach', 'full'), w('usage_projections', 'medium'),
         w('usage_efficiency', 'medium'),
         // Preserve the persisted Reset layout from when stock Overview was seeded with Tokens.
-        w('usage_rhythm', 'medium', { metric: 'tokens' })] }],
+        w('usage_rhythm', 'full', { metric: 'tokens' })] }],
     // Cost facts holds the money facts and the prices line behind them, so it takes the full band. The daily
-    // cost bars sit beside the agents' costs (lab d2views-COST 2-up), two lists of the same height; Efficiency is
-    // one compact band, as on Usage, so no column runs past the chart beside it. Plan fit and Outcomes follow.
+    // cost bars sit beside the agents' costs, and what each plan is worth beside Efficiency (lab d2views-COST).
+    // Outcomes follow.
     costs: [{ width: 'full', widgets: [w('usage_cost_facts', 'full', { metric: 'cost' }), w('usage_daily', 'tall', { metric: 'cost' }),
-        w('usage_breakdowns', 'tall', { metric: 'cost', breakdown: ['agent'] }), w('usage_efficiency', 'wide', { metric: 'cost' }),
-        w('usage_plan_fit', 'full', { metric: 'cost' }), w('usage_outcomes', 'full', { metric: 'cost' })] }],
+        w('usage_breakdowns', 'tall', { metric: 'cost', breakdown: ['agent'] }), w('usage_plan_fit', 'medium', { metric: 'cost' }),
+        w('usage_efficiency', 'medium', { metric: 'cost' }), w('usage_outcomes', 'full', { metric: 'cost' })] }],
     // The flow closes the view with the ledger's own sums drawn from Agent to Project to outcome (lab `d2work` A); a phone
     // keeps the ledger's rows and leaves it out.
     work: [{ width: 'full', widgets: [w('usage_project_ledger', 'large'), w('usage_session_value', 'tall'), w('usage_outcomes', 'tall'),
         w('usage_project_ledger', 'full', { style: 'workFlow' })] }],
-    // Daily beside the model breakdown; Efficiency is one compact band, so a period without a basis
-    // costs a line, never a tall empty cell beside the chart.
-    usage: [{ width: 'full', widgets: [w('usage_daily', 'tall'), w('usage_breakdowns', 'tall', { breakdown: ['model'] }),
-        w('usage_efficiency', 'wide'), w('usage_flow', 'full'), w('usage_breakdowns', 'full', { breakdown: ['machine'] })] }],
+    // Lab d2views-TOK: Daily beside the token mix (Efficiency holds it), tokens over time, then models beside machines.
+    usage: [{ width: 'full', widgets: [w('usage_daily', 'tall'), w('usage_efficiency', 'tall'), w('usage_flow', 'full'),
+        w('usage_breakdowns', 'medium', { breakdown: ['model'] }), w('usage_breakdowns', 'medium', { breakdown: ['machine'] })] }],
     // Lab p2sheet-D, a two-column sheet: Limits leads as a view of its own (large: the pool's cells and its order; a
     // full band elsewhere, such as Home, is the compact tile), then where each live window lands beside what each plan
     // is worth (two short lists: Plan fit is one line until a plan has a price), then the reset planner across the

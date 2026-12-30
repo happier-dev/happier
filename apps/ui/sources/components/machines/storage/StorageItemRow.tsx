@@ -28,6 +28,8 @@ const BAR_WIDTH = 64;
 export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly<{
     testID: string;
     title: string;
+    /** A quiet word on the title's line ("main checkout"). */
+    qualifier?: string;
     evidence: string;
     notice?: string;
     /** Null when the owner did not measure it: the row draws no bar and no size, never a zero. */
@@ -68,7 +70,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
     } : { subtitle: props.evidence || undefined, subtitleLines: 1 };
     if (props.compact) {
         return (
-            <Item testID={props.testID} title={props.title} {...description} mode="info"
+            <Item testID={props.testID} title={props.title} titleQualifier={props.qualifier} {...description} mode="info"
                 accessibilityLabel={label} showDivider={props.showDivider}
                 leftElement={box} style={props.dim ? styles.dim : undefined}
                 rightElement={<Text style={styles.size}>{sizeText}</Text>}
@@ -76,7 +78,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
         );
     }
     return (
-        <Item testID={props.testID} title={props.title} {...description} mode="info"
+        <Item testID={props.testID} title={props.title} titleQualifier={props.qualifier} {...description} mode="info"
             accessibilityLabel={label} showDivider={props.showDivider}
             leftElement={box} style={props.dim ? styles.dim : undefined}
             // The meta column is facts that are never cut: the title gives way with an ellipsis instead.
@@ -88,7 +90,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
                         <Text style={styles.size} numberOfLines={1}>{sizeText}</Text>
                         {frees ? <Text style={styles.frees} numberOfLines={1}>{frees}</Text> : null}
                     </View>
-                    <View style={styles.chipColumn}>{chip}</View>
+                    <View style={[styles.chipColumn, !props.trailing && props.chip?.chrome === 'pill' ? styles.chipColumnPill : null]}>{chip}</View>
                 </View>
             } />
     );
@@ -152,6 +154,10 @@ const styles = StyleSheet.create((theme) => ({
     chipColumn: {
         width: 196,
         alignItems: 'flex-start',
+    },
+    // Pills end at the card's edge; a quiet mark and word start together down the column.
+    chipColumnPill: {
+        alignItems: 'flex-end',
     },
     pillFit: {
         maxWidth: '100%',

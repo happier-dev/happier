@@ -67,17 +67,12 @@ export type UsageScoreLabels = Readonly<{
 const SCORE_LEADERS = 6;
 type ScoreRow = Readonly<{ key: string; name: string; full: string; color: string; mark?: ReactNode; hours: readonly (readonly (number | null)[])[] }>;
 const busyTotal = (hours: readonly (readonly (number | null)[])[]) => hours.reduce((sum, day) => sum + day.reduce<number>((acc, minutes) => acc + (minutes ?? 0), 0), 0);
-// Height encodes the tier, leaving each tick one hour slot wide at the Agent's full hue.
-const SCORE_TIERS = [{ id: 'light', scale: 1 / 3 }, { id: 'medium', scale: 2 / 3 }, { id: 'strong', scale: 1 }] as const;
-const scoreTier = (encoding: UsageScoreModel['encoding'], minutes: number) =>
-  SCORE_TIERS[encoding === 'presence' || minutes > 40 ? 2 : minutes > 15 ? 1 : 0];
-
-function ScoreTick({ x, center, width, band, scale, color }: Readonly<{
-  x: number; center: number; width: number; band: number; scale: number; color: string;
-}>) {
-  const height = band * scale;
-  return <Rect x={x} y={center - height / 2} width={width} height={height} fill={color} />;
-}
+// Every busy hour is one equal round dot on its Agent's line; its strength is the tier (lab u3 Score).
+const SCORE_TIERS = [{ id: 'light', opacity: 0.36 }, { id: 'medium', opacity: 0.66 }, { id: 'strong', opacity: 1 }] as const;
+const SCORE_PRESENCE_OPACITY = 0.9;
+const scoreOpacity = (encoding: UsageScoreModel['encoding'], minutes: number) => encoding === 'presence' ? SCORE_PRESENCE_OPACITY
+  : SCORE_TIERS[minutes > 40 ? 2 : minutes > 15 ? 1 : 0].opacity;
+const scoreDotRadius = (step: number, most: number) => r1(Math.min(most, step * 0.4));
 
 export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreModel; labels: UsageScoreLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
@@ -135,12 +130,12 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     return { key, bounds, datum: datum(row, day, hour, minutes), testID: props.testID ? `${props.testID}.hour.${key}` : undefined };
   };
   const plotTestID = props.testID ? `${props.testID}.plot` : undefined;
-  const keyTick = (scale: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
-    node: <Svg width={8} height={8}><ScoreTick x={0} center={4} width={8} band={8} scale={scale} color={ink.secondary} /></Svg>,
+  const keyDot = (opacity: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
+    node: <Svg width={8} height={8}><Circle cx={4} cy={4} r={3} fill={ink.secondary} fillOpacity={opacity} /></Svg>,
   });
   const keyItems: UsageChartKeyItem[] = props.model.encoding === 'presence'
-    ? [{ id: 'p', label: props.labels.key.presence, swatch: keyTick(1) }]
-    : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: keyTick(tier.scale) }));
+    ? [{ id: 'p', label: props.labels.key.presence, swatch: keyDot(SCORE_PRESENCE_OPACITY) }]
+    : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: keyDot(tier.opacity) }));
   let chart: ReactNode = <View style={{ height: rows.length * 26 + 26 }} />;
   if (width !== null && !phone) {
     // The lab's row: the Agent's mark, its name, then its staff line. A host without marks keeps the names at the edge.
@@ -154,8 +149,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
           <Path d={`M${label},${y}H${width}`} stroke={ink.grid} strokeWidth={1} />
           {svgText.draw({ x: markSlot, y: y + 4, text: row.name, tone: 'secondary', size: 'body' })}
           {row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes
-            ? <ScoreTick key={`${day}-${hour}`} x={label + (day * 24 + hour) * step} center={y} width={step}
-              band={rowHeight} scale={scoreTier(props.model.encoding, minutes).scale} color={row.color} />
+            ? <Circle key={`${day}-${hour}`} cx={r1(label + (day * 24 + hour + 0.5) * step)} cy={y} r={scoreDotRadius(step, 2.5)}
+              fill={row.color} fillOpacity={scoreOpacity(props.model.encoding, minutes)} />
             : null))}
         </G>;
       })}
@@ -169,7 +164,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
         { x: label + slot * step, y: index * rowHeight + 2, width: step, height: rowHeight }, false);
     }} /></ChartDrawing>;
   } else if (width !== null) {
-    // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one tick row per Agent across 24
+    // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one dot row per Agent across 24
     // hours, named in a left gutter sized to the longest day name so no hour mark draws under it (native N5).
     // An explicit span keeps each in-period date. Legacy week callers omit unread days at either end.
     const read = Array.from({ length: dayCount }, (_, day) => props.model.dayCount !== undefined
@@ -177,7 +172,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     const first = read.indexOf(true), last = read.lastIndexOf(true);
     const days = first < 0 ? [] : Array.from({ length: last - first + 1 }, (_, index) => first + index);
     const size = svgText.styles.body.fontSize ?? 13, longest = Math.max(0, ...days.map((day) => props.labels.day(day).length));
-    const gutter = Math.min(width * 0.2, Math.max(32, Math.ceil(longest * size * 0.62) + 8)), step = (width - gutter) / 24, pitch = 6;
+    const gutter = Math.min(width * 0.2, Math.max(32, Math.ceil(longest * size * 0.62) + 8)), step = (width - gutter) / 24, pitch = 7;
     const bandHeight = Math.max(size + 2, rows.length * pitch + 2);
     const bandStride = bandHeight + 8;
     const plotHeight = days.length ? days.length * bandStride - 8 : 0;
@@ -187,9 +182,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
       {days.map((day, dayIndex) => <G key={day} y={dayIndex * bandStride}>
           {svgText.draw({ x: 0, y: size - 2, text: props.labels.day(day), tone: 'secondary', size: 'body' })}
           {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null
-            : <ScoreTick key={`${index}-${hour}`} x={gutter + hour * step} center={3 + index * pitch} width={step}
-              band={pitch} scale={(minutes ? scoreTier(props.model.encoding, minutes) : SCORE_TIERS[0]).scale}
-              color={minutes ? row.color : ink.track} />))}
+            : <Circle key={`${index}-${hour}`} cx={r1(gutter + (hour + 0.5) * step)} cy={3 + index * pitch} r={scoreDotRadius(step, 2.1)}
+              fill={minutes ? row.color : ink.track} fillOpacity={minutes ? scoreOpacity(props.model.encoding, minutes) : 1} />))}
       </G>)}
       {[0, 6, 12, 18].map((hour) => svgText.draw({ x: gutter + hour * step, y: axisStart + 11, text: props.labels.clock(hour) }, `h${hour}`))}
       </Svg>
@@ -642,7 +636,6 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
       {drawing?.node}
     </ChartDrawing>
     {/* When no band has room for its name, the shared key names every colour under the plot. */}
-    {/* How the shares are counted is said when the values open (82E). */}
     <UsageChartValues lead={drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
       id: id ?? 'unknown', label: shortNameFast(id),
       swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null} reading={caption || undefined} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}

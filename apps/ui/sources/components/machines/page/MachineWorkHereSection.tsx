@@ -69,6 +69,8 @@ export const MachineWorkHereSection = React.memo(function MachineWorkHereSection
     <ItemGroup
       testID="machine-work-here"
       title={t('machineDetailPage.workHere.title')}
+      // How many are at work now, beside the title on wide layouts (lab b1); a phone's Sessions row says it.
+      {...(working > 0 && !phone ? { description: t('allMachines.sessionsWorking', { count: working }), descriptionPlacement: 'inline' as const } : {})}
     >
       {MACHINE_WORK_PAGES.map((page) => page === 'runs' ? (
         <MachineRunsSummaryRow key={page} machineId={props.machineId} accountScope={props.accountScope}

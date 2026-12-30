@@ -1,8 +1,14 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
+import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { localHistoryCleanupNeedsReview, type LocalHistoryCleanupSetResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
@@ -24,11 +30,12 @@ import { AGENT_SESSION_CLEANUP_PRESET_DAYS } from './storageTidyChoices';
 
 type RetentionValue = Readonly<{ currentDays: number | null; never: boolean }>;
 export type AgentCleanupResult = ReturnType<typeof LocalHistoryCleanupSetResultV1Schema.parse>;
-const CLEANUP_OFF = 'off';
+/** What the switch turns on first; the rule beneath changes it. */
+const CLEANUP_FIRST_DAYS: (typeof AGENT_SESSION_CLEANUP_PRESET_DAYS)[number] = 90;
 
 export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, compact, target, onRetentionChanged, onCleanupChanged, onRetentionStale }: Readonly<{
     row: LocalHistorySourceStatus;
-    /** A phone's title line holds the name alone (lab `lhTable` phone); the overview row above already counts. */
+    /** A phone's title line holds the name alone and the control stands beneath the sentence (lab `lhTable` phone). */
     compact: boolean;
     target: Pick<ReturnType<typeof useMachineLocalHistory>, 'previewRetention' | 'setRetention' | 'previewCleanup' | 'setCleanup'>;
     onRetentionChanged: (source: LocalHistorySourceStatus['source'], value: RetentionValue) => void;
@@ -74,10 +81,9 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, co
     }
 
     /** Off and a longer period move nothing and apply at once. Turning on or a shorter one shows what goes to Trash first. */
-    async function saveCleanup(selection: string): Promise<void> {
+    async function saveCleanup(olderThanDays: number | null): Promise<void> {
         const { agentId } = row.source;
         const expectedCurrentDays = row.olderThanDays;
-        const olderThanDays = selection === CLEANUP_OFF ? null : Number(selection);
         if (olderThanDays === expectedCurrentDays) return;
         let reviewedBatch: string | undefined;
         if (olderThanDays !== null && localHistoryCleanupNeedsReview(olderThanDays, expectedCurrentDays)) {
@@ -108,7 +114,7 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, co
             return;
         }
         // Other Sessions are due than the person saw: they see the new number before anything moves.
-        if (result.errorCode === 'local_history_batch_changed') return saveCleanup(selection);
+        if (result.errorCode === 'local_history_batch_changed') return saveCleanup(olderThanDays);
         showFailure(result);
     }
 
@@ -117,8 +123,8 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, co
         fireAndForget(change.finally(() => setSaving(false)), { tag: 'AgentRetentionRow.save' });
     };
 
-    const accessory = choice ? (
-        <PolicyValueSelect testID={`${id}-period`} label={t('machineStorage.localHistory.retentionLabel')}
+    const period = choice ? (
+        <PolicyValueSelect testID={`${id}-period`} fieldSpan={compact ? 'row' : 'content'} label={t('machineStorage.localHistory.retentionLabel')}
             value={choice.never ? t('machineStorage.localHistory.never') : formatLocalHistoryDays(choice.currentDays)}
             selectedId={choice.selectedId} disabled={saving}
             choices={[
@@ -128,17 +134,41 @@ export const AgentRetentionRow = React.memo(function AgentRetentionRow({ row, co
                 }]),
             ]}
             onSelect={selection => run(save(selection))} />
-    ) : row.cleanup?.allowed ? (
-        <PolicyValueSelect testID={`${id}-cleanup`} label={t('machineStorage.localHistory.cleanupLabel')}
-            value={row.olderThanDays === null ? t('common.off') : formatLocalHistoryDays(row.olderThanDays)}
-            selectedId={row.olderThanDays === null ? CLEANUP_OFF : String(row.olderThanDays)} disabled={saving}
-            choices={[
-                { id: CLEANUP_OFF, title: t('common.off') },
-                ...AGENT_SESSION_CLEANUP_PRESET_DAYS.map(days => ({ id: String(days), title: formatLocalHistoryDays(days) })),
-            ]}
-            onSelect={selection => run(saveCleanup(selection))} />
     ) : null;
+    // Happier's own cleanup is off until someone turns it on; on, its period stands in the rule beneath (lab `lhRetention`).
+    const cleanup = !choice && row.cleanup?.allowed ? (
+        <Switch testID={`${id}-cleanup-switch`} value={row.olderThanDays !== null} disabled={saving}
+            accessibilityLabel={`${row.label}: ${t('machineStorage.localHistory.cleanupLabel')}`}
+            onValueChange={on => run(saveCleanup(on ? CLEANUP_FIRST_DAYS : null))} />
+    ) : null;
+    const rule = cleanup && row.olderThanDays !== null ? (
+        <View style={styles.rule}>
+            <Text style={styles.ruleText}>{t('machineStorage.localHistory.cleanupOlderThan')}</Text>
+            <PolicyValueSelect testID={`${id}-cleanup`} label={t('machineStorage.localHistory.cleanupLabel')}
+                value={formatLocalHistoryDays(row.olderThanDays)} selectedId={String(row.olderThanDays)} disabled={saving}
+                choices={AGENT_SESSION_CLEANUP_PRESET_DAYS.map(days => ({ id: String(days), title: formatLocalHistoryDays(days) }))}
+                onSelect={selection => run(saveCleanup(Number(selection)))} />
+            <Text style={styles.ruleNext}>· {t('machineStorage.localHistory.cleanupNext')}</Text>
+        </View>
+    ) : null;
+    const control = period ?? cleanup;
+    const beneath = compact ? control : null;
+    const { text, strong } = describeAgentRetention(row);
+    const at = strong ? text.indexOf(strong) : -1;
     return <Item testID={id} title={row.label} titleQualifier={compact ? undefined : describeAgentSessionFootprint(row) || undefined}
-        subtitle={describeAgentRetention(row)} subtitleLines={3} mode="info"
-        icon={<AgentGlyphSlotMark agentId={row.source.agentId} slotPx={18} />} rightElement={accessory} />;
+        subtitle={strong && at >= 0 ? <Text style={styles.sentence}>{text.slice(0, at)}<Text style={styles.strong}>{strong}</Text>{text.slice(at + strong.length)}</Text> : text}
+        subtitleLines={3} mode="info" contentAlign="start"
+        icon={<AgentGlyphSlotMark agentId={row.source.agentId} slotPx={18} />} rightElement={compact ? undefined : control}
+        bottomElementInset="text"
+        bottomElement={beneath || rule ? <View style={[styles.beneath, period ? null : styles.beneathStart]}>{beneath}{rule}</View> : undefined} />;
 });
+
+const styles = StyleSheet.create((theme) => ({
+    sentence: { ...Typography.default(), ...happierPageTextMetrics('rowDescription'), color: theme.colors.text.secondary },
+    strong: { ...Typography.default('semiBold'), color: theme.colors.text.primary },
+    beneathStart: { alignItems: 'flex-start' },
+    beneath: { gap: theme.space.s12, paddingTop: theme.space.s4 },
+    rule: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+    ruleText: { ...Typography.default(), ...happierPageTextMetrics('rowDescription'), color: theme.colors.text.primary },
+    ruleNext: { ...Typography.default(), ...happierPageTextMetrics('rowDescription'), color: theme.colors.text.secondary },
+}));

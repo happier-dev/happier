@@ -398,8 +398,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const compact = pooled && pooledHeadline === null && memberCount === null && !comparesMembers && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
   // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
-  // every plan standing in.
-  useWidgetFrameBodyCaption(pooledHeadline !== null ? pooledHeadline.windowLabel : deciding ? null
+  // every plan standing in. Off the Usage page (a Home card) the headline itself says it, so the card is only named.
+  useWidgetFrameBodyCaption(layoutId === null ? null : pooledHeadline !== null ? pooledHeadline.windowLabel : deciding ? null
     : t(next !== null || spentRetry !== null ? 'usage.board.plans.limitsCaption' : 'usage.board.plans.capacityCaption'));
   // The next account answered without a figure for its window: the headline says "not reported", never 0%.
   const nextUnreported = next !== null && tightest === null;
@@ -841,7 +841,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
 /** A weekday and its clock time whole ("Wed 12:00 AM") at the default text size, one width so the resets line up. */
 const LIMITS_RESET_WIDTH_PX = 96;
 /** Above and below a Limits row's one line; the card's summary counts it into the room under its hairline. */
-const LIMITS_ROW_INSET_PX = 8;
+const LIMITS_ROW_INSET_PX = 6;
 /** Under this a name is only its mark and a letter or two. */
 const LIMITS_NAME_MIN_WIDTH_PX = 72;
 

@@ -92,7 +92,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, isUsageNothingToMiss, isUsageTotalMissingUsage, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, isUsageNothingToMiss, isUsageTotalMissingUsage, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, usageWorkAllocationReasonLabel, usageWorkCauseLabel, type UsageWorkUnallocatedReason } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -701,11 +701,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       <View testID="usage-page.cards" style={cardsWithdrawn ? styles.cardsWithdrawn : undefined}
         accessibilityElementsHidden={cardsWithdrawn} importantForAccessibility={cardsWithdrawn ? 'no-hide-descendants' : 'auto'}>
         <UsageDrillProvider value={drill}>
-          {/* The filter bar says the period and the lens once; cards reading the same ones don't repeat them. The admitted
-              period, which the cards read, decides it: a period change in flight never flashes their captions back. */}
+          {/* The filter bar says the lens once; cards reading it don't repeat it. */}
           <UsagePageCaptionHost layoutId={ready?.preset?.id ?? null} allowance={page.allowance}
-            period={props.sessionId === undefined ? props.admittedPeriod ?? page.scope.period : null}
-            session={props.sessionId === undefined ? usageQuerySingleSession({ session: page.scope.session }) : null} metric={lensApplies ? metric : null} basisSaid={basisSaid}
+            metric={lensApplies ? metric : null} basisSaid={basisSaid}
             costBasisKind={costBasisOptions.length >= 2 ? costBasis.resolvedKind : null}>
           <UsagePagePlanOwnershipNoticeContext.Provider value={planOwnershipNotice}>
           <UsagePageDependencyNoticeContext.Provider value={registerDependency}>

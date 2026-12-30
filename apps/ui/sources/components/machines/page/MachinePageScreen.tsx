@@ -326,7 +326,7 @@ function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>)
             // before its machine sections, Setup before its Sign-ins, whose rows land last, and Settings before This machine,
             // whose Remove is last; each draws it itself.
             footer={<MachineResourcesAskBlock serverId={serverId} machineId={machineId} machineName={target.machineSentenceName}
-                presentation={tab.entry.id === 'processes' || tab.entry.id === 'services' ? 'compact' : 'composer'}
+                presentation="compact"
                 subject={tab.entry.id === 'setup' || tab.entry.id === 'security' ? tab.entry.id : 'resources'} />}
             footerShown={tab.entry.id !== 'overview' && tab.entry.id !== 'setup' && tab.entry.id !== 'settings' && tab.entry.id !== 'tools' && tab.entry.id !== 'plugin' && isMachinePageTabRoot(tab.params)}
             scrollOwned={ownsScroll}

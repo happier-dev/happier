@@ -12,7 +12,7 @@ import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/compone
 import { readUsageAppCallsEnvironmentIds, resolveUsageShownBreakdown } from '@/sync/domains/usage/usageAppCallsSource';
 import { formatTokenCount, formatTokenCountLong, formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
-import { useUsageAgentColor, usageMeterFill } from '../usageAccent';
+import { usageMeterFill } from '../usageAccent';
 import { USAGE_BREAKDOWN_DIMENSION_HEADING } from '../usageBreakdownTitle';
 import { useUsageDrill, type UsageDrillField } from '../usageDrill';
 import {
@@ -34,6 +34,9 @@ import {
 import { useAllMachines } from '@/sync/domains/state/storage';
 import { useUsageReadsShown } from '../useUsageWidgetResource';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
+import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { usageCostBucketLabel, usagePageCostCaption } from '../usageCostPresentation';
 import { UsageCrewBody } from './UsageChartStyleBodies';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
@@ -82,7 +85,6 @@ export function UsageBreakdownsWidget(props: UsageBodyProps) {
  */
 function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
   const { theme } = useUnistyles();
-  const agentColor = useUsageAgentColor();
   const [expanded, setExpanded] = React.useState<readonly string[]>([]);
   const chartTheme = useUsagePluginTheme();
   const metric = props.query.metric;
@@ -106,6 +108,10 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
       ...(machineEntries ?? []).filter(entry => !listed.has(entry.key)).map(entry => ({ id: entry.key, absence: 'unlisted' as const }))])]
       .filter(([id]) => referenced.has(id)));
   }, [dimensions, machineEntries]), readsShown);
+  const machinePlatforms: Readonly<Record<string, string | null>> = useAllMachines(React.useCallback(machines =>
+    dimensions.includes('machine') ? Object.fromEntries(machines.map(machine => [machine.id, machine.metadata?.platform ?? null])) : {},
+  [dimensions]), readsShown);
+  const thisComputerId = useThisComputerMachineId();
   const machineNames = React.useMemo(() => new Map(Object.entries(selectedMachineNames)), [selectedMachineNames]);
   // One ranked dimension is the card's own title (`readUsageBreakdownsInstanceTitle`); a heading would say it twice.
   const namedByCard = supplied !== undefined || props.query.breakdown.length === 1;
@@ -202,8 +208,7 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
             label,
             rows: lead.rows.map(({ tokensFromParts: _tokensFromParts, unattributedModel, ...row }, index) => ({
               ...row,
-              color: block.dimension === 'agent' ? agentColor(row.id)
-                : usageMeterFill(theme, index === 0 && !unattributedModel),
+              color: usageMeterFill(theme, index === 0 && !unattributedModel),
             })),
             total,
             // A dash marks an unmeasured value in the figure column; the row can say why that number is missing.
@@ -264,7 +269,17 @@ function UsageBreakdownsWidgetOriginal(props: UsageBodyProps) {
                     ]),
                   ),
                 }
-              : {}),
+              : block.dimension === 'machine'
+                ? {
+                    leads: Object.fromEntries(
+                      lead.rows.map((row) => [
+                        row.id,
+                        <Icon key={row.id} name={resolveMachineKindGlyph({ isThisComputer: row.id === thisComputerId, platform: machinePlatforms[row.id] })}
+                          size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+                      ]),
+                    ),
+                  }
+                : {}),
           footer: <UsageShowAllRows label={`${t(`usage.widgets.${props.id}`)}: ${label}`}
             total={block.rowCount} hidden={lead.hidden} expanded={block.showingAll}
             unlisted={block.truncated > 0 && lead.hidden === 0 ? t('usage.board.page.moreRows', { count: block.truncated }) : null}

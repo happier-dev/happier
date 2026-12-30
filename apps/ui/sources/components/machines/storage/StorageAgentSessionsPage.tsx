@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { StyleSheet } from 'react-native-unistyles';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { LocalHistorySessionRowV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { useMachineTabCompactLayout } from '@/components/machines/page/useMachineTabCompactLayout';
@@ -15,6 +16,7 @@ import { StorageSayLine } from '@/components/storage/StorageSayLine';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { Icon } from '@/components/ui/icons/Icon';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -40,7 +42,9 @@ import { StoragePageHead } from './StoragePageHead';
 import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure, formatStorageSize } from './storageViewModel';
 
-const SORTS = ['newest', 'oldest', 'largest', 'leaving'] as const satisfies readonly NonNullable<LocalHistoryQuery['sort']>[];
+type Sort = NonNullable<LocalHistoryQuery['sort']>;
+/** A log that leaves within a week asks for a look (lab `lhTable`: its date in the attention ink). */
+const LEAVES_SOON_MS = 7 * 86_400_000;
 const NO_ROWS: readonly LocalHistorySessionRowV1[] = [];
 const NO_SOURCES: readonly LocalHistorySourceStatus[] = [];
 
@@ -102,6 +106,9 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const removable = (row: LocalHistorySessionRowV1) => sourcesByKey.get(localHistorySourceKey(row.source))?.bulkRemove?.allowed === true;
     const collectable = rows.flatMap(row => row.item && removable(row) ? [row.item] : []);
     const ticks = !storage.offline && collectable.some(entry => entry.collectable);
+    // The pile's second way out (lab `lhTable` bulk): the ticked rows of this page that would leave and can be kept longer.
+    const keepable = rows.filter(row => row.leavesAtMs !== null && sourcesByKey.get(localHistorySourceKey(row.source))?.canKeep
+        && collect.items.some(entry => entry.itemId === row.item?.itemId));
     const removes = sources.some(row => row.bulkRemove?.allowed);
     const editQuery = (change: LocalHistoryQuery) => {
         setCursorHistory([]);
@@ -136,8 +143,11 @@ export function StorageAgentSessionsPage(props: Readonly<{
     return (
         <View testID="machine-storage-agent-sessions" onLayout={layout.onLayout}>
             <StoragePageHead title={t('machineStorage.localHistory.title')} onBack={props.onBack}>
-                {headline ? <StorageSayLine lead={headline}
-                    text={totals.value?.leavingSoonCount ? `· ${t('machineStorage.localHistory.leavingSoonCount', { count: totals.value.leavingSoonCount })}` : ''} /> : null}
+                {headline ? <StorageSayLine lead={`${headline}.`} text={[
+                    totals.value?.leavingSoonCount ? `${t('machineStorage.localHistory.leavingSoonCount', { count: totals.value.leavingSoonCount })}.` : null,
+                    // True only while no Agent here has Happier's cleanup on; a phone keeps the figures alone.
+                    layout.compact || sources.some(row => row.olderThanDays !== null) ? null : t('machineStorage.localHistory.onlyByChoice'),
+                ].filter(Boolean).join(' ')} /> : null}
             </StoragePageHead>
             {target.offline ? (
                 <>
@@ -173,31 +183,28 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     ) : null}
                     <ItemGroup title={t('machineStorage.localHistory.sessionsTitle')} surface="none"
                         titleAccessory={refreshing ? <ActivitySpinner size="small" testID="local-history-refreshing" /> : undefined}>
-                        <View style={styles.toolbar}>
+                        <View style={layout.compact ? styles.toolbarStacked : styles.toolbar}>
                             <CompactSearchField testID="local-history-search" value={searchDraft} placeholder={t('machineStorage.localHistory.search')}
                                 onChangeText={text => { setSearchDraft(text); if (!text) editQuery({ search: undefined }); }}
                                 onSubmitEditing={() => editQuery({ search: searchDraft.trim() || undefined })}
-                                style={styles.search} />
-                            <CompactSearchField testID="local-history-project" value={projectDraft} placeholder={t('machineStorage.localHistory.project')}
+                                style={layout.compact ? undefined : styles.search} />
+                            {/* A phone finds and filters; the project, Agent and order stay with the table (lab `lhTable` phone). */}
+                            {layout.compact && !query.project ? null : <CompactSearchField testID="local-history-project" value={projectDraft} placeholder={t('machineStorage.localHistory.project')}
                                 onChangeText={text => { setProjectDraft(text); if (!text) editQuery({ project: undefined }); }}
                                 onSubmitEditing={() => editQuery({ project: projectDraft.trim() || undefined })}
-                                style={styles.search} />
-                            <SegmentedTabBar<'all' | 'leavingSoon'> segmentSizing="content" role="radiogroup"
+                                style={layout.compact ? undefined : styles.search} />}
+                            <SegmentedTabBar<'all' | 'leavingSoon'> segmentSizing={layout.compact ? 'equal' : 'content'} role="radiogroup"
                                 accessibilityLabel={t('machineStorage.localHistory.sessionsTitle')} testIDPrefix="local-history-filter"
                                 tabs={[
                                     { id: 'all', label: t('machineStorage.localHistory.all'), count: allCounts ? String(count) : undefined },
                                     { id: 'leavingSoon', label: t('machineStorage.localHistory.leavingSoon'), count: totals.value?.leavingSoonCount?.toString() },
                                 ]} activeTabId={filter} onSelectTab={id => editQuery({ leavingSoon: id === 'leavingSoon' || undefined })} />
-                            {sources.length > 1 ? <PolicyValueSelect testID="local-history-source"
+                            {sources.length > 1 && (!layout.compact || query.source) ? <PolicyValueSelect testID="local-history-source"
                                 label={t('machineStorage.localHistory.allAgents')} value={sourcesByKey.get(sourceValue)?.label ?? t('machineStorage.localHistory.allAgents')}
                                 selectedId={sourceValue} choices={[
                                     { id: '', title: t('machineStorage.localHistory.allAgents') },
                                     ...sources.map(row => ({ id: localHistorySourceKey(row.source), title: row.label })),
                                 ]} onSelect={id => editQuery({ source: sourcesByKey.get(id)?.source })} /> : null}
-                            <PolicyValueSelect testID="local-history-sort"
-                                label={t('machineStorage.localHistory.sortLabel')} value={t(`machineStorage.localHistory.sort.${sort}`)}
-                                choices={SORTS.map(id => ({ id, title: t(`machineStorage.localHistory.sort.${id}`) }))}
-                                selectedId={sort} onSelect={id => editQuery({ sort: SORTS.find(value => value === id) })} />
                         </View>
                     </ItemGroup>
                     {unavailable?.length ? (
@@ -210,7 +217,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     ) : null}
                     {rows.length || cursorHistory.length || list.value?.nextCursor ? (
                         <ItemGroup header="none">
-                            {rows.length > 0 && !layout.compact ? <SessionTableHead ticks={ticks} /> : null}
+                            {rows.length > 0 && !layout.compact ? <SessionTableHead ticks={ticks} sort={sort} onSort={next => editQuery({ sort: next })} /> : null}
                             {rows.map((row, index) => {
                                 const source = sourcesByKey.get(localHistorySourceKey(row.source));
                                 return <AgentSessionRow key={localHistoryRowKey(row)} row={row}
@@ -219,7 +226,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                     namesAgent={sources.some(other => other !== source && other.source.agentId === row.source.agentId)}
                                     source={source} serverId={props.serverId} compact={layout.compact}
                                     disabled={!target.enabled} showDivider={index < rows.length - 1 || Boolean(list.value?.nextCursor || cursorHistory.length)}
-                                    onKeep={source?.canKeep && row.leavesAtMs !== null ? () => showLocalHistoryKeepSheet({
+                                    onKeep={source?.canKeep && row.leavesAtMs !== null && !(ticks && row.item?.collectable && removable(row)) ? () => showLocalHistoryKeepSheet({
                                         rows: [row], sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory,
                                     }) : undefined} />;
                             })}
@@ -247,7 +254,10 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     </ItemGroup> : null}
                     {storage.summary && storage.status !== 'policy_unavailable' && (removes || receipt) ? (
                         <StoragePileDock capacityKey={storage.key} serverId={props.serverId} machineId={props.machineId}
-                            machineName={props.machineName} summary={storage.summary} compact={layout.compact} readOnly={storage.offline} />
+                            machineName={props.machineName} summary={storage.summary} compact={layout.compact} readOnly={storage.offline}
+                            keepAction={keepable.length ? { label: t('machineStorage.localHistory.keep'), onPress: () => showLocalHistoryKeepSheet({
+                                rows: keepable, sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory,
+                            }) } : undefined} />
                     ) : null}
                 </>
             )}
@@ -260,20 +270,47 @@ function TickSpace() {
     return <View style={styles.tickSpace}><StorageCollectToggle state={null} label="" /></View>;
 }
 
-/** The columns' names; a phone row carries its facts beneath the title, so it has none to name (lab `lhTable` phone). */
-function SessionTableHead(props: Readonly<{ ticks: boolean }>) {
+/**
+ * The columns' names, and the order: a column that can order the list says so (lab `lhTable`). A phone row carries its
+ * facts beneath the title, so it has none to name.
+ */
+function SessionTableHead(props: Readonly<{ ticks: boolean; sort: Sort; onSort: (sort: Sort) => void }>) {
+    const { sort, onSort } = props;
     return (
-        <View style={styles.tableHead} accessibilityRole="header">
+        <View style={styles.tableHead}>
             {props.ticks ? <TickSpace /> : null}
             <View style={styles.markSpace} />
             <Text style={[styles.meta, styles.title]}>{t('machineStorage.localHistory.columns.session')}</Text>
-            <Text style={[styles.meta, styles.activity]}>{t('machineStorage.localHistory.columns.activity')}</Text>
-            <Text style={[styles.meta, styles.size]}>{t('machineStorage.localHistory.columns.size')}</Text>
+            <SortHead id="activity" active={sort === 'newest' || sort === 'oldest'} ascending={sort === 'oldest'}
+                style={styles.activity} onPress={() => onSort(sort === 'newest' ? 'oldest' : 'newest')} />
+            <SortHead id="size" active={sort === 'largest'} style={styles.size} end onPress={() => onSort('largest')} />
             <Text style={[styles.meta, styles.subagents]}>{t('machineStorage.localHistory.columns.subagents')}</Text>
             <Text style={[styles.meta, styles.link]}>{t('machineStorage.localHistory.columns.linked')}</Text>
-            <Text style={[styles.meta, styles.leaves]}>{t('machineStorage.localHistory.columns.leaves')}</Text>
+            <SortHead id="leaves" active={sort === 'leaving'} ascending style={styles.leaves} end onPress={() => onSort('leaving')} />
         </View>
     );
+}
+
+function SortHead(props: Readonly<{
+    id: 'activity' | 'size' | 'leaves'; active: boolean; ascending?: boolean; end?: boolean; style: StyleProp<ViewStyle>; onPress: () => void;
+}>) {
+    const { theme } = useUnistyles();
+    const label = t(`machineStorage.localHistory.columns.${props.id}`);
+    return (
+        <View style={props.style} aria-sort={!props.active ? 'none' : props.ascending ? 'ascending' : 'descending'}>
+            <HappierPressable testID={`local-history-sort-${props.id}`} accessibilityRole="button" accessibilityLabel={label}
+                accessibilityHint={t('machineStorage.localHistory.sortLabel')} onPress={props.onPress}
+                style={[styles.sortHead, props.end ? styles.sortHeadEnd : null]}>
+                <Text style={[styles.meta, props.active ? styles.sortActive : null]} numberOfLines={1}>{label}</Text>
+                {props.active ? <Icon name={props.ascending ? 'caret-up' : 'caret-down'} size={12} color={theme.colors.text.primary} /> : null}
+            </HappierPressable>
+        </View>
+    );
+}
+
+/** A log's id as people compare it: its two ends (lab `lhTable` "2f8a…c41e"). */
+function shortSessionId(id: string): string {
+    return id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id;
 }
 
 function AgentSessionRow(props: Readonly<{
@@ -295,27 +332,44 @@ function AgentSessionRow(props: Readonly<{
     const { row, source } = props;
     const title = row.title || row.remoteSessionId;
     const activity = formatStorageDay(row.updatedAtMs);
-    const size = row.sizeBytes === null ? '—' : formatMachineBytes(row.sizeBytes, 'storage');
+    const size = row.sizeBytes === null ? '–' : formatMachineBytes(row.sizeBytes, 'storage');
     const leaves = describeLocalHistoryStay(row, props.removable, props.compact);
     const inUse = row.item?.verdict === 'forbidden' && row.item.reason.code === 'in_use';
     const onOpenLinked = row.linkedSessionId ? () => {
         router.push(buildScopedSessionRouteHref({ sessionId: row.linkedSessionId!, serverId: props.serverId }));
     } : undefined;
+    const leavesInk = row.kept ? styles.kept
+        : row.leavesAtMs !== null && row.leavesAtMs - Date.now() < LEAVES_SOON_MS ? styles.leavesSoon
+            : row.leavesAtMs === null ? styles.stays : null;
     const links = leaves || props.onKeep ? (
-        <View style={[styles.links, props.compact ? null : styles.leaves]}>
+        <View style={props.compact ? styles.compactLine : [styles.links, styles.leaves]}>
             {leaves && inUse ? <InlineStatus tone="success" label={leaves} />
-                : leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay]}>{leaves}</Text> : null}
-            {props.onKeep ? <View><TextLinkButton size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
+                : leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay, leavesInk]}>{leaves}</Text> : null}
+            {props.onKeep ? <View><TextLinkButton testID={`local-history-session-${row.remoteSessionId}-keep`} size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
         </View>
     ) : null;
     const linked = onOpenLinked && !props.compact ? (
         <IconButton iconName="link" variant="plain" size={24} iconSize={14} tooltip={t('machineStorage.localHistory.linked')}
             accessibilityLabel={t('machineStorage.localHistory.linked')} onPress={onOpenLinked} />
-    ) : onOpenLinked ? <TextLinkButton label={t(leaves === null ? 'machineStorage.localHistory.staysLinked' : 'machineStorage.localHistory.linked')} onPress={onOpenLinked} size="meta" /> : null;
-    const subtitle = [props.namesAgent ? source?.label : null, row.project, props.compact ? null : row.remoteSessionId]
-        .filter(Boolean).join(' · ');
+    ) : onOpenLinked ? <TextLinkButton presentation="inline" label={t(leaves === null ? 'machineStorage.localHistory.staysLinked' : 'machineStorage.localHistory.linked')} onPress={onOpenLinked} size="meta" /> : null;
+    const project = row.project ? resolveWorkspacePathBasenameV1(row.project) : null;
+    // An untitled log already carries its whole id as its name.
+    const id = row.title && row.title !== row.remoteSessionId ? shortSessionId(row.remoteSessionId) : null;
+    const place = [props.namesAgent ? source?.label : null, project, id].filter(Boolean).join(' · ');
+    const activityFacts = [props.namesAgent ? source?.label : null, activity,
+        row.subagentTranscripts ? t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts }) : null].filter(Boolean).join(' · ');
     return (
-        <Item testID={`local-history-session-${row.remoteSessionId}`} title={title} titleLines={1} subtitle={subtitle} subtitleLines={1}
+        <Item testID={`local-history-session-${row.remoteSessionId}`} title={title} titleLines={1} subtitleLines={1} contentAlign={props.compact ? 'start' : undefined}
+            // A phone has no columns: when, and what becomes of the log, stand beneath its title (lab `lhTable` phone).
+            subtitle={props.compact ? (
+                <View style={styles.compactDetails}>
+                    <View style={styles.compactLine}>
+                        <Text style={styles.meta}>{linked ? `${activityFacts} ·` : activityFacts}</Text>
+                        {linked}
+                    </View>
+                    {links}
+                </View>
+            ) : place}
             mode="info" showDivider={props.showDivider} accessoryMaxWidth="row"
             leftElement={<View style={styles.lead}>
                 {props.collect === undefined ? null : <StorageCollectToggle state={props.collect?.state ?? null} onPress={props.collect?.onToggle} onKeyDown={props.collect?.onKeyDown}
@@ -329,20 +383,12 @@ function AgentSessionRow(props: Readonly<{
                     <Text style={[styles.meta, styles.activity]}>{activity}</Text>
                     <Text style={[styles.number, styles.size]}>{size}</Text>
                     <Text style={[styles.meta, styles.subagents]} accessibilityLabel={row.subagentTranscripts == null ? undefined : t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts })}>
-                        {row.subagentTranscripts ?? '—'}
+                        {row.subagentTranscripts ?? '–'}
                     </Text>
                     <View style={styles.link}>{linked}</View>
                     {links}
                 </View>
-            )}
-            bottomElementInset="text"
-            bottomElement={props.compact ? (
-                <View style={styles.compactDetails}>
-                    <Text style={styles.meta}>{activity}{row.subagentTranscripts ? ` · ${t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts })}` : null}</Text>
-                    {links}
-                    {linked}
-                </View>
-            ) : undefined} />
+            )} />
     );
 }
 
@@ -352,14 +398,22 @@ const styles = StyleSheet.create((theme) => ({
     lead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     markSpace: { width: AGENT_MARK_PX, marginRight: HAPPIER_PAGE_METRICS.rowLeadingGapPx - theme.space.s8 },
     toolbar: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+    toolbarStacked: { gap: theme.space.s8 },
     search: { minWidth: 145, flex: 1 },
     tableHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8,
         borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.subtle },
     tickSpace: { marginRight: HAPPIER_PAGE_METRICS.rowLeadingGapPx - theme.space.s8 },
-    compactDetails: { alignItems: 'flex-start', gap: theme.space.s4 },
+    compactDetails: { alignItems: 'flex-start' },
+    compactLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4 },
+    sortHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    sortHeadEnd: { justifyContent: 'flex-end' },
+    sortActive: { ...Typography.default('medium'), color: theme.colors.text.primary },
+    kept: { ...Typography.default('medium'), color: theme.colors.text.primary },
+    stays: { color: theme.colors.text.tertiary },
+    leavesSoon: { ...Typography.default('medium'), color: theme.colors.state.warning.textForeground },
     figures: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     title: { flex: 1 },
-    activity: { width: 85 },
+    activity: { width: 96 },
     size: { width: 72, textAlign: 'right' },
     subagents: { width: 75, textAlign: 'right' },
     link: { width: 55, alignItems: 'center', textAlign: 'center' },

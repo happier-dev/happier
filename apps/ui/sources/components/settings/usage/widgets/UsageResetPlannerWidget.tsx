@@ -106,15 +106,17 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   // With room for a lane per plan the planner is the timeline across the coming days (lab `p2reset`, p2sheet-D); a
   // narrow column (a phone, lab p2sheet-P) lists the next resets first with the rest one press away.
   const width = presentation?.geometry?.width ?? null;
-  const week = useCalendarSizes && presentation?.size === 'medium';
+  const homeWeek = layoutId === null && presentation?.size === 'medium';
+  const week = useCalendarSizes && presentation?.size === 'medium' && !homeWeek;
   const calendar = useCalendarSizes && (presentation?.size === 'full' || presentation?.size === 'tall' || presentation?.size === 'large');
-  // Wide is the next reset beside the coming week as one strip (Home's default Resets, lab final Home): the size
-  // chooses it, never the card's pixel width, which on Home always has room for a lane per plan.
-  const strip = useCalendarSizes && presentation?.size === 'wide';
+  // Wide is the next reset beside the coming week as one strip (Home's default Resets, lab final Home), Medium on Home
+  // the figure over the same strip: the size chooses it, never the card's pixel width, which on Home always has room
+  // for a lane per plan.
+  const strip = homeWeek || (useCalendarSizes && presentation?.size === 'wide');
   const laneRoom = width !== null && width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx;
   // Full is the calendar where lanes keep their side labels; a phone column is the agenda under the same lead.
   const lanes = week || (calendar && (width === null || laneRoom)) || (!tile && !strip && laneRoom);
-  const phone = useDeviceType() === 'phone';
+  const stacked = useDeviceType() === 'phone' || homeWeek;
   const [expanded, setExpanded] = React.useState(false);
   const [retainedWallets, setRetainedWallets] = React.useState<ReadonlySet<string>>(() => new Set());
   const retainWallet = React.useCallback((accountKey: string, retain: boolean) => {
@@ -131,7 +133,8 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   // A scoped Session keeps its private queued-message list. The Account view uses metadata only.
   const sessions = props.query.session;
   const sessionId = Array.isArray(sessions) ? (sessions.length === 1 ? sessions[0]! : null) : (sessions ?? null);
-  useWidgetFrameBodyCaption(t('usage.board.plans.resetsCaption'));
+  // Off the Usage page (a Home card) the reset it leads with names its account.
+  useWidgetFrameBodyCaption(layoutId === null ? null : t('usage.board.plans.resetsCaption'));
   if (projection.accounts.length === 0) {
     return (
       <View style={styles.body}>
@@ -181,13 +184,13 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
           reason={t('usage.board.plans.resetsNoneReason')}
         />
       ) : projection.events.length > 0 && stripDaybreaks ? (
-        // A phone has no room for the strip beside the figure: the figure stands over it.
-        <View style={phone ? styles.body : styles.stripRow}>
-          {nextReset ? <View style={phone ? null : styles.stripLead}>
+        // Medium and a phone have no room for the strip beside the figure: the figure stands over it.
+        <View style={stacked ? styles.body : styles.stripRow}>
+          {nextReset ? <View style={stacked ? null : styles.stripLead}>
             <ResetSummary accounts={projection.accounts} event={nextReset} nameOf={nameOf} nowMs={nowMs} hairline={false}
               testID={`${props.testID}.next`} />
           </View> : null}
-          <View style={phone ? null : styles.stripPlot}>
+          <View style={stacked ? null : styles.stripPlot}>
             <ResetWeekStrip accounts={projection.accounts} events={projection.events} nameOf={nameOf} nowMs={nowMs}
               daybreaks={stripDaybreaks} nextKey={nextReset?.key ?? null} testID={`${props.testID}.week`} />
           </View>
@@ -544,12 +547,16 @@ function ResetWeekStrip(
     for (let day = 0; day < days.length; day += 1) {
       const mine = marks.filter(mark => mark.day === day);
       if (mine.length === 0) continue;
-      const start = day === 0 ? Math.max(x(mine[0]!.events[0]!.atMs) - markSize / 2, nowX + 4) : x(days[day]!) + 4;
       const end = x(daybreaks[day + 1]!) - 2;
+      const widthOf = (mark: WeekStripMark) => markSize + (mark.events.length > 1 ? WEEK_STRIP_COUNT_WIDTH : 4);
+      // Today's marks stand after now, but late in a narrow day they keep to their own day rather than run into tomorrow's.
+      const start = day === 0
+        ? Math.max(inset, Math.min(Math.max(x(mine[0]!.events[0]!.atMs) - markSize / 2, nowX + 4), end - Math.max(...mine.map(widthOf))))
+        : x(days[day]!) + 4;
       let left = start;
       let line = 0;
       for (const mark of mine) {
-        const markWidth = markSize + (mark.events.length > 1 ? WEEK_STRIP_COUNT_WIDTH : 4);
+        const markWidth = widthOf(mark);
         if (left + markWidth > end && left > start) { line += 1; left = start; }
         if (line >= WEEK_STRIP_MARK_LINES) { hiddenByDay.set(day, (hiddenByDay.get(day) ?? 0) + mark.events.length); continue; }
         placed.push({ mark, left, line });

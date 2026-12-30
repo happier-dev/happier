@@ -28,9 +28,10 @@ export type MachineFactCell = Readonly<{
 }>;
 
 /**
- * A row of fact cells in one sheet, parted by hairlines (the machine page's "More from" and "How it's set up"): on a
- * wide page each fact is a cell with its name over its value and one quiet line; on a phone each is a row with its
- * value at the end of the name's line, or beneath the name when the two do not fit on one, and the quiet line last. A cell that opens a setting carries a chevron by its name.
+ * Fact cells in one sheet, parted by hairlines (the machine page's "More from" and "How it's set up"): a name over its
+ * value and one quiet line, side by side on a wide page. On a phone the facts a machine reports stand one per line,
+ * where a long value ("Terminals 14 of 4,096 · Processes …") wraps whole, and the settings stand two by two (lab b1
+ * at 390). A cell that opens a setting carries a chevron by its name.
  */
 export const MachineFactCells = React.memo(function MachineFactCells(
   props: Readonly<{
@@ -40,16 +41,16 @@ export const MachineFactCells = React.memo(function MachineFactCells(
 ) {
   const { theme } = useUnistyles();
   const phone = useDeviceType() === 'phone';
-  return (
-    <View testID={props.testID} style={phone ? null : styles.cells}>
-      {props.cells.map((cell, index) => {
+  const columns = !phone ? props.cells.length : props.cells.some((cell) => cell.onPress) ? 2 : 1;
+  const drawCell = (cell: MachineFactCell, column: number) => {
         const label = [cell.label, cell.value, cell.detail]
           .filter(Boolean)
           .join(', ');
         const valueInk = cell.valueNeedsYou ? { color: theme.colors.state.attention.textForeground } : null;
+        const wraps = columns === 1 ? undefined : phone ? 2 : 1;
         const detail = cell.detail ? (
           <Text
-            numberOfLines={1}
+            numberOfLines={wraps}
             style={[
               styles.detail,
               cell.detailNeedsYou
@@ -72,7 +73,7 @@ export const MachineFactCells = React.memo(function MachineFactCells(
             <Text numberOfLines={1} style={styles.label}>
               {cell.label}
             </Text>
-            {cell.onPress && !phone ? (
+            {cell.onPress ? (
               <View style={styles.chevron}>
                 <Icon
                   name="caret-right"
@@ -83,43 +84,19 @@ export const MachineFactCells = React.memo(function MachineFactCells(
             ) : null}
           </View>
         );
-        const body = phone ? (
-          <>
-            <View style={styles.phoneText}>
-              <View style={styles.phoneHead}>
-                <View style={styles.phoneName}>{name}</View>
-                <Text numberOfLines={1} style={[styles.phoneValue, valueInk]}>
-                  {cell.value}
-                </Text>
-              </View>
-              {detail}
-            </View>
-            {cell.onPress ? (
-              <Icon
-                name="caret-right"
-                size={ICON_SIZE.xs}
-                color={theme.colors.text.tertiary}
-              />
-            ) : null}
-          </>
-        ) : (
+        const body = (
           <>
             {name}
-            <Text numberOfLines={1} style={[styles.value, valueInk]}>
+            <Text numberOfLines={wraps} style={[styles.value, valueInk]}>
               {cell.value}
             </Text>
             {detail}
           </>
         );
-        const style = phone
-          ? [styles.phoneRow]
-          : [styles.cell, index > 0 ? styles.cellDivider : null];
-        const rule = phone && index > 0 ? <SectionGridRule /> : null;
-        return (
-          <React.Fragment key={cell.key}>
-          {rule}
-          {cell.onPress ? (
+        const style = [styles.cell, column > 0 ? styles.cellDivider : null];
+        return cell.onPress ? (
           <HappierPressable
+            key={cell.key}
             testID={cell.testID}
             accessibilityRole="button"
             accessibilityLabel={label}
@@ -135,6 +112,7 @@ export const MachineFactCells = React.memo(function MachineFactCells(
           </HappierPressable>
         ) : (
           <View
+            key={cell.key}
             testID={cell.testID}
             accessible
             accessibilityLabel={label}
@@ -142,10 +120,22 @@ export const MachineFactCells = React.memo(function MachineFactCells(
           >
             {body}
           </View>
-        )}
-          </React.Fragment>
         );
-      })}
+  };
+  const rows: (readonly MachineFactCell[])[] = [];
+  for (let index = 0; index < props.cells.length; index += columns) rows.push(props.cells.slice(index, index + columns));
+  return (
+    <View testID={props.testID}>
+      {rows.map((row, index) => (
+        <React.Fragment key={row[0]!.key}>
+          {index > 0 ? <SectionGridRule /> : null}
+          <View style={styles.cells}>
+            {row.map(drawCell)}
+            {/* The last setting of an odd count keeps its column. */}
+            {columns === 2 && row.length === 1 ? <View style={styles.cell} /> : null}
+          </View>
+        </React.Fragment>
+      ))}
     </View>
   );
 });
@@ -175,35 +165,6 @@ const styles = StyleSheet.create((theme) => ({
   chevron: {
     marginLeft: 'auto',
   },
-  phoneRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s12,
-    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
-    paddingVertical: PAGE_LIST_METRICS.rowPaddingVerticalPx,
-  },
-  // Name, value, then the quiet line, in the order the wide cell reads (D6-6).
-  phoneText: {
-    flex: 1,
-    minWidth: 0,
-    gap: theme.space.s2,
-  },
-  // A value that cannot stand beside its name on the phone's line ("Terminals 14 of 4,096 · Processes …") wraps whole
-  // beneath it instead of being cut (D5-7): the name keeps its natural width as its basis, so the line breaks before it
-  // shrinks either one; a short value still ends the name's line.
-  phoneHead: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    columnGap: theme.space.s12,
-    rowGap: theme.space.s2,
-  },
-  phoneName: {
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: 'auto',
-    minWidth: 0,
-  },
   label: {
     ...Typography.variant('meta'),
     ...Typography.default('medium'),
@@ -212,14 +173,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   value: {
     ...Typography.variant('label', 'semiBold'),
-    ...Typography.tabular(),
-    color: theme.colors.text.primary,
-  },
-  phoneValue: {
-    flexShrink: 1,
-    minWidth: 0,
-    ...Typography.variant('meta'),
-    ...Typography.default('medium'),
     ...Typography.tabular(),
     color: theme.colors.text.primary,
   },

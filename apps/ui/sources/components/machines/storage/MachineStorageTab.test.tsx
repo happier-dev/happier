@@ -283,12 +283,11 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Follow-up changes'));
         expect(screen.getTextContent()).not.toContain('Bring session logs home');
         expect(listReads()).toHaveLength(2);
-        await screen.pressByTestIdAsync('local-history-sort.trigger');
-        await vi.waitFor(async () => {
-            await act(async () => {});
-            expect(screen.findByTestId('local-history-sort:oldest')).not.toBeNull();
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 1000 } } });
         });
-        await screen.pressByTestIdAsync('local-history-sort:oldest');
+        // The column that orders the list names it; pressing it again turns the order round.
+        await screen.pressByTestIdAsync('local-history-sort-activity');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bring session logs home'));
         expect(listReads()).toHaveLength(3);
         expect(listReads().at(-1)?.[0].payload).toMatchObject({ sort: 'oldest' });
@@ -528,14 +527,16 @@ describe('MachineStorageTab', () => {
             });
             await screen.pressByTestIdAsync(`${period}:${id}`);
         };
+        // The period reads in bold inside its sentence, so the text comes in parts.
+        const bare = (text: string) => text.replace(/\s+/g, '');
         const periodText = (days: number) => t('machineStorage.localHistory.retentionDays', {
-            label: 'Claude Code', days: t('machineStorage.localHistory.days', { days }),
+            days: t('machineStorage.localHistory.days', { days }),
         });
         modal.current!.spies.confirm.mockClear();
 
         await choose('3650');
         await vi.waitFor(() => expect(writes).toMatchObject([{ source: claude, days: 3650, expectedCurrentDays: 365 }]));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(3650)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(3650))));
         expect(previews).toEqual([]);
         expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
 
@@ -552,7 +553,7 @@ describe('MachineStorageTab', () => {
         modal.current!.spies.confirm.mockResolvedValueOnce(true);
         await choose('30');
         await vi.waitFor(() => expect(writes).toMatchObject([{ days: 3650 }, { source: claude, days: 30, expectedCurrentDays: 3650 }]));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(30)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(30))));
         expect(modal.current!.spies.confirm).toHaveBeenCalledTimes(2);
         // The shorter period leaves two logs leaving soon; the page says so without being left and opened again.
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leavingSoonCount', { count: 2 })));
@@ -590,10 +591,12 @@ describe('MachineStorageTab', () => {
             });
             await screen.pressByTestIdAsync(`${period}:${id}`);
         };
+        // The period reads in bold inside its sentence, so the text comes in parts.
+        const bare = (text: string) => text.replace(/\s+/g, '');
         const periodText = (days: number) => t('machineStorage.localHistory.retentionDays', {
-            label: 'Claude Code', days: t('machineStorage.localHistory.days', { days }),
+            days: t('machineStorage.localHistory.days', { days }),
         });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(30)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(30))));
         const readsBefore = statusReads;
         modal.current!.spies.alert.mockClear();
         // Claude itself moved the period to 90 days after the page showed 30.
@@ -602,14 +605,14 @@ describe('MachineStorageTab', () => {
         await choose('365');
         await vi.waitFor(() => expect(modal.current!.spies.alert.mock.calls.at(-1)?.[1]).toBe(t('machineStorage.localHistory.changed')), { timeout: 5_000 });
         await vi.waitFor(() => expect(statusReads).toBeGreaterThan(readsBefore), { timeout: 5_000 });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(90)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(90))));
 
         await choose('365');
         await vi.waitFor(() => expect(writes).toMatchObject([
             { source: claude, days: 365, expectedCurrentDays: 30 },
             { source: claude, days: 365, expectedCurrentDays: 90 },
         ]));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(365)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(365))));
     });
 
     describe('Session logs a person can remove', () => {
@@ -706,6 +709,32 @@ describe('MachineStorageTab', () => {
             return { sheet, setChrome };
         }
 
+        const switchCleanup = async (screen: Awaited<ReturnType<typeof mountLogs>>['screen'], on: boolean) => {
+            await seen(() => expect(screen.findByTestId(`${cleanupId}-switch`)).not.toBeNull());
+            await act(async () => { screen.findByTestId(`${cleanupId}-switch`)!.props.onValueChange(on); });
+        };
+
+        it('keeps the ticked Session logs that leave from the pile, and offers it on the row only where no box can', async () => {
+            const claude = { agentId: 'claude', sourceKey: 'native' };
+            const leavesAtMs = Date.now() + 3 * 86400_000;
+            const { screen } = await mountLogs({
+                sources: [{ source: claude, label: 'Claude Code', ...files, ...allowed, canKeep: true }],
+                rows: [logRow('leaves', claude, 'caution', 'not_rebuildable', { leavesAtMs }), logRow('stays', claude, 'caution', 'not_rebuildable'),
+                    logRow('linked', claude, 'forbidden', 'facts_unavailable', { leavesAtMs, linkedSessionId: 'happier-1' })],
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-stays-collect')).not.toBeNull());
+            expect(screen.findByTestId('local-history-session-leaves-keep')).toBeNull();
+            expect(screen.findByTestId('local-history-session-linked-keep')).not.toBeNull();
+            await act(async () => { screen.pressByTestId('local-history-session-stays-collect'); });
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+            expect(screen.findByTestId('machine-storage-pile-keep')).toBeNull();
+            await act(async () => { screen.pressByTestId('local-history-session-leaves-collect'); });
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-keep')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-pile-keep'); });
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { props: { rows: LocalHistorySessionRowV1[] } };
+            expect(shown.props.rows.map(row => row.remoteSessionId)).toEqual(['leaves']);
+        });
+
         it('offers Undo immediately after moving only part of the Agent Sessions pile', async () => {
             const { screen, calls } = await mountLogs({
                 sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
@@ -787,7 +816,7 @@ describe('MachineStorageTab', () => {
             await seen(() => expect(screen.findByTestId('local-history-session-future')).not.toBeNull());
             expect.soft(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(past) }));
             expect.soft(screen.getTextContent()).toContain('Leaves at the Agent’s next cleanup');
-            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(future) }));
+            expect(screen.getTextContent()).toContain(formatStorageDay(future));
         });
 
         it('gives compact Session activity its own line and makes the linked reason the link', async () => {
@@ -823,8 +852,8 @@ describe('MachineStorageTab', () => {
             for (const why of ['inUse', 'staysKept', 'staysLinked', 'staysUnchecked', 'cleanupOff'] as const) {
                 expect(text).toContain(t(`machineStorage.localHistory.${why}`));
             }
-            expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull();
-            expect(screen.findByTestId('local-history-retention-codex-native-cleanup.trigger')).toBeNull();
+            expect(screen.findByTestId(`${cleanupId}-switch`)).not.toBeNull();
+            expect(screen.findByTestId('local-history-retention-codex-native-cleanup-switch')).toBeNull();
         });
 
         it('turns cleanup on only after the first batch is confirmed and shows the batch again when it changed', async () => {
@@ -847,25 +876,19 @@ describe('MachineStorageTab', () => {
                         ? { batchId: 'cleanup-1', mode: 'trash', inTrashBytes: 192, freedBytes: 0, trashEntryIds: ['e-old-one'], outcomes: [{ itemId: 'old-one', status: 'moved' }] } : null };
                 },
             });
-            const choose = async (id: string) => {
-                await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
-                await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
-                await seen(() => expect(screen.findByTestId(`${cleanupId}:${id}`)).not.toBeNull());
-                await screen.pressByTestIdAsync(`${cleanupId}:${id}`);
-            };
             const days = t('machineStorage.localHistory.days', { days: 90 });
             const body = (count: number) => t('machineStorage.localHistory.cleanupPreview', { count, size: formatMachineBytes(count * 64, 'storage'), days });
             const confirm = modal.current!.spies.confirm;
             confirm.mockClear();
 
             confirm.mockResolvedValueOnce(false);
-            await choose('90');
+            await switchCleanup(screen, true);
             await seen(() => expect(confirm).toHaveBeenCalledTimes(1));
             expect(confirm.mock.calls[0]?.slice(0, 2)).toEqual([t('machineStorage.localHistory.cleanupTitle', { label: 'Pi' }), body(1)]);
             expect(writes).toEqual([]);
 
             confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
-            await choose('90');
+            await switchCleanup(screen, true);
             await seen(() => expect(writes).toHaveLength(2));
             expect(confirm.mock.calls.slice(1).map(call => call[1])).toEqual([body(2), body(3)]);
             expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: 90, reviewedBatch: 'batch-2' }, { olderThanDays: 90, reviewedBatch: 'batch-3' }]);
@@ -885,10 +908,8 @@ describe('MachineStorageTab', () => {
             });
             modal.current!.spies.confirm.mockClear();
             await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
-            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn', { days: t('machineStorage.localHistory.days', { days: 90 }) }));
-            await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
-            await seen(() => expect(screen.findByTestId(`${cleanupId}:off`)).not.toBeNull());
-            await screen.pressByTestIdAsync(`${cleanupId}:off`);
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn'));
+            await switchCleanup(screen, false);
             await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupAvailable')));
             expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: null, expectedCurrentDays: 90 }]);
             expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
@@ -906,16 +927,12 @@ describe('MachineStorageTab', () => {
                 },
             });
             modal.current!.spies.confirm.mockResolvedValueOnce(true);
-            await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
-            await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
-            await seen(() => expect(screen.findByTestId(`${cleanupId}:90`)).not.toBeNull());
-            await screen.pressByTestIdAsync(`${cleanupId}:90`);
+            await switchCleanup(screen, true);
             await seen(() => expect(modal.current!.spies.alert).toHaveBeenCalledWith(
                 t('common.warning'), t('machineStorage.localHistory.cleanupApplicationFailed'),
             ));
-            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn', {
-                days: t('machineStorage.localHistory.days', { days: 90 }),
-            }));
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn'));
+            expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull();
             expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull();
         });
 
@@ -930,10 +947,7 @@ describe('MachineStorageTab', () => {
                     return { olderThanDays: null, applied: null };
                 },
             });
-            await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
-            await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
-            await seen(() => expect(screen.findByTestId(`${cleanupId}:off`)).not.toBeNull());
-            await screen.pressByTestIdAsync(`${cleanupId}:off`);
+            await switchCleanup(screen, false);
             await seen(() => expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: null, expectedCurrentDays: 90 }]));
         });
 
@@ -949,7 +963,7 @@ describe('MachineStorageTab', () => {
             await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOff')));
             await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
             expect(screen.findAllHostsByTestId('local-history-session-old-one-collect')).toHaveLength(0);
-            expect(screen.findByTestId(`${cleanupId}.trigger`)).toBeNull();
+            expect(screen.findByTestId(`${cleanupId}-switch`)).toBeNull();
             expect(screen.findByTestId('machine-storage-pile-review')).toBeNull();
             expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.staysUnchecked'));
             expect(calls.filter(call => call.method === LOCAL_HISTORY_ACTION.status)).toHaveLength(2);
@@ -1614,6 +1628,15 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).not.toContain('pnpm store');
         expect(screen.getTextContent()).not.toContain(t('machineStorage.breakdown.canGo'));
         expect(screen.findByTestId('machine-storage-pile')).toBeNull();
+    });
+    it('says a machine has no worktrees and offers nothing to search or filter', async () => {
+        const { screen } = await mount({ id: 'storage', page: 'worktrees' }, {}, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST) return { revision: 1, items: [] };
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-worktrees-empty')).not.toBeNull()); });
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.worktrees.none'));
+        expect(screen.findByTestId('machine-storage-worktrees-find')).toBeNull();
     });
     it('refreshes mounted worktree evidence search when the language changes', async () => {
         await preloadTranslationsForSettings('fr');

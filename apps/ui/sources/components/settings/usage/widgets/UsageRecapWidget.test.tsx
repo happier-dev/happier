@@ -97,7 +97,7 @@ it('draws the period by Agent inside the report, after its fact row', async () =
   const screen = await mount();
   expect(screen.findByTestId('recap.facts')).toBeTruthy();
   expect(screen.findByTestId('recap.period')).toBeTruthy();
-  expect(screen.getTextContent()).toContain(t('usage.widgets.usage_flow'));
+  expect(screen.getTextContent().toLowerCase()).toContain(t('usage.board.page.byAgent').toLowerCase());
 });
 
 // Lab urecap-M: the period's legend says each Agent's share, the same one the headline leads with.
@@ -496,9 +496,7 @@ describe('private Galaxy', () => {
     expect(chart).toBeTruthy();
     await act(async () => chart!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } }));
     expect(screen.findByTestId('galaxy.runLengthChart-spiral')).toBeTruthy();
-    // How to read the drawing, with its open-turn notice first, is said when the values open (82E).
-    expect(screen.getTextContent()).not.toContain('Each star is a closed turn.');
-    await screen.pressByTestIdAsync('galaxy.runLengthChart-values-toggle');
+    // How to read the drawing stands under it, with its open-turn notice first.
     const text = screen.getTextContent();
     expect(text.match(/1 still running, not counted\./g)).toHaveLength(1);
     expect(text.indexOf('1 still running, not counted.')).toBeLessThan(text.indexOf('Each star is a closed turn.'));

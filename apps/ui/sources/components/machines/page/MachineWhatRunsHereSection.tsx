@@ -8,6 +8,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
 import { machinePageHref } from './machinePageHref';
@@ -25,6 +26,7 @@ export function MachineWhatRunsHereSection(
   }>,
 ) {
   const router = useRouter();
+  const phone = useDeviceType() === 'phone';
   const layoutPresented = useLayoutPresentationActive();
   const focused = useOptionalScreenIsFocused() !== false;
   const presented = layoutPresented && focused;
@@ -54,9 +56,7 @@ export function MachineWhatRunsHereSection(
     <ItemGroup
         testID="machine.whatRunsHere"
         title={t('machineWhatRunsHere.title')}
-        description={t('machineWhatRunsHere.description', {
-          count: items.length,
-        })}
+        {...(phone ? {} : { description: t('machineWhatRunsHere.description', { count: items.length }), descriptionPlacement: 'inline' as const })}
         action={
           <SectionActionButton
             testID="machine.whatRunsHere.services"

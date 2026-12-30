@@ -1,17 +1,12 @@
 import * as React from 'react';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
-import { HappierDisclosureToggle, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import type { MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
-import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { MachineFactCells, type MachineFactCell } from '@/components/machines/MachineFactCells';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import {
   formatMachineBytes,
@@ -183,19 +178,18 @@ export function buildMachineMoreFromFacts(
 /**
  * "More from <machine>" (lab `rv` O / OE): battery, GPU, thermal state or temperature, shared memory in a
  * container — only what this machine reports, never an empty tile — then the enforced limits it reports
- * (open files, terminals, processes, file watches) as one more cell; a limit fully used takes the attention ink.
+ * (open files, terminals, processes, file watches) as one more cell; a limit fully used takes the attention ink. Always
+ * open (lab b1): it states what the ordinary reading already carries and asks the machine for nothing more.
  */
 export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   props: Readonly<{
     machineName: string;
     extras: MachineVitalsExtras;
     attention: MachineResourceAttentionV1 | null;
-    expanded: boolean;
-    onExpandedChange(expanded: boolean): void;
   }>,
 ) {
   const language = usePreferredLanguage();
-  const disclosure = useCoreDisclosureToggleBinding();
+  const phone = useDeviceType() === 'phone';
   const cells = React.useMemo((): readonly MachineFactCell[] => {
     const facts = buildMachineMoreFromFacts(props.extras);
     const limits = props.extras.limits;
@@ -235,33 +229,11 @@ export const MachineMoreFrom = React.memo(function MachineMoreFrom(
   if (cells.length === 0) return null;
   return (
     <ItemGroup
-      title={<HappierDisclosureToggle {...disclosure}
-        caret={disclosure.renderCaret(props.expanded)}
-        testID="machine-vitals-more-toggle"
-        label={t('machineVitals.more.title', { machine: props.machineName })}
-        // The section's own title with its note on the same line (lab b1 "More from …  reported by this machine").
-        renderLabel={(label) => <Text style={styles.title}>{label}
-          <Text style={styles.note}>{`\u00A0\u00A0\u00A0${t('machineVitals.more.reported')}`}</Text></Text>}
-        open={props.expanded}
-        onPress={() => props.onExpandedChange(!props.expanded)}
-      />}
+      title={t('machineVitals.more.title', { machine: props.machineName })}
+      // A phone's section title stands alone (lab b1 at 390).
+      {...(phone ? {} : { description: t('machineVitals.more.reported'), descriptionPlacement: 'inline' as const })}
     >
-      {props.expanded ? <View testID="machine-vitals-more">
-        <MachineFactCells cells={cells} />
-      </View> : null}
+      <MachineFactCells testID="machine-vitals-more" cells={cells} />
     </ItemGroup>
   );
 });
-
-const styles = StyleSheet.create((theme) => ({
-  title: {
-    ...Typography.default('bold'),
-    ...happierPageTextMetrics('sectionTitle'),
-    color: theme.colors.text.primary,
-  },
-  note: {
-    ...Typography.default(),
-    ...happierPageTextMetrics('rowDescription'),
-    color: theme.colors.text.secondary,
-  },
-}));

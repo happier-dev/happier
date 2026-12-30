@@ -1127,7 +1127,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
                   ...(inset ? { ...insetBar, overflow: 'hidden' } : null) }}>
                 <Svg width="100%" height={barHeight}>
                   {Array.from({ length: dots }, (_, dot) => <Circle key={dot} cx="50%" cy={barHeight - radius - dot * 6}
-                    r={radius} fill={current && props.series.length === 1 ? seriesAccent : ink} />)}
+                    r={radius} fill={!current ? props.theme.colors.secondaryText : props.series.length === 1 ? seriesAccent : ink} />)}
                 </Svg>
               </View>;
             }
@@ -1332,7 +1332,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             {entry.fillPattern === 'hatch' ? <HatchSwatch ink={props.theme.colors.surface} /> : null}
           </View>
           {props.leads?.[entry.id] ?? null}
-          <HappierText style={chosen ? text.captionStrong : text.caption}>{entry.label}{entry.detail ? ` · ${entry.detail}` : ''}</HappierText>
+          <HappierText style={chosen ? text.captionStrong : text.caption}>{entry.label}{entry.detail
+            ? <>{'\u00a0'}<HappierText tabularNumbers style={text.captionStrong}>{entry.detail}</HappierText></> : null}</HappierText>
         </>;
         const row = { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_DATA_METRICS.axisGapPx };
         const pressLabel = props.seriesPressLabel ? props.seriesPressLabel(entry, chosen) : entry.label;

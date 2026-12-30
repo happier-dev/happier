@@ -86,7 +86,6 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
     <View style={{ flex: phone ? undefined : 1, minWidth: 0 }}>
       {rows.map((row, index) => <View key={row.key} style={{ flexDirection: 'row', gap: 16, paddingVertical: 10, borderTopWidth: index === 0 ? 0 : 1, borderColor: ink.grid }}>
         <HappierText style={{ ...text.body, color: props.theme.colors.mutedText, width: 48 * metricScale }}>{row.name}</HappierText>
-        {/* What each figure grows the planet by opens from the figure (82B #8): the rows read as figures, not prose. */}
         <View style={{ flex: 1, minWidth: 0 }}>
           {props.pending ? <View>
             <HappierText style={{ ...text.strong, opacity: 0 }}>{' '}</HappierText>
@@ -96,6 +95,7 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
           </View> : <ChartDatum datum={{ label: row.name, value: row.value, subtitle: row.note, color: props.paint.accent }}
             testID={props.testID ? `${props.testID}-${row.key}` : undefined}>
             <HappierText tabularNumbers style={text.strong}>{row.value}</HappierText>
+            <HappierText style={text.caption}>{row.note}</HappierText>
           </ChartDatum>}
         </View>
       </View>)}
@@ -107,7 +107,7 @@ export function UsagePlanetPortrait(props: UsageChartBaseProps & Readonly<{ mode
 
 export type UsageRecordsModel = readonly Readonly<{ id: string; title: string; detail: string; value: string }>[];
 
-/** `caption` is for a reader without the period beside the list (a public profile); the card's own caption already says it. */
+/** `caption` says which bests these are, under the list. */
 export function UsagePersonalRecords(props: UsageChartBaseProps & Readonly<{ model: UsageRecordsModel; caption?: string }>) {
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const text = useUsageChartSvgText(props.theme).styles;
@@ -115,7 +115,7 @@ export function UsagePersonalRecords(props: UsageChartBaseProps & Readonly<{ mod
     <View accessibilityLabel={props.label}>
       {props.model.map((record, index) => <View key={record.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10, borderTopWidth: index === 0 ? 0 : 1, borderColor: ink.grid }}>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <HappierText style={text.strong}>{record.title}</HappierText>
+          <HappierText style={text.body}>{record.title}</HappierText>
           <HappierText style={text.caption}>{record.detail}</HappierText>
         </View>
         <HappierText tabularNumbers style={text.strong}>{record.value}</HappierText>
@@ -369,7 +369,10 @@ export function UsageRunLength(props: UsageRunLengthProps) {
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
   const rows = props.model.rows;
-  const rowHeight = 34;
+  // A narrow card says each Agent's line above its distribution, which then takes the whole width (lab u3how-P).
+  const narrow = width !== null && width < 460;
+  const rowHeight = narrow ? 46 : 34;
+  const plotCenter = narrow ? 32 : rowHeight / 2 + 2;
   const galaxy = props.style === 'galaxy';
   const quantiles = useMemo(() => galaxy ? [] : rows.map(row => {
     // Every closed turn contributes to the quantiles. Equal shares keep heavy rows readable.
@@ -383,19 +386,17 @@ export function UsageRunLength(props: UsageRunLengthProps) {
     const agent = id === null ? undefined : agentsById.get(id);
     return agent?.shortName ?? agent?.name ?? (id ?? props.labels.unknownAgent);
   };
-  // Names keep a left column and median, p90 and count a right one at every width (the lab's anatomy); a narrow card
-  // trims both columns to what its own labels need, so the distribution never sits under text.
-  const narrow = width !== null && width < 460;
-  // Names are drawn semibold in the body role; the column fits the longest one (up to a third of a narrow card,
-  // a quarter of a wide one) so a long Agent name never runs into the distribution.
+  // Names are drawn semibold in the body role; the column fits the longest one (up to a quarter of the card) so a long
+  // Agent name never runs into the distribution.
   const textWidth = (value: string, size: number | undefined, factor = 0.56) => value.length * (size ?? 13) * factor;
   const nameWidth = Math.ceil(Math.max(0, ...rows.map((row) => textWidth(name(row.agentId), svgText.styles.body.fontSize, 0.62))) + 12);
   const agentMark = (id: string | null) => (id === null ? undefined : agentsById.get(id)?.mark);
   const markSlot = !galaxy && rows.some((row) => agentMark(row.agentId)) ? USAGE_CHART_ROW_MARK_SLOT_PX : 0;
-  const label = markSlot + (width === null ? 92 : narrow ? Math.min(Math.round(width / 3), Math.max(56, nameWidth)) : Math.max(92, Math.min(Math.round(width / 4), nameWidth)));
-  // Each row states its median alone (82B): its p90 and closed-turn count open from the median mark, so the right column
-  // only needs the median's width.
-  const right = Math.min(narrow ? 84 : 96, Math.max(48, Math.ceil(Math.max(0, ...rows.map((row) => textWidth(props.labels.duration(row.medianMs), svgText.styles.body.fontSize))) + 10)));
+  const label = narrow ? 0 : markSlot + (width === null ? 92 : Math.max(92, Math.min(Math.round(width / 4), nameWidth)));
+  // Each row states its median with p90 and the closed-turn count beneath it (lab u3 Run length).
+  const right = narrow ? 0 : Math.min(190, Math.max(48, Math.ceil(Math.max(0, ...rows.flatMap((row) => [
+    textWidth(props.labels.duration(row.medianMs), svgText.styles.body.fontSize),
+    textWidth(props.labels.detail(row.p90Ms, row.samples), svgText.fontSize)])) + 10)));
   const colour = (id: string | null) => (id === null ? undefined : agentsById.get(id))?.color ?? ink.neutral;
   const exactDuration = (ms: number) => formatHappierDataValueWithPrecision(`${formatHappierDataValue(ms, svgText.styles.locale)} ms`, props.labels.duration(ms));
   const coverage = props.labels.coverage;
@@ -445,7 +446,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
           if (spans[kept]![1]! + 4 <= spans[at]![0]! && spans[at]![1]! + 4 <= spans[last]![0]!) { labelled[at] = true; kept = at; }
         }
         // A name wider than its column is cut to it, so it never runs into the distribution; the values keep it whole.
-        const fitName = (value: string) => usageChartFitText(value, label - markSlot - 8, svgText.styles.body.fontSize);
+        const fitName = (value: string, room = label - markSlot - 8) => usageChartFitText(value, room, svgText.styles.body.fontSize);
         const targets: { key: string; bounds: ChartMarkBounds; ms: number; agentId: string | null; title?: string; detail?: string }[] = [];
         return <><Svg width={width} height={height}>
           {ticks.map(([ms, text], at) => <G key={ms}>
@@ -453,12 +454,13 @@ export function UsageRunLength(props: UsageRunLengthProps) {
             {labelled[at] ? svgText.draw({ x: x(ms), y: height - 4, anchor: atEnd(ms) ? 'end' : ms === scale.lo ? 'start' : 'middle', text }) : null}
           </G>)}
           {rows.map((row, index) => {
-            const cy = index * rowHeight + rowHeight / 2 + 2;
+            const cy = index * rowHeight + plotCenter;
+            const reading = `${props.labels.duration(row.medianMs)} · ${props.labels.detail(row.p90Ms, row.samples)}`;
             const stacks = new Map<number, number>();
             const dots = quantiles[index]!.map((ms, dotIndex) => {
               const cx = r1(x(ms)), column = Math.round(cx / RUN_COLUMN_PX), depth = stacks.get(column) ?? 0;
               stacks.set(column, depth + 1);
-              const offset = (depth % 2 ? 1 : -1) * Math.ceil(depth / 2) * Math.min(4.4, (rowHeight / 2 - 3) / Math.max(1, Math.ceil(depth / 2)));
+              const offset = (depth % 2 ? 1 : -1) * Math.ceil(depth / 2) * Math.min(4.4, (Math.min(rowHeight / 2, rowHeight - plotCenter) - 3) / Math.max(1, Math.ceil(depth / 2)));
               targets.push({ key: `duration-${index}-${dotIndex}`, ms, agentId: row.agentId,
                 bounds: { x: cx - RUN_COLUMN_PX / 2, y: r1(cy + offset) - 2.2, width: RUN_COLUMN_PX, height: 4.4 } });
               return <Circle key={dotIndex} cx={cx} cy={r1(cy + offset)} r={1.9} fill={colour(row.agentId)} fillOpacity={0.78} />;
@@ -472,11 +474,17 @@ export function UsageRunLength(props: UsageRunLengthProps) {
               {dots}
               <Path d={`M${r1(x(row.medianMs))},${cy - 10}V${cy + 10}`} stroke={ink.text} strokeWidth={2} />
               <Path d={`M${r1(x(row.p90Ms))},${cy - 7}V${cy + 7}`} stroke={ink.text} strokeOpacity={0.45} strokeWidth={1.2} />
-              {svgText.draw({ x: markSlot, y: cy + 4, tone: 'strong', size: 'body', text: fitName(name(row.agentId)) }, 'n')}
-              {svgText.draw({ x: width, y: cy + 4, anchor: 'end', tone: 'strong', size: 'body', text: props.labels.duration(row.medianMs) }, 'm')}
+              {narrow ? <>
+                {svgText.draw({ x: markSlot, y: cy - 18, tone: 'strong', size: 'body', text: fitName(name(row.agentId), width - markSlot - textWidth(reading, svgText.fontSize) - 8) }, 'n')}
+                {svgText.draw({ x: width, y: cy - 18, anchor: 'end', text: reading }, 'm')}
+              </> : <>
+                {svgText.draw({ x: markSlot, y: cy + 4, tone: 'strong', size: 'body', text: fitName(name(row.agentId)) }, 'n')}
+                {svgText.draw({ x: width, y: cy - 1, anchor: 'end', tone: 'strong', size: 'body', text: props.labels.duration(row.medianMs) }, 'm')}
+                {svgText.draw({ x: width, y: cy + 12, anchor: 'end', text: props.labels.detail(row.p90Ms, row.samples) }, 'd')}
+              </>}
             </G>;
           })}
-        </Svg><UsageChartRowMarks rows={rows.map((row, index) => ({ key: row.agentId ?? 'unknown', mark: agentMark(row.agentId), center: index * rowHeight + rowHeight / 2 + 2 }))} />
+        </Svg><UsageChartRowMarks rows={rows.map((row, index) => ({ key: row.agentId ?? 'unknown', mark: agentMark(row.agentId), center: index * rowHeight + (narrow ? plotCenter - 22 : plotCenter) }))} />
         <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
           hitAt={(x, y) => {
             const picked = findTopChartMark(targets, x, y);

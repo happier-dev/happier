@@ -27,9 +27,7 @@ import {
 import {
   VitalsSheet,
   VitalsTile,
-  VitalsTileRoomContext,
   VitalsValue,
-  type VitalsTileRoom,
 } from '@/components/machines/vitals/VitalsSheet';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
@@ -38,9 +36,6 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { t } from '@/text';
 
 import type { ProcessesMeterNote } from './useProcessesController';
-
-/** A phone's tiles are meter rows (lab `rp` Hp): the label and figure on one line, the meter beneath. */
-const PHONE_TILE_ROOM: VitalsTileRoom = Object.freeze({ layout: 'line', instruments: 'primary', chartMaximum: false, inset: true, chart: 'plot', fill: false, title: true });
 
 const TILE_KEYS = ['memory', 'cpu', 'happier'] as const;
 
@@ -150,7 +145,7 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
   props: ProcessesTilesInput,
 ) {
   const { theme } = useUnistyles();
-  if (props.loading) return <ProcessesTilesLoading compact={props.compact} />;
+  if (props.loading) return <ProcessesTilesLoading />;
   const memory = props.sample?.memory.reported ? props.sample.memory : null;
   const cpu = props.sample?.cpu.reported ? props.sample.cpu : null;
   const cpuPercent = props.cpuBusyPct === null ? '—' : formatVitalsPercent(props.cpuBusyPct);
@@ -298,8 +293,7 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
           <VitalsValue
             value={happierParts.value}
             unit={happierParts.unit}
-            // A phone row has room for the name and one count: what was left behind, or else the processes.
-            phrase={props.compact && props.leftBehindCount > 0 ? undefined : t('machineProcesses.tiles.inProcesses', {
+            phrase={t('machineProcesses.tiles.inProcesses', {
               count: props.happierCount,
             })}
           />
@@ -324,36 +318,30 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
       />
     </VitalsTile>
   );
-  // One stat list for both widths; a phone stacks the same three facts as meter rows in the one card (lab `b2` 390).
-  const sheet = (
+  // One stat list for both widths; a phone stacks the same three tiles (lab `b2` 390).
+  return (
     <VitalsSheet testID="machine-processes-tiles" columns={3}>
       {[memoryTile, cpuTile, happierTile]}
     </VitalsSheet>
   );
-  return props.compact ? (
-    <VitalsTileRoomContext.Provider value={PHONE_TILE_ROOM}>{sheet}</VitalsTileRoomContext.Provider>
-  ) : sheet;
 });
 
-function ProcessesTilesLoading(props: Readonly<{ compact: boolean }>) {
+function ProcessesTilesLoading() {
   const { theme } = useUnistyles();
   const color = theme.colors.surface.skeleton;
-  const sheet = (
+  return (
     <VitalsSheet testID="machine-processes-tiles-loading" columns={3}>
       {TILE_KEYS.map((key) => (
         <VitalsTile
           key={key}
           label={t(`machineProcesses.tiles.${key}`)}
-          value={<HappierSkeletonBlock color={color} width={64} height={props.compact ? 14 : 18} />}
+          value={<HappierSkeletonBlock color={color} width={64} height={18} />}
         >
           <HappierSkeletonBlock color={color} width="100%" height={4} />
         </VitalsTile>
       ))}
     </VitalsSheet>
   );
-  return props.compact ? (
-    <VitalsTileRoomContext.Provider value={PHONE_TILE_ROOM}>{sheet}</VitalsTileRoomContext.Provider>
-  ) : sheet;
 }
 
 const styles = StyleSheet.create((theme) => ({

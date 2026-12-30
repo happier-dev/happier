@@ -816,7 +816,7 @@ it('keeps admitted widget frames still when the Usage cost basis settles and sho
         current = { binding, layout };
         return <>
             <header>{header}</header>
-            <UsagePageCaptionHost period={null} metric="cost" basisSaid costBasisKind={costBasisKind}>
+            <UsagePageCaptionHost metric="cost" basisSaid costBasisKind={costBasisKind}>
                 <BasisChip />
                 <WidgetArea port={binding.port} context={input.context} layout={layout} geometry="grid"
                     title="Overview" surfaceName="Overview" dashboard={dashboard} testID="core.area" />

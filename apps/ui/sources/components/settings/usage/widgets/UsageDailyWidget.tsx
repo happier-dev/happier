@@ -241,9 +241,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   // bucket-neutral name stands. A name the person gave the widget still wins at the frame.
   const seriesTitle = usageSeriesTitle(range?.granularity ?? props.query.granularity, metric);
   useUsageReadingIdentity(seriesTitle);
-  // The frame's subtitle is the same from the first paint: whether the bars split by agent is only known once the
-  // read answers, and the legend says it then. The chart's own label (for assistive technology) names the split.
-  const shown = useUsageCardCaptionFacts(props.query);
+  // The frame's quiet line and the chart's own label say the same thing (lab d2views "Tokens by agent · last 30 days").
   const caption = byAgent ? `${metric === 'cost' ? t('usage.cost') : t('usage.tokens')} ${t('usage.board.page.byAgent')} · ${usagePeriodPhrase(props.query)}` : measure;
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), Boolean(view && count > 0));
   const compact = presentation?.size === 'small' || presentation?.size === 'wide';
@@ -310,7 +308,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const chartCurrency = drawsChart && excludedCost.length > 0 ? pageCost?.selection?.currency : undefined;
   const exclusion = drawsChart && excludedCost.length > 0
     ? t('usage.board.page.chartExcludesAmounts', { amounts: excludedCost.join(' · ') }) : undefined;
-  useWidgetFrameBodyCaption(joinUsageCaption(chartCurrency, exclusion, shown.metric, shown.period,
+  // The skyline's figure says what it counts and its axis how far back it goes, so only an exception is captioned.
+  useWidgetFrameBodyCaption(joinUsageCaption(chartCurrency, exclusion, skyline && today !== null ? null : caption,
     coverageInCaption && usageCoverageSummary(props.slice, COVERAGE_SOURCES)));
   const compactRoomPx = compact ? presentation?.geometry?.height : undefined;
   const fitHeight = compactRoomPx === undefined ? undefined

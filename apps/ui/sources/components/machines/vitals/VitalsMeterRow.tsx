@@ -12,7 +12,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 
-import { useVitalsHeld } from './VitalsSheet';
+import { useVitalsHeld, useVitalsTileRoom } from './VitalsSheet';
 
 /**
  * One labelled meter inside a tile (a volume, swap): the name at the left, "412 GB free of 994" at the
@@ -36,6 +36,8 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
     reclaimable?: number;
     accessibilityLabel: string;
     note?: string | null;
+    /** The figure alone while there is nothing to weigh (a calm swap); the bar comes with its tone. */
+    figureOnly?: boolean;
     /** A figure that is not the whole reading (part of a Session couldn't be measured) reads quiet, as a held one does. */
     quiet?: boolean;
     /** The first reading is on its way: a loading bar holds the figure's place. */
@@ -48,6 +50,7 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
   const pluginTheme = usePluginUiTheme(theme);
   // A last-known reading of a machine that isn't running speaks no state: its tone waits for the next live sample.
   const held = useVitalsHeld() || props.quiet === true;
+  const { half } = useVitalsTileRoom();
   const toned = !held && props.tone !== 'calm';
   const fill = toned
     ? resolveMachineResourceToneColor(props.tone, theme.colors)
@@ -76,11 +79,11 @@ export const VitalsMeterRow = React.memo(function VitalsMeterRow(
               style={[styles.part, { color: valueColor }]}
             >{` ${props.partWord}`}</Text>
           ) : null}
-          <Text style={styles.whole}>{` ${props.whole}`}</Text>
+          {half && props.partWord ? null : <Text style={styles.whole}>{` ${props.whole}`}</Text>}
         </Text>}
       </View>
       {/* A figure not read yet keeps its empty track, so the rows below don't move when it arrives. */}
-      {props.used === null ? (
+      {props.figureOnly ? null : props.used === null ? (
         <View style={[styles.track, { backgroundColor: theme.colors.border.default }]} />
       ) : (
       <CapacityBar

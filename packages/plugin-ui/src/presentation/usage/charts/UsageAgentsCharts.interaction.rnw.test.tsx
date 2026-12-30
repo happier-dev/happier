@@ -325,7 +325,7 @@ describe('Agent chart exact data targets', () => {
     try {
       expect(chart.container.querySelector('svg')).not.toBeNull();
       expect(chart.container.querySelector('[data-testid="chart.plot"]')).not.toBeNull();
-      expect(chart.container.querySelector('svg[width="390"] rect')).not.toBeNull();
+      expect(chart.container.querySelector('svg[width="390"] circle')).not.toBeNull();
     } finally { chart.unmount(); }
   });
 
@@ -364,16 +364,16 @@ describe('Agent chart exact data targets', () => {
     }} />);
     try {
       const plot = chart.container.querySelector('[data-testid="chart.plot"]')!;
-      const rect = chart.container.querySelector(`svg[width="${width}"] rect`)!;
-      const x = Number(rect.getAttribute('x')) + Number(rect.getAttribute('width')) / 2;
-      const y = Number(rect.getAttribute('y')) + Number(rect.getAttribute('height')) / 2;
+      const dot = chart.container.querySelector(`svg[width="${width}"] circle`)!;
+      const x = Number(dot.getAttribute('cx'));
+      const y = Number(dot.getAttribute('cy'));
       const move = (clientX: number) => act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY: y })));
       move(x);
       // The hour is said once, in the value beside its minutes, not again in the title.
       const mark = target(chart.container, 'Claude Code · Monday: 0:00 12.345 min');
       expect(mark.getAttribute('aria-hidden')).toBe('true');
       expect(mark.getAttribute('tabindex')).toBe('-1');
-      move(x + Number(rect.getAttribute('width')));
+      move(x + 4 * Number(dot.getAttribute('r')));
       expect(chart.container.querySelector('button[aria-label*="Usage · Claude Code · Monday"]')).toBeNull();
     } finally { chart.unmount(); }
   });
@@ -424,9 +424,7 @@ describe('Agent chart exact data targets', () => {
     try {
       const axis = chart.container.querySelector('svg');
       expect(axis?.textContent?.includes('first–last partial')).toBe(partial);
-      // How partial weeks read is said with the values, not under the river at rest (82E).
-      expect(chart.container.textContent?.includes(partialCaption)).toBe(false);
-      act(() => chart.container.querySelector<HTMLButtonElement>('[data-testid="chart-values-toggle"]')!.click());
+      // The line under the river says how partial weeks read, as the lab does.
       expect(chart.container.textContent?.includes(partialCaption)).toBe(partial);
     } finally { chart.unmount(); }
   });
@@ -463,8 +461,8 @@ describe('Agent chart exact data targets', () => {
     try {
       expect(chart.container.querySelector('svg')?.textContent).toContain('Claude Code 100%');
       expect(chart.container.querySelector('svg')?.textContent).not.toContain('Partial');
-      // The tooltip gives the brief qualifier, and Exact values explains it.
-      expect(chart.container.textContent).not.toContain('Accounting history is incomplete');
+      // The tooltip gives the brief qualifier, and the line under the river explains it.
+      expect(chart.container.textContent).toContain('Accounting history is incomplete');
       pointAt(chart.container, 240, 85);
       expect(target(chart.container, 'Claude Code · Reported: 100% · Partial').dataset.subtitle).toBe('Total: 12');
       act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());

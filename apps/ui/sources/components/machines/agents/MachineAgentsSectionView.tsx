@@ -10,6 +10,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { resolveMachineAgentInventoryPresentation, type MachineAgentRowAction } from './machineAgentPresentation';
 import { MachineAgentInventoryLine } from './MachineAgentInventoryLine';
@@ -97,6 +98,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
     );
     const { onInstalledCountChange } = props;
     React.useEffect(() => { onInstalledCountChange?.(installedCount); }, [onInstalledCountChange, installedCount]);
+    const phone = useDeviceType() === 'phone';
     const canAdd = addable.length > 0;
     // Rows that are being checked already say "Checking…" each; a spinner in the section head would say it a second time
     // (and, on a phone, drop onto its own line under the description). The head's Check again returns once they settle.
@@ -114,7 +116,8 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                 titleAccessory={props.titled === false || installedCount === null ? undefined : (
                     <ManagedSectionCount testID={`${props.testID}.count`} count={installedCount} />
                 )}
-                description={props.titled === false ? undefined : t('machineAgents.sectionDescription')}
+                // The note beside the title is a wide layout's; a phone's title stands alone (lab b4).
+                description={props.titled === false || phone ? undefined : t('machineAgents.sectionDescription')}
                 descriptionPlacement="inline"
                 actionLayout="trailing"
                 action={canAdd && anyInstalled ? (

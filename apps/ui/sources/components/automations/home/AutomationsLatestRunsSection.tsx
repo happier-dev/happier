@@ -256,7 +256,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
             frameStyle={props.frameStyle ?? 'card'}
             placement="home"
             fill
-            mark="timer"
+            mark="tree-structure"
             // Title only, so it shares one header height with the cards beside it; once there are runs the
             // footer's Open Workflows names where they come from.
             title={t('homeWidgets.latestRunsTitle')}

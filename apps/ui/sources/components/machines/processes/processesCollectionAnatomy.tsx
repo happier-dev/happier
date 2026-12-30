@@ -110,6 +110,11 @@ export type ProcessesAnatomyInput = Readonly<{
    * and the memory at the end, through the Collection's single-line list row. No CPU line beneath.
    */
   singleLine?: boolean;
+  /**
+   * With `compact`: the phone's table (lab machine-surfaces-1204 b1 and b2 at 390). The name and, beneath it, what it is
+   * doing lead the row; CPU and Memory stand in their own columns, as in the wide table.
+   */
+  phoneTable?: boolean;
   /** The same rows with nothing to act on (Overview's "Using the most", plan 60's tool body). */
   readOnly?: boolean;
   /** Rows leave through this wrapper (stop-and-ease); read-only callers omit it. */
@@ -117,6 +122,8 @@ export type ProcessesAnatomyInput = Readonly<{
 }>;
 
 const ABSENT_FIGURE = '—';
+/** The phone table's name keeps about two words beside its two figures; longer ones end in an ellipsis. */
+const PHONE_TABLE_TITLE_MIN_WIDTH_PX = 84;
 
 export function formatProcessCpu(value: number | null): string {
   return value === null ? ABSENT_FIGURE : `${formatVitalsPercent(value)}%`;
@@ -465,6 +472,20 @@ function LeftBehindOwnerLine(
   );
 }
 
+/** The phone table's first column (lab b2 at 390): the name, and beneath it what it is doing, its command and its ports. */
+function PhoneTableTitle(props: Readonly<{ item: ProcessesItem; input: ProcessesAnatomyInput; title: string }>) {
+  const { item, input } = props;
+  return (
+    <View pointerEvents="box-none" style={styles.phoneTitle}>
+      <View pointerEvents="none" style={styles.phoneText}>
+        <Text numberOfLines={1} style={styles.phoneName}>{props.title}</Text>
+        <View style={styles.phoneWhere}><ProcessRowWhere item={item} input={input} /></View>
+      </View>
+      {input.readOnly ? null : <ProcessRowPorts item={item} input={input} />}
+    </View>
+  );
+}
+
 /** CPU or memory, tabular at the end; a row that uses a full core or was left behind reads in ink. */
 const ProcessFigure = React.memo(function ProcessFigure(
   props: Readonly<{ text: string; strong: boolean; testID?: string }>,
@@ -626,6 +647,9 @@ export function useProcessesCollectionAnatomy(
 ): CollectionAnatomy<ProcessesItem> {
   const language = usePreferredLanguage();
   return React.useMemo((): CollectionAnatomy<ProcessesItem> => {
+    const phoneTable = input.compact && input.phoneTable === true;
+    // The phone's table says under the name what the wide table says after it.
+    const wideInput = phoneTable ? { ...input, compact: false } : input;
     const title = (item: ProcessesItem) =>
       describeProcessesItemTitle(item, input.titles, input.measuredStage);
     const cpu = (item: ProcessesItem) => (
@@ -658,7 +682,12 @@ export function useProcessesCollectionAnatomy(
     };
     // Phone (lab `rp` Hp): the rows say memory in their trailing slot; the field is still declared, so the
     // list's summary rows ("Happier in total", "Everything else") and its sort keep the same figure.
-    const fields: CollectionField<ProcessesItem>[] = input.compact
+    const fields: CollectionField<ProcessesItem>[] = phoneTable
+      ? [
+          { key: 'cpu', title: t('machineProcesses.columns.cpu'), minWidth: 44, priority: 3, align: 'end', sortable: true, render: cpu },
+          { ...memoryField, minWidth: 64 },
+        ]
+      : input.compact
       ? [memoryField]
       : [
           ...(input.history
@@ -695,7 +724,13 @@ export function useProcessesCollectionAnatomy(
       title,
       // A held answer is quiet as a whole, like the meters above it (lab r3b `tab-reconnecting`).
       titleQuiet: input.rowCpu?.held === true,
-      ...(input.compact && input.singleLine
+      ...(phoneTable
+        ? {
+            titleCell: { render: (item: ProcessesItem) => <PhoneTableTitle item={item} input={wideInput} title={title(item)} /> },
+            titleMinWidth: PHONE_TABLE_TITLE_MIN_WIDTH_PX,
+            tableRowHeight: 'content' as const,
+          }
+        : input.compact && input.singleLine
         ? {
             titleSuffix: (item: ProcessesItem) => (
               <ProcessRowWhere item={item} input={input} />
@@ -863,6 +898,24 @@ const styles = StyleSheet.create((theme) => ({
   unattributed: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
+  },
+  phoneTitle: {
+    paddingVertical: theme.space.s6,
+    minWidth: 0,
+    alignItems: 'flex-start',
+  },
+  phoneText: {
+    maxWidth: '100%',
+  },
+  // The words beneath the name give way to the figures beside them.
+  phoneWhere: {
+    flexDirection: 'row',
+    overflow: 'hidden',
+  },
+  phoneName: {
+    ...Typography.variant('body'),
+    ...Typography.default('medium'),
+    color: theme.colors.text.primary,
   },
   // The phone line's CPU figure never gives its width to the status or chips beside it.
   cpuLine: {

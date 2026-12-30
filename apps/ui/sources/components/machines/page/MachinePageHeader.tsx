@@ -374,8 +374,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const showPresetsChip = Boolean(attachedPresets?.length);
     const showStartSession = !pairingRequired && headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
     const showOpenTerminal = canOpenTerminal && !terminalInMenu;
-    const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || needsYou;
-    // Start session can lead (the header primary on a calm Overview); the needs-you action is always a bordered control.
+    const needsYouBeside = needsYou && (pairingRequired || headerPrimary !== 'needsYou');
+    const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || needsYouBeside;
+    // Start session can lead or the needs-you action does (`machineHeaderPrimary`).
     const needsYouControl = {
         testID: 'machine-detail-needs-you-action',
         title: passwordOperationId ? t('machineAttention.actions.enterPassword') : needsYouAction?.label ?? '',
@@ -459,6 +460,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             // One header order: the page's controls, its primary (the needs-you action, or Start session), then "⋯".
             primaryAction={pairingRequired
                 ? { testID: 'machine-detail-pair-again', title: t('machineDetailPage.pairAgain.action'), onPress: openMachinePairingHelp }
+                : identified && headerPrimary === 'needsYou' ? needsYouControl
                 : identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
             actions={identified && hasHeaderActions ? (
                 <View style={styles.actions}>
@@ -470,7 +472,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                     {showStartSession ? (
                         <RoundButton
                             testID={startSessionPrimary.testID}
-                            // Off the Overview, or not yet answered, it keeps the action's place but not its weight.
+                            // Beside the needs-you action, or where the tab's own form leads, it keeps the action's place but not its weight.
                             display="secondary"
                             title={startSessionPrimary.title}
                             disabled={startSessionPrimary.disabled}
@@ -495,9 +497,8 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                             onPress={handleOpenTerminal}
                         />
                     ) : null}
-                    {/* A machine that needs you offers its one action, bordered on every tab (review N9), last before "⋯";
-                        Start session steps back beside it (MPG-5). */}
-                    {needsYou ? (
+                    {/* Where the tab's own review leads, the needs-you action steps back too, last before "⋯". */}
+                    {needsYouBeside ? (
                         <RoundButton testID={needsYouControl.testID} display="secondary" title={needsYouControl.title}
                             onPress={needsYouControl.onPress} />
                     ) : null}

@@ -882,8 +882,8 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         />
       </View>
       <View style={styles.main}>
-        {/* The title says what the check found and the glyph names its kind, so no kind label stands above it: "Waiting on
-            you" over "Agents waited on your approvals" said one thing twice (82D Coach, 82F N6). */}
+        {/* The kind of check stands above what it found (lab d2coach-A). */}
+        <Text style={[styles.quiet, text('subtitle')]} testID={`${props.testID}.kind`}>{t(`usage.board.coach.detector_${finding.detectorId}`)}</Text>
         <Text style={[styles.title, text('title')]} accessibilityRole="header">
           {title}
         </Text>
@@ -900,7 +900,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         {/* These have no Apply by design: the next step is the page where the person decides it. */}
         {(finding.detectorId === 'approval_friction' || finding.detectorId === 'unused_allowance') && !action
           ? <UsageCoachNextStep detectorId={finding.detectorId} testID={`${props.testID}.nextStep`} /> : null}
-        <UsagePlanDisclosure title={t('usage.board.coach.why')} testID={`${props.testID}.why`}>
+        <UsagePlanDisclosure dependency title={t('usage.board.coach.why')} testID={`${props.testID}.why`}>
         <View testID={`${props.testID}.evidence`} style={styles.why}>
           {/* What it means and what to do, then where that comes from. The figures and how they were measured wait in the fold. */}
           {finding.basis.limitations.map((limitation, index) => <Text key={index} style={[styles.evidence, text('subtitle')]}>{limitation}</Text>)}

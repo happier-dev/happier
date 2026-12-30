@@ -467,12 +467,13 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // A single-line source preserves the suffix that tells near-identical names apart. A stacked phone source
     // uses the frame's full-width two-line measure; a title keeps its tail ellipsis.
     const pageSection = props.pageSection === true;
+    const home = props.placement === 'home' && !pageSection;
     const renderText = React.useCallback<HappierWidgetFrameTextRender>((input) => input.role !== 'title' && (input.numberOfLines ?? 1) === 1 && input.text.includes(' · ') ? (
         <MiddleEllipsisText testID={input.testID} style={styles.source} value={input.text} />
     ) : (
-        <Text testID={input.testID} style={input.role !== 'title' ? styles.source : input.frameStyle === 'plain' && !pageSection ? styles.sectionLabel : styles.title}
+        <Text testID={input.testID} style={input.role !== 'title' ? styles.source : home ? styles.homeTitle : input.frameStyle === 'plain' && !pageSection ? styles.sectionLabel : styles.title}
             numberOfLines={input.numberOfLines ?? 1} accessibilityRole={input.role === 'title' ? 'header' : undefined} aria-level={input.role === 'title' ? input.headingLevel ?? 2 : undefined}>{input.text}</Text>
-    ), [styles.sectionLabel, styles.source, styles.title, pageSection]);
+    ), [styles.homeTitle, styles.sectionLabel, styles.source, styles.title, home, pageSection]);
     // A bound source's glyph from the app's icon family: the pin it is set by, or the link it follows.
     const renderSourceGlyph = React.useCallback((binding: HappierWidgetFrameSourceBinding) => (
         <Icon name={binding === 'pin' ? 'push-pin' : 'link'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
@@ -877,6 +878,12 @@ const stylesheet = StyleSheet.create((theme) => {
             ...Typography.default('semiBold'),
             ...happierPageTextMetrics('sectionTitle'),
             color: theme.colors.text.primary,
+        },
+        // Home's cards lead with their figure: the name over it is quiet (lab first-open final).
+        homeTitle: {
+            ...Typography.default('medium'),
+            ...happierPageTextMetrics('meta'),
+            color: theme.colors.text.secondary,
         },
         // A plain widget's title is the section label over its rows (lab crows B), on every surface.
         sectionLabel: {

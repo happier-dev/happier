@@ -1285,7 +1285,8 @@ describe('mounted Usage page scope commands', () => {
             const frames = screen.findAllByType(WidgetFrame);
             const models = frames.find(frame => frame.props.title === t('usage.board.page.dimensionModel'));
             const sessionValue = frames.find(frame => frame.props.title === t('usage.widgets.usage_session_value'));
-            expect(models?.props.source).toBe(periodCaption);
+            // The page already says it is this Session, so a card with a period names only the period.
+            expect(models?.props.source).toBe(period ? t(getUsagePeriodDefinition(period).translationKey) : scope);
             const summary = sessionValue?.findAllByType(HappierDataMetric).find(metric => metric.props.label?.endsWith(` · ${periodCaption}`));
             // The figure leads with its unit, then the scope it covers.
             expect(summary).toBeDefined();
@@ -3230,7 +3231,7 @@ describe('mounted Usage page scope commands', () => {
         expect(evidence(), 'the cold page has not admitted a physical viewport').toHaveLength(0);
         await act(async () => screen.findByTestId('usage-page')!.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 900 } } }));
         await waitForHomeGovernance(() => expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBe(300));
-        const coachFrame = 'usage-area.widget.overview:group:0:widget:4';
+        const coachFrame = 'usage-area.widget.overview:group:0:widget:3';
         expect(positions.get(coachFrame), 'Coach is physically below the canonical viewport build window').toBe(1_910);
         expect(screen.findHostByTestId(`${coachFrame}.deferred`), 'Coach frame remains deferred before the scroll').not.toBeNull();
         expect(screen.findHostByTestId(`${coachFrame}.bodyHeight`), 'Coach has no mounted body before the scroll').toBeNull();

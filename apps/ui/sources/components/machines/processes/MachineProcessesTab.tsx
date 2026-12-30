@@ -21,7 +21,7 @@ import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/mac
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -430,6 +430,7 @@ function MachineProcessesTree(
       machineName,
       titles,
       compact,
+      phoneTable: true,
       cpuCapacityCores: published?.host ? resolveMachineCpuCapacityCores(published.host) : null,
       history: answer?.history,
       wrapItem: (item: ProcessesItem, content: React.ReactNode) => (
@@ -742,14 +743,15 @@ function MachineProcessesTree(
           tabs={scopeTabs}
           activeTabId={scope}
           onSelectTab={setScope}
-          segmentSizing={compact ? 'equal' : 'content'}
+          segmentSizing="content"
           accessibilityLabel={t('machineProcesses.scope.label')}
           testIDPrefix="machine-processes-scope"
         />
       )}
       {kindSelect}
-      {/* With the search here, the chip and the search share one line (lab `rp` H); the toolbar itself still wraps. */}
-      <View style={[styles.toolbarEnd, search ? styles.toolbarEndOneLine : null]}>
+      {/* With the search here, the chip and the search share one line (lab `rp` H); the toolbar itself still wraps. A phone
+          gives the search a line of its own beneath (lab b2 at 390). */}
+      {compact && wireScope !== 'all' && freshness.kind === 'live' ? null : <View style={[styles.toolbarEnd, search && !compact ? styles.toolbarEndOneLine : null]}>
         {wireScope === 'all' ? (
           <View style={styles.inline}>
             <Text style={styles.quiet}>
@@ -767,13 +769,15 @@ function MachineProcessesTree(
             />
           </View>
         ) : null}
-        {freshnessInBar ? null : (
+        {/* A phone says only that the figures are not live (lab b2 at 390). */}
+        {freshnessInBar || (compact && freshness.kind === 'live') ? null : (
           <View style={styles.chip}>
             <ProcessesFreshnessChip freshness={freshness} />
           </View>
         )}
-        {search}
-      </View>
+        {compact ? null : search}
+      </View>}
+      {compact ? search : null}
     </View>
   );
   const toolbar = renderToolbar(null);
@@ -842,6 +846,8 @@ function MachineProcessesTree(
   // The outer group only caps the table to the page column; the header's sections return to the page's own insets.
   const renderHeader = (slots: CollectionHeaderSlots) => (
     <ListPresentationProvider value="page">
+      <View style={styles.tableHeader}>
+      <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>
       {online === false && answer ? (
         <ItemGroup header="none" surface="none">
           <MachineOfflineNotice
@@ -891,6 +897,8 @@ function MachineProcessesTree(
       ) : null}
       {/* The toolbar controls the table, so it stands right over its sheet (lab b2). */}
       <ItemGroup header="none" surface="none">{renderToolbar(slots.search)}</ItemGroup>
+      </HappierColumnEdgeContext.Provider>
+      </View>
     </ListPresentationProvider>
   );
   const empty = allOff ? (
@@ -957,17 +965,20 @@ function MachineProcessesTree(
               sheets (lab b2); the Collection adds no second inset inside it. */}
           <ListPresentationProvider value="page">
           <ItemGroup header="none" surface="none">
-          <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>
+          {/* The table lies flat on the page: its row fills stand on the row gutter, so its text stands on the page's
+              text edge with the tiles and the title (lab b2), as any page table's does. */}
+          <View style={styles.tableStage}>
+          <HappierColumnEdgeContext.Provider value={HAPPIER_COLLECTION_LIST_METRICS.rowInset}>
             <ProcessesCollection
               testID="machine-processes-table"
-              // A phone keeps the search on the list's own row; a wide table places it in the toolbar.
-              header={compact ? renderHeader(PHONE_HEADER_SLOTS) : renderHeader}
+              header={renderHeader}
               model={model}
               anatomy={anatomy}
               accessibilityLabel={t('machineProcesses.tableLabel', {
                 machine: machineName,
               })}
-              presentation={compact ? 'list' : 'table'}
+              presentation="table"
+              phoneTable={compact}
               detail="none"
               scroll="page"
               preferredListRatio={1}
@@ -981,7 +992,7 @@ function MachineProcessesTree(
                       placeholder: t('machineProcesses.searchPlaceholder'),
                       testID: 'machine-processes-search',
                       // The lab's short field beside the scope and Kind (b2), not a page search's full measure.
-                      width: 'fixed',
+                      width: compact ? 'fill' : 'fixed',
                     }
               }
               sort={sortProp}
@@ -992,6 +1003,7 @@ function MachineProcessesTree(
               selection={focusRequest ? { focusRequest } : {}}
             />
           </HappierColumnEdgeContext.Provider>
+          </View>
           </ItemGroup>
           </ListPresentationProvider>
         </View>
@@ -1015,9 +1027,15 @@ function LeavingRow(
   );
 }
 
-const PHONE_HEADER_SLOTS: CollectionHeaderSlots = { title: null, search: null, selection: null, pageActions: null };
-
 const styles = StyleSheet.create((theme) => ({
+  // What leads the table keeps the page's sheet edge.
+  tableHeader: {
+    gap: theme.space.s16,
+    marginHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+  },
+  tableStage: {
+    marginHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset - HAPPIER_PAGE_METRICS.sheetInsetPx,
+  },
   toolbar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1027,6 +1045,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   toolbarCompact: {
     flexDirection: 'column',
+    flexWrap: 'nowrap',
     alignItems: 'stretch',
   },
   toolbarEnd: {

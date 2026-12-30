@@ -1072,10 +1072,11 @@ it('keeps the selected account separate in Plans when the pool has no absolute c
   expect(screen.findHostByTestId('capacity.accountsLine')).toBeNull();
   expect(screen.findHostByTestId('capacity.reading')).not.toBeNull();
   await screen.update(medium(slice));
-  expect(captions.at(-1)).toBe(t('usage.board.plans.limitsCaption'));
+  // Off the Usage page the headline names the account itself; the card is only named.
+  expect(captions).toEqual([]);
   expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
   await screen.update(<InjectedAuthProvider credentials={null}>
-    <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+    <UsagePageCaptionHost metric={null} basisSaid={false} layoutId="plans">
       <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
     </UsagePageCaptionHost>
   </InjectedAuthProvider>);
@@ -1200,7 +1201,7 @@ async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>,
     <WidgetFrameBodyCaptionContext.Provider value={lend}>
       <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
         geometry: { width, height: 240 } }}>
-        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} {...(layoutId ? { layoutId } : {})}>
+        <UsagePageCaptionHost metric={null} basisSaid={false} {...(layoutId ? { layoutId } : {})}>
         <UsageCapacityWidget id="usage_capacity" model={fixture.model} slice={fixture.slice} query={fixture.query} serverId="home" testID="capacity" />
         </UsagePageCaptionHost>
       </WidgetPresentationProvider>
@@ -1363,7 +1364,7 @@ it('draws Limits on Overview and Plans as the one list of equal rows under the U
       <WidgetPresentationProvider value={layoutId === 'overview'
         ? { size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' }, geometry: { width: 520, height: 320 } }
         : { size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width: 1040, height: 320 } }}>
-        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId={layoutId}>
+        <UsagePageCaptionHost metric={null} basisSaid={false} layoutId={layoutId}>
           <UsageCapacityWidget id="usage_capacity" model={fixture.model} slice={slice} query={fixture.query} serverId="home" testID="capacity" />
         </UsagePageCaptionHost>
       </WidgetPresentationProvider>
@@ -1393,7 +1394,6 @@ it('leads with the next reset and limits Medium to one week of Usage daybreaks w
   const { UsageResetPlannerWidget } = await import('./UsageResetPlannerWidget');
   const day = 86_400_000;
   const firstDaybreak = new Date(2026, 9, 8).getTime();
-  const weekEnd = new Date(2026, 9, 15).getTime();
   const now = firstDaybreak + 3_600_000;
   vi.spyOn(Date, 'now').mockReturnValue(now);
   const fixture = pooledLimitsSlice({
@@ -1412,8 +1412,9 @@ it('leads with the next reset and limits Medium to one week of Usage daybreaks w
   // The card leads like every Home card: the countdown as its figure, whose plan starts over as its unit.
   const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
   expect(screen.findByType(WidgetSummary).props).toMatchObject({ figure: '2d 0h', unit: 'until Sooner plan starts over' });
-  expect(screen.findByType(IntervalTimeline).props.domain).toEqual({ start: firstDaybreak, end: weekEnd });
-  expect(screen.findByType(IntervalTimeline).props.intervals).toMatchObject([{ start: now + 2 * day }]);
+  // Medium is the coming week as one strip under the figure, as Wide draws it beside the figure; Full keeps the lanes.
+  expect(screen.findHostByTestId('reset.week')).not.toBeNull();
+  expect(screen.findAllByType(IntervalTimeline)).toEqual([]);
   await screen.update(render('full'));
   expect(screen.findByType(IntervalTimeline).props.intervals).toMatchObject([{ start: now + 2 * day }, { start: now + 8 * day }]);
 });
@@ -1458,7 +1459,7 @@ it.each([1440, 390])('keeps one Next line through an admitted selector change at
     return <InjectedAuthProvider credentials={null}>
       <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 1, columnSpan: 1, rowSpan: 1, width: 'full', height: 'regular' },
         geometry: { width, height: 640 } }}>
-        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+        <UsagePageCaptionHost metric={null} basisSaid={false} layoutId="plans">
           <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
         </UsagePageCaptionHost>
       </WidgetPresentationProvider>
@@ -1532,7 +1533,7 @@ it('leads Limits with the pool\'s remaining over its summed caps, across its cou
   const text = screen.getTextContent();
   expect(screen.findHostByTestId('capacity.pooledHeadline')).not.toBeNull();
   expect(text).toMatch(new RegExp(`41%\\s*${t('usage.board.plans.capacityPooledUnit', { count: 2 })}`));
-  expect(captions).toEqual(['Weekly']);
+  expect(captions).toEqual([]);
   // The pooled figure leads; no account is named as the headline.
   expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
   expect(screen.findHostByTestId('capacity.nextMeter')).toBeNull();
@@ -1655,7 +1656,7 @@ it('distinguishes accounts with their usage switched off from unreported limits 
     }))] };
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
       <WidgetFrameBodyRowsContext.Provider value={5}>
-        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="overview">
+        <UsagePageCaptionHost metric={null} basisSaid={false} layoutId="overview">
           <UsageCapacityWidget id="usage_capacity" {...fixture} slice={slice} serverId="home" testID="capacity" />
         </UsagePageCaptionHost>
       </WidgetFrameBodyRowsContext.Provider>
