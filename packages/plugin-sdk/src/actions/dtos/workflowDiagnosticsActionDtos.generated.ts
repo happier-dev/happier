@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_59bebf97bf11a101, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_7c27b44c8e6f2845, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b9011c83cb53616c, ActionDtoShape_bbd439680639339c, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_3cb114fe51c31845, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_59bebf97bf11a101, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_7c27b44c8e6f2845, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_87e689019fd2a664, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b9011c83cb53616c, ActionDtoShape_bbd439680639339c, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_ced0351403049665, ActionDtoShape_da684a12beaf534f, ActionDtoShape_ea6cd9b701bd1295 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
@@ -12,9 +12,27 @@ export type WorkflowDiagnosticsActionInputById = {
         minAbsoluteChange: number;
         minPercentChange: number;
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
-        viewRef: unknown;
+        source: ActionDtoShape_87e689019fd2a664;
         previewTo: number;
+        machineId?: string | undefined;
+    } | {
+        kind: 'percent_change';
+        direction: 'absolute' | 'decrease' | 'increase';
+        percentThreshold: number;
+        minAbsoluteChange: number;
+        minPercentChange: number;
+        seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
+        viewRef: unknown;
         granularity: 'day' | 'hour' | 'week' | number;
+        previewTo: number;
+        machineId?: string | undefined;
+    } | {
+        kind: 'threshold';
+        direction: 'above' | 'below';
+        threshold: number;
+        seasonality: 'none';
+        source: ActionDtoShape_87e689019fd2a664;
+        previewTo: number;
         machineId?: string | undefined;
     } | {
         kind: 'threshold';
@@ -22,8 +40,16 @@ export type WorkflowDiagnosticsActionInputById = {
         threshold: number;
         seasonality: 'none';
         viewRef: unknown;
-        previewTo: number;
         granularity: 'day' | 'hour' | 'week' | number;
+        previewTo: number;
+        machineId?: string | undefined;
+    } | {
+        robustScoreThreshold: number;
+        minAbsoluteChange: number;
+        minPercentChange: number;
+        seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
+        source: ActionDtoShape_87e689019fd2a664;
+        previewTo: number;
         machineId?: string | undefined;
     } | {
         robustScoreThreshold: number;
@@ -31,8 +57,8 @@ export type WorkflowDiagnosticsActionInputById = {
         minPercentChange: number;
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
         viewRef: unknown;
-        previewTo: number;
         granularity: 'day' | 'hour' | 'week' | number;
+        previewTo: number;
         machineId?: string | undefined;
     };
     readonly "workflow.trigger.test": {
@@ -79,28 +105,14 @@ export type WorkflowDiagnosticsActionResultById = {
                 comparableSamples?: number | undefined;
             };
         }[];
-        source: {
-            [x: string]: unknown;
-            periods: {
-                period: ActionDtoShape_48d3fd6e0ad3ae4e;
-                value: number;
-            }[];
-            provenance: {
-                [x: string]: unknown;
-                queryRef: JsonValue;
-                completeness: {
-                    [x: string]: unknown;
-                    complete: boolean;
-                };
-            };
-            missingPeriods?: undefined | ActionDtoShape_48d3fd6e0ad3ae4e[];
-            incompleteCurrentPeriod?: ActionDtoShape_d06e392c84441236;
-            truncatedTail?: ActionDtoShape_d06e392c84441236;
+        source: ActionDtoShape_ea6cd9b701bd1295;
+        reading?: undefined | {
+            period: ActionDtoShape_48d3fd6e0ad3ae4e;
+            measure: string;
+            unit: string;
+            subject: string;
         };
-    } | {
-        kind: 'unavailable';
-        reason: 'mapped_columns_missing' | 'measure_not_numeric' | 'period_measure_mapping_required' | 'period_start_unaligned' | 'range_out_of_bounds' | 'range_parameters_not_declared' | 'series_unavailable';
-    };
+    } | ActionDtoShape_3cb114fe51c31845;
     readonly "workflow.trigger.test": {
         result: 'invalid' | 'matched' | 'noMatch' | 'sourceMismatch' | 'tooOld';
     };
