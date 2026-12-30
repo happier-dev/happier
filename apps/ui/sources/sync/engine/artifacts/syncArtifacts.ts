@@ -2097,7 +2097,7 @@ export type CreateArtifactWithHeaderParams = {
 export type ArtifactCreationResult = Readonly<{ artifact: DecryptedArtifact; created: boolean | undefined }>;
 
 async function withArtifactCreationHistory<T>(encryption: Encryption | undefined, signal: AbortSignal | undefined,
-    use: (history: Awaited<ReturnType<NonNullable<ReturnType<Encryption['createAccountContentHistoryReader']>>>> | undefined) => T,
+    use: (history: NonNullable<Awaited<ReturnType<NonNullable<ReturnType<Encryption['createAccountContentHistoryReader']>>>>> | undefined) => T,
 ): Promise<T> {
     const readHistory = encryption?.createAccountContentHistoryReader(signal);
     const history = await readHistory?.();

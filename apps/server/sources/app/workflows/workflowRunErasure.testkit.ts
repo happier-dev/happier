@@ -165,7 +165,7 @@ export function describeErasedRequesterReceipts(read: () => Awaited<ReturnType<t
     it('expires a kept receipt only under the Home’s own retention limit', async () => {
         const { seed } = read();
         const sweep = (automationRuns: RetentionPolicy['domains']['automationRuns']) => {
-            const policy = readRetentionPolicyFromEnv({});
+            const policy = readRetentionPolicyFromEnv({ NODE_ENV: "test" });
             return createAutomationRunRetentionRule().run({ now: new Date('2027-06-01T00:00:00.000Z'), dryRun: false, batchSize: 100,
                 maxDeletesPerRulePerRun: 100, policy: { ...policy, enabled: true, domains: { ...policy.domains, automationRuns } } });
         };

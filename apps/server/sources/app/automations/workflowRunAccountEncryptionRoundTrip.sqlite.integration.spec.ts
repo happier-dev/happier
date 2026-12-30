@@ -184,7 +184,7 @@ async function writeRun(owner: Owner, machineId: string, scenario: RunCase) {
         const lifecycle: WorkflowInvocationLifecycleV1 = skipped ? "skipped" : ordinal === 0 ? "completed" : scenario.state === "failed" ? "failed"
             : scenario.state === "cancelled" ? "cancelled" : scenario.state === "waiting_for_review" ? "waiting_for_review"
             : scenario.state === "interrupted" ? "running" : "completed";
-        const result = skipped ? undefined : lifecycle === "waiting_for_review" ? { question: "Approve this verdict?" } : { verdict };
+        const result: WorkflowProgressEnvelopeV1["result"] = skipped ? undefined : lifecycle === "waiting_for_review" ? { question: "Approve this verdict?" } : { verdict };
         return { id, invocationPath, ordinal, sequence: ordinal + (groupId ? 2 : 1), result, lifecycle };
     });
     const admitted = await admitWorkflowInvocations({

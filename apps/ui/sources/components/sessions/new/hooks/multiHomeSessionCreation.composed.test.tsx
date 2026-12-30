@@ -4099,7 +4099,7 @@ describe('multi-Home Session creation composition', () => {
         }
     });
 
-    it.each(['confirmed', 'unavailable', 'superseded'] as const)('keeps picked New Session Instructions while the header is %s', async outcome => {
+    it('keeps picked New Session Instructions, and the newer pick after a second one', async () => {
         const secret = new Uint8Array(32).fill(19);
         const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } =
             await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -4121,21 +4121,10 @@ describe('multi-Home Session creation composition', () => {
         sealing = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: homeA.serverIdentityId!, accountId: scope.accountId });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'e2ee' });
         let artifactId: string;
-        const releaseHeader = createDeferred<void>();
-        let headerRequested = false;
         artifactHttpBoundary = (url, init) => {
             const requestUrl = new URL(url);
-            if (requestUrl.origin !== new URL(homeA.serverUrl).origin) return null;
-            const respond = () => artifacts.handle(`${requestUrl.pathname}${requestUrl.search}`, init);
-            if (requestUrl.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
-                const request = JSON.parse(String(init.body));
-                if (request.projection === 'headers' && request.artifactIds.includes(artifactId)) {
-                    headerRequested = true;
-                    return releaseHeader.promise.then(() => outcome === 'unavailable'
-                        ? Response.json({ error: 'service_unavailable' }, { status: 503 }) : respond()!);
-                }
-            }
-            return respond();
+            return requestUrl.origin === new URL(homeA.serverUrl).origin
+                ? artifacts.handle(`${requestUrl.pathname}${requestUrl.search}`, init) : null;
         };
         const { withUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
         await withUiPromptLibraryArtifactStore(async (_, account) => {
@@ -4153,24 +4142,14 @@ describe('multi-Home Session creation composition', () => {
             ?.find(entry => entry.id === 'session.instructions');
         const editor = hook.getCurrent().instructionsCreation!;
         modalBoundary.alert.mockClear();
-        let selecting: Promise<void> | undefined;
         try {
-            act(() => { selecting = Promise.resolve(editor.selectReference(ref)); });
-            await vi.waitFor(() => expect(headerRequested).toBe(true));
-            if (outcome === 'confirmed') {
-                expect(readEntry()).toMatchObject({ ref });
-                expect(readEntry()).not.toHaveProperty('own');
-                expect(editor.getEntry()).toMatchObject({ ref });
-            }
-            if (outcome === 'superseded') {
-                await act(async () => { await editor.selectReference(newerRef); });
-                expect(readEntry()).toMatchObject({ ref: newerRef });
-            }
-            await act(async () => { releaseHeader.resolve(); await selecting; });
-            expect(readEntry()).toMatchObject({ ref: outcome === 'superseded' ? newerRef : ref });
+            await act(async () => { await editor.selectReference(ref); });
+            expect(readEntry()).toMatchObject({ ref });
+            expect(editor.getEntry()).toMatchObject({ ref });
+            await act(async () => { await editor.selectReference(newerRef); });
+            expect(readEntry()).toMatchObject({ ref: newerRef });
             expect(modalBoundary.alert).not.toHaveBeenCalled();
         } finally {
-            await act(async () => { releaseHeader.resolve(); await selecting; });
             await hook.unmount();
         }
     });

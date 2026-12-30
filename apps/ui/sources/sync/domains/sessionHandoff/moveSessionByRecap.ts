@@ -232,7 +232,8 @@ export async function moveSessionByRecap(input: Readonly<{
     };
 
     const runWorkspaceCutover = async (leave: () => Promise<number | ActionExecuteFailure>,
-        start: (targetPath: string, handoffId: string, authorization: Parameters<HandoffRecapReceiver>[1], leftAtSeq: number) => Promise<Readonly<{ ok: true }> | ActionExecuteFailure>) => {
+        start: (targetPath: string, handoffId: string, authorization: Parameters<HandoffRecapReceiver>[1], leftAtSeq: number) => Promise<Readonly<{ ok: true }> | ActionExecuteFailure>,
+    ): Promise<Readonly<{ ok: true; result: SessionHandoffActionResultV1 }> | ActionExecuteFailure> => {
         let leftAtSeq: number | undefined;
         let refusal: { phase: 'leave' | 'start'; result: ActionExecuteFailure } | undefined;
         const reply = (phase: 'leave' | 'start', result: Readonly<{ ok: true }> | ActionExecuteFailure) => {

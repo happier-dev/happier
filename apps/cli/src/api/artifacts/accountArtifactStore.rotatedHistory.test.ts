@@ -388,9 +388,9 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
       expect(key).not.toBeNull();
       const second = await f.originalStore.create({ header, body: 'Another retained copy', sealAsOwner: false });
       f.boundary.currentness = f.account.currentness;
-      const own = await f.pairedStore.create({ header, body: 'Current own prompt', sealAsOwner: true });
+      const own = await f.pairedStore.create({ header, body: 'Current own prompt' });
       f.boundary.historyReads = 0;
-      const [first, current, other] = await f.pairedStore.readMany([artifactId, own.artifactId, second.artifactId], { prepareRecipients: false });
+      const [first, current, other] = await f.pairedStore.readMany([artifactId, own.artifactId, second.artifactId]);
       expect(f.boundary.historyReads).toBe(1);
       expect(current).toMatchObject({ status: 'fulfilled', value: { body: 'Current own prompt' } });
       expect(other).toMatchObject({ status: 'fulfilled', value: { body: 'Another retained copy' } });

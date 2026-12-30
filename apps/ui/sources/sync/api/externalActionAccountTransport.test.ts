@@ -3021,7 +3021,7 @@ describe('captured Account Action response decoding', () => {
                             // The attached Run takes its model reader from the retained Session.
                             const { readRequesterReviewKey, readRequesterAccountActionContext } =
                                 await import('../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext');
-                            const authorization = context.externalActionExecutionAuthorization;
+                            const authorization = context?.externalActionExecutionAuthorization;
                             expect(authorization?.binding).toMatchObject({ accountId: root.accountId, custodianAccountId: custodian.accountId });
                             expect(readRequesterReviewKey(authorization)).toBeDefined();
                             expect(readRequesterAccountActionContext(authorization)).toBeNull();
@@ -7012,7 +7012,7 @@ it.each([
     const providerKey = 'synthetic-guest-provider-key';
     const modelSelection = 'provider' in scenario ? {
         agentTargetKey: kind === 'review' ? 'agent:happier.agent.opencode/opencode' : 'agent:happier.agent.codex/codex',
-        providerConnectionId: connectionId, modelId: 'selected-model',
+        providerConnectionId: ProviderConnectionIdSchema.parse(connectionId), modelId: 'selected-model',
     } : undefined;
     if (modelSelection) {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,

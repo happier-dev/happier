@@ -371,7 +371,8 @@ it('ends only the failed HTTP watch stream and reports a post-baseline refusal u
     return new Request('http://127.0.0.1/mcp', {
       method: 'POST', headers,
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params: { ...params, _meta: metadata } }), signal: controller.signal,
-    });
+    // Node and the MCP SDK declare the same native Request through different globals.
+    }) as Parameters<typeof handler.fetch>[0];
   };
   try {
     const response = await handler.fetch(request(1, 'subscriptions/listen', { notifications: { resourceSubscriptions: [uri] } }));

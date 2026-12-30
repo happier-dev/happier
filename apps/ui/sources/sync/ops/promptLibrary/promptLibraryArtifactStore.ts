@@ -272,15 +272,10 @@ export function createUiPromptLibraryArtifactStore(
     },
     create: async input => {
       throwIfAborted(input.signal);
-      if (account) {
-        const created = await account.createArtifactDocument(input);
-        return { artifactId: created.artifactId, revision: created.revision,
-          ...(input.creationSource === undefined ? {} : { acknowledgedBody: created.artifact.body }) };
-      }
-      if (input.creationSource !== undefined) throw artifactContentUnavailable();
-      const receipt = await artifacts.create({ ...input, includeAcknowledgedContent: true });
-      if (!receipt) throw artifactContentUnavailable();
-      return receipt.artifactId;
+      if (!account) throw artifactContentUnavailable();
+      const created = await account.createArtifactDocument(input);
+      return { artifactId: created.artifactId, revision: created.revision,
+        ...(input.creationSource === undefined ? {} : { acknowledgedBody: created.artifact.body }) };
     },
     update: async (input) => {
       throwIfAborted(input.signal);

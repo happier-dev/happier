@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -37,7 +38,7 @@ beforeAll(async () => {
 afterAll(() => pluginReloadController.shutdown());
 
 it('carries an admitted encrypted guest Workflow through the CLI requester projection', async () => {
-  onTestFinished(() => vi.restoreAllMocks());
+  onTestFinished(() => { vi.restoreAllMocks(); });
   vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
   const ownerToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
@@ -52,7 +53,7 @@ it('carries an admitted encrypted guest Workflow through the CLI requester proje
     blocks: [{ kind: 'wait', id: 'check', document: { text: 'Guest step', references: [], attachments: [] } }],
   } } };
   const confirmation = { actionId, requestId, accountId: 'guest', serverId: serverIdentityId, target,
-    inputDigest: computeActionInputApprovalDigestV1(actionId, input) };
+    inputDigest: computeActionInputApprovalDigestV1(actionId, input) } as const;
   const person = { surface: 'ui', authority: 'present_user' } as const;
   const guestSecret = new Uint8Array(32).fill(72);
   const runDataKey = new Uint8Array(32).fill(45);
@@ -104,8 +105,8 @@ it('carries an admitted encrypted guest Workflow through the CLI requester proje
     sessionId: 'cli-global', mode: 'plain', ctx: null, serverId, serverIdentityId, serverHttpBaseUrl, runtimeActionMachineId: target.machineId,
     externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
     resolveServerFeaturesSnapshot: async () => ({ status: 'ready',
-      features: { features: { workflows: { enabled: true }, automations: { enabled: true } },
-        capabilities: { serverIdentity: { serverIdentityId } } } }),
+      features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true }, automations: { enabled: true } },
+        capabilities: { serverIdentity: { serverIdentityId } } }) }),
   });
   const prepared = await executor.prepare(actionId, input, { ...person, actionCaller: { kind: 'host' },
     actionRequestId: requestId, defaultSessionMachineId: target.machineId, externalActionTarget: target,

@@ -29,7 +29,7 @@ export function saveRepositoryWorkflowEditorDefinition(params: Parameters<typeof
     return update.expectedHash === null || changed ? updateRepositoryWorkflow(update) : Promise.resolve(null);
 }
 export type PendingWorkflowDefinitionCreate = Readonly<{
-    input: Pick<Parameters<typeof createWorkflowDefinition>[0], 'definitionId' | 'metadata' | 'intendedTriggers' | 'owner'> & { definition: WorkflowDefinitionV1 };
+    input: Pick<Parameters<typeof createWorkflowDefinition>[0], 'metadata' | 'intendedTriggers' | 'owner'> & { definitionId: string; definition: WorkflowDefinitionV1 };
     draft: WorkflowEditorDraft;
     description: string;
 }>;

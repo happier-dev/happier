@@ -142,7 +142,7 @@ it('cancels the authenticated Home lookup before sealing and retries on the same
   const store = createCredentialedAccountArtifactStore(f.credentials);
   const controller = new AbortController();
   const cancelled = new Error('Artifact cancelled');
-  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  const started = Promise.withResolvers<Pick<AbortSignal, 'aborted'> | null | undefined>();
   const response = Promise.withResolvers<Response>();
   const network = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url, init) => {
     started.resolve(init?.signal);

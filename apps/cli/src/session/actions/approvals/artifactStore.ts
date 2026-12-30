@@ -306,7 +306,6 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     const library = createPromptLibraryStore(authorizationHeaders);
     return {
       ...library.organization!,
-      readHeadersByIds: (ids, options) => runWithServerHttpBaseUrl(folderBaseUrl, () => library.readHeadersByIds!(ids, options)),
       listSkills: (signal, skillIds) => runWithServerHttpBaseUrl(folderBaseUrl, async () => {
         folderStore.assertCurrent(); signal?.throwIfAborted();
         const artifactStore = authorizationHeaders ? {

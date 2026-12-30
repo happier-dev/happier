@@ -1069,7 +1069,8 @@ it('preserves AbortError identity and diagnoses failed materialization teardown'
     resolveCredential: () => ({ ok: true, credential: { kind: 'apiKey', value: 'fixture-private' } }),
     materialize: async () => {
       // The real fetch boundary rejects with the caller's cancellation reason.
-      await fetch('http://127.0.0.1:0', { signal: AbortSignal.abort(cancelled) });
+      const signal = AbortSignal.abort(cancelled) as NonNullable<Parameters<typeof fetch>[1]>['signal'];
+      await fetch('http://127.0.0.1:0', { signal });
       return { v: 1, kind: 'spawnEnv', env: [] };
     },
     materializationBaseDir: '/unused',

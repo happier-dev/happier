@@ -242,9 +242,7 @@ export async function syncMemoryDocuments(params: Readonly<{
             const previousProjection = projections.get(documentKey);
             if (previousProjection?.revision.headerVersion === admitted.revision.headerVersion
               && previousProjection.revision.bodyVersion === admitted.revision.bodyVersion) continue;
-            if (!changedRefs.get(documentKey)?.own) {
-              changedRefs.set(documentKey, admitted.own ? { ...admitted.ref, own: admitted.own } : admitted.ref);
-            }
+            changedRefs.set(documentKey, admitted.ref);
           }
           const bodyResults = changedRefs.size ? await reader.readArtifacts([...changedRefs.values()]) : [];
           const bodiesByDocument = new Map([...changedRefs.keys()].map((documentKey, index) => [documentKey, bodyResults[index]]));

@@ -43,6 +43,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { PermissionMode } from '@/constants/PermissionModes';
 import type {
     DiscardedPendingMessage,
+    Machine,
     PendingDeliveryStatus,
     PendingMessage,
     PendingNativeAnswerContent,
@@ -1909,7 +1910,7 @@ async function attachPendingWakeProof(params: Readonly<{
     const machine = findMachineInCollection(machines, machineId);
     if (!homeId || !machine?.installationId) {
         if (params.waitForWakeTarget && params.sessionEncryptionMode === 'plain' && !session.active) {
-            const inventory = resolveServerScopedMachineInventory({
+            const inventory = resolveServerScopedMachineInventory<Machine>({
                 serverId: outboxScope.serverId, activeServerId: '', activeMachines: [],
                 machineListByServerId: state.machineListByServerId ?? {},
                 machineListStatusByServerId: state.machineListStatusByServerId,

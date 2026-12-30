@@ -103,7 +103,7 @@ function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee'
     return { machine: { id: body.id, metadata: body.metadata, metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey ?? null } };
   });
   const nativeFetch = globalThis.fetch;
-  vi.stubGlobal('fetch', async (...[input, init]: Parameters<typeof fetch>) => {
+  vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     // Ink's real Yoga initializer reads its packaged data-URL WASM.
@@ -580,7 +580,7 @@ describe('native email and recovery CLI commands', () => {
     const restore = installNativeAuthTransport(app, 'e2ee');
     const featureFetch = globalThis.fetch;
     const bootstrapBearers: (string | null)[] = [];
-    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+    vi.stubGlobal('fetch', async (...args: ConstructorParameters<typeof Request>) => {
       const request = new Request(...args);
       if (new URL(request.url).pathname !== '/v1/auth/refresh/bootstrap') return await featureFetch(...args);
       bootstrapBearers.push(request.headers.get('authorization'));

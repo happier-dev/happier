@@ -296,7 +296,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
   it('finishes Account Service publication when abort flips during the successful Home PUT', async () => {
     const requests: Array<{
       url: string;
-      signal: AbortSignal | null | undefined;
+      signal: RequestInit['signal'];
       authorization: string | null;
       body: unknown;
     }> = [];

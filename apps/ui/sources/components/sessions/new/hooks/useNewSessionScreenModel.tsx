@@ -352,7 +352,7 @@ import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/s
 import { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { buildSessionInstructionsContextIntentV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
-import { admitSessionContextIntentV1, SessionPromptStackV1Schema, writeSessionContextIntentV1ToMetadata } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { SessionPromptStackV1Schema, writeSessionContextIntentV1ToMetadata } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
 import { captureSessionDraftDeletionSnapshot, moveNewSessionDraftToScope, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -812,10 +812,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const getInstructionsEntry = React.useCallback(() => instructionsStackRef.current
         ?.find(entry => entry.id === 'session.instructions' && entry.ref.kind === 'doc') ?? null, []);
     const getInstructionsPromptStack = React.useCallback(() => instructionsStackRef.current, []);
-    const instructionsPick = React.useRef<object | null>(null);
-    React.useEffect(() => () => { instructionsPick.current = null; }, [draftId]);
     const onInstructionsDraftChange = React.useCallback((draft: SessionInstructionsAuthoringDraft) => {
-        instructionsPick.current = null;
         instructionsDraftRef.current = draft;
         instructionsTitleStore.setPrompt(draft.title);
         instructionsMarkdownStore.setPrompt(draft.markdown);
@@ -823,46 +820,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         publishInstructions();
     }, [draftScope, draftId, instructionsTitleStore, instructionsMarkdownStore, publishInstructions]);
     const selectInstructionsReference = React.useCallback(async (ref: PromptDocArtifactRefV1 | null) => {
-        const pick = {};
-        instructionsPick.current = pick;
         const intent = buildSessionInstructionsContextIntentV1(ref);
         const metadata = writeSessionContextIntentV1ToMetadata({ work: { promptStack: instructionsStackRef.current ?? [] } }, intent);
-        const promptStack = SessionPromptStackV1Schema.parse(metadata.work.promptStack).map(entry => {
-            if (intent.kind !== 'set' || entry.id !== intent.entry.id || !entry.own) return entry;
-            const { own: _previousMark, ...ordinaryEntry } = entry;
-            return ordinaryEntry;
-        });
+        const promptStack = SessionPromptStackV1Schema.parse(metadata.work.promptStack);
         instructionsStackRef.current = promptStack;
         instructionsDraftRef.current = null;
         instructionsTitleStore.setPrompt('');
         instructionsMarkdownStore.setPrompt('');
         if (draftScope) writeNewSessionInstructionsToRepository({ scope: draftScope, draftId, instructionsDraft: null, promptStack });
         publishInstructions();
-
-        if (!ref || !draftScope || (ref.serverId && !areServerProfileIdentifiersEquivalent(ref.serverId, draftScope.serverId))) return;
-        const signal = authoringExecution.getSignal();
-        let admitted: Awaited<ReturnType<typeof admitSessionContextIntentV1>>;
-        try {
-            const { withUiPromptLibraryArtifactStore, withUiPromptLibraryArtifactReader } =
-                await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
-            admitted = await withUiPromptLibraryArtifactStore((_, account) => withUiPromptLibraryArtifactReader(
-                reader => admitSessionContextIntentV1(intent, reader.readArtifactHeader), { accountContext: account, signal }),
-            { serverId: draftScope.serverId, expectedAccountId: draftScope.accountId, signal });
-        } catch {
-            // The draft already holds the ordinary reference.
-            return;
-        }
-        if (instructionsPick.current !== pick || signal.aborted || admitted.kind !== 'set') return;
-        const { own } = admitted.entry;
-        const selected = getInstructionsEntry();
-        if (!own || !selected || selected.own
-            || selected.ref.artifactId !== ref.artifactId || selected.ref.serverId !== ref.serverId) return;
-        const markedStack = instructionsStackRef.current?.map(entry => entry === selected ? { ...entry, own } : entry);
-        if (!markedStack) return;
-        instructionsStackRef.current = markedStack;
-        writeNewSessionInstructionsToRepository({ scope: draftScope, draftId, instructionsDraft: instructionsDraftRef.current, promptStack: markedStack });
-        publishInstructions();
-    }, [draftScope, draftId, getInstructionsEntry, instructionsTitleStore, instructionsMarkdownStore, publishInstructions, authoringExecution.getSignal]);
+    }, [draftScope, draftId, instructionsTitleStore, instructionsMarkdownStore, publishInstructions]);
     const saveInstructionsDraft = React.useCallback(async () => {
         const draft = instructionsDraftRef.current;
         if (!draft || !draftScope) return null;
