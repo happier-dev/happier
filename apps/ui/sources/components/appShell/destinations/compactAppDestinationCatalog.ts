@@ -1375,7 +1375,7 @@ function resolvePublishedOrStaticInstanceTitle(
     const staticTitle = templatePublisher ? null : resolveStaticInstanceTitle(ref, route);
     // Collection/status headlines and automatically selected detail panels do not
     // rename their destination. Explicit entity routes have no static identity here.
-    if (staticTitle && (ref.kind === 'settings'
+    if (staticTitle && (ref.kind === 'settings' || isInboxHistoryRef(ref)
         || (destination?.kind === 'builtin' && pathname === destination.routePath))) return staticTitle;
     // Approval tabs derive their subject and status from the known record; a saved
     // subject stands in only until that record arrives.
