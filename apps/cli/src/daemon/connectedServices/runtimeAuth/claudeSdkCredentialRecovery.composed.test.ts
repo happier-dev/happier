@@ -462,7 +462,7 @@ describe.each(['session', 'run'] as const)('Claude SDK %s credential recovery', 
                 input: { text: 'prompt' }, localInputId: 'input',
                 launchEnvironment: { values: launchEnv, unset: [] },
             }, {
-                services: { exec: createDetachedClaudeExec(sdk), logger: ctx.logger, settings: ctx.settings, storage: ctx.storage },
+                services: { interactions: {}, exec: createDetachedClaudeExec(sdk), logger: ctx.logger, settings: ctx.settings, storage: ctx.storage },
                 signal, executionRun: { id: runId, services: {} },
             } as unknown as AgentExecutionRunRuntimeContextV1);
         const refreshHarness = trailingResult ? await createBuiltInQualifiedRefreshHarness({
