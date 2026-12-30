@@ -395,7 +395,10 @@ export function resolveWaitingOccurrenceProblem(error: unknown): string | null {
 export function resolveWorkflowProblemPresentation(
     error: unknown,
     scope?: 'run' | 'start' | 'schedule',
-    target?: Readonly<{ machineName?: string | null }>,
+    target?: Readonly<{
+        machineName?: string | null;
+        readPresetName?: (profileId: string) => string | null;
+    }>,
 ): WorkflowProblemPresentation {
     if (error instanceof WorkflowActionError && error.rawCode === 'approval_rejected') {
         const details = error.rawDetails;
@@ -408,7 +411,7 @@ export function resolveWorkflowProblemPresentation(
             declinedByAccountId,
         };
     }
-    const problem = resolveWorkflowProblemCopy(error, scope);
+    const problem = resolveWorkflowProblemCopy(error, scope, target?.readPresetName);
     const actionFailure = error instanceof WorkflowActionError ? error.actionFailure : undefined;
     const refusedAtAuthorization = actionFailure?.failureCause?.phase === 'execution_authorization';
     const causeCode = actionFailure?.failureCause?.errorCode;
@@ -489,8 +492,10 @@ export function isHostedWorkflowLoginIneligible(code: string | null): boolean {
         || code === 'external_secret_unsupported';
 }
 
-export function describeUnavailableWorkflowArtifactReference(kind: 'skill' | 'preset'): string {
-    return `${t(`artifacts.teamReferences.kinds.${kind}`)} · ${t('artifacts.notFoundReason')}`;
+export function describeUnavailableWorkflowArtifactReference(kind: 'skill' | 'preset', displayName?: string | null): string {
+    const label = t(`artifacts.teamReferences.kinds.${kind}`);
+    const reference = displayName ? `${label} (${displayName})` : label;
+    return `${reference} · ${t('artifacts.notFoundReason')}`;
 }
 
 function resolveWorkflowProblemCopy(
@@ -502,6 +507,7 @@ function resolveWorkflowProblemCopy(
      * `schedule`: a saved Data View schedule's own editor.
      */
     scope?: 'run' | 'start' | 'schedule',
+    readPresetName?: (profileId: string) => string | null,
 ): WorkflowProblemPresentation {
     if (isDemoUnavailable(error)) return {
         code: DEMO_UNAVAILABLE, title: t('common.demo.notInDemo'), message: t('common.demo.notInDemoReason'),
@@ -523,12 +529,14 @@ function resolveWorkflowProblemCopy(
     });
     if (code === null && error instanceof WorkflowActionError) {
         const details = error.rawDetails;
-        if (scope === 'start' && error.rawCode === 'profile_launch_unavailable'
+        if (error.rawCode === 'profile_launch_unavailable'
             && details && typeof details === 'object' && 'reason' in details
             && (details.reason === 'forbidden' || details.reason === 'profile-not-found'
                 || details.reason === 'profile_artifact_access_unavailable')) {
+            const name = 'profileId' in details && typeof details.profileId === 'string'
+                ? readPresetName?.(details.profileId) : undefined;
             return { ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),
-                message: describeUnavailableWorkflowArtifactReference('preset') };
+                message: describeUnavailableWorkflowArtifactReference('preset', name) };
         }
         if (error.rawCode === 'listing_unavailable' || (error.rawCode === 'not_found'
             && details && typeof details === 'object' && 'registryStatus' in details)) {

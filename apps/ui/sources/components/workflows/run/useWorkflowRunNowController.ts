@@ -41,6 +41,8 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
+import { readSessionPresetName } from '@/sync/store/useAiLaunchProfiles';
 
 import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type WorkflowRunComputerPlacement, type WorkflowRunComputerRequest, type WorkflowRunComputers, type WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
@@ -836,14 +838,14 @@ export function useWorkflowRunNowController(
                         reportWorkflowStopFailure(runId, error);
                         return;
                     }
-                    // The Automation formatter knows no workflow code, so every
-                    // admission refusal — no access, a conflicting rejoin, a
-                    // definition that needs repair — read as one generic sentence.
                     const machineId = submitted?.context?.externalActionTarget?.machineId;
                     const machine = machineId ? resolveServerScopedMachine(storage.getState(), requestLifetime.scope.serverId, machineId) : null;
                     const machineName = machine ? getMachineDisplayName(machine) : null;
                     const described = nameMissingAgentProblem(resolveWorkflowProblemPresentation(
-                        admission.unresolved ? unresolvedAdmission() : error, undefined, { machineName }),
+                        admission.unresolved ? unresolvedAdmission() : error, undefined, {
+                            machineName,
+                            readPresetName: profileId => readSessionPresetName(getProfileCatalogSnapshot(requestLifetime.scope), profileId),
+                        }),
                     { name: machineName, canManage: canManageMachine(machine) });
                     // A computer a preset or pool gave this start stays on after the refusal, so the person can reach it.
                     const page = described.repair === 'agent_setup' ? 'agents' as const : undefined;

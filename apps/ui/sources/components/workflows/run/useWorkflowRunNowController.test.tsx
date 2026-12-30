@@ -1536,6 +1536,48 @@ describe('useWorkflowRunNowController', () => {
     expect(hook.getCurrent().stateFor(RUN_ID)).toBe('idle');
   });
 
+  it.each(['account-a', 'another-account'])('uses only the pressing Account’s retained Preset name (catalog: %s)', async (catalogAccountId) => {
+    const profileId = 'revoked-preset';
+    const name = 'Previously visible Preset';
+    const { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
+    const { ProfileRecordV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+    const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name, createdAt: 1, updatedAt: 1 } } });
+    applyProfileCatalogSnapshot({ serverId: homeA, accountId: catalogAccountId }, {
+      status: 'ready', authority: 'inactive', source: 'destination', control: null, controlRevision: 'absent',
+      records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
+    }, true);
+    executeMock.mockResolvedValueOnce({
+      ok: false,
+      error: 'Preset unavailable',
+      errorCode: 'profile_launch_unavailable',
+      effectAttempted: false,
+      details: { profileId, reason: 'forbidden', name: 'Owner’s private rename' },
+    });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    try {
+      await act(async () => {
+        expect(await hook.getCurrent().runNow({
+          runId: RUN_ID, source, project: { machineId: 'machine-1', directory: '/repo' }, refusal: 'inline',
+        })).toBeNull();
+      });
+
+      expect(startInput().runId).toBe(RUN_ID);
+      const refusal = hook.getCurrent().refusal;
+      expect(refusal?.technicalDetails).toContainEqual(expect.objectContaining({ value: 'profile_launch_unavailable' }));
+      expect(refusal?.message).toContain('artifacts.notFoundReason');
+      expect(refusal?.message?.includes(name)).toBe(catalogAccountId === 'account-a');
+      expect(refusal?.message).not.toContain('Owner’s private rename');
+      expect(refusal?.message).not.toContain(profileId);
+      expect(storage.getState().workflowRunsById[workflowRunStoreKey(RUN_ID)]).toBeUndefined();
+    } finally {
+      await hook.unmount();
+      resetProfileCatalogSnapshotsForTests();
+    }
+  });
+
   it('owns an ordinary start identity until admission settles, then permits a new explicit start', async () => {
     const reply = createDeferred<unknown>();
     executeMock.mockImplementation(async ({ input }) =>
