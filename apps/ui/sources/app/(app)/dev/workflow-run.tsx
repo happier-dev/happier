@@ -8,10 +8,12 @@ import { isWorkflowTriggerTestsScene, WorkflowTriggerTestsSpecimen } from '@/com
 import { isWorkflowRepositoryTriggersScene, WorkflowRepositoryTriggersSpecimen } from '@/components/dev/workflowRun/WorkflowRepositoryTriggersSpecimen';
 import { isWorkflowSuitePageScene, WorkflowSuitePageSpecimen } from '@/components/dev/workflowRun/WorkflowSuitePageSpecimen';
 import { isWorkflowSuiteRunScene, WorkflowSuiteRunSpecimen } from '@/components/dev/workflowRun/WorkflowSuiteRunSpecimen';
+import { isWorkflowSuiteStartingStateScene, WorkflowSuiteStartingStateSpecimen } from '@/components/dev/workflowRun/WorkflowSuiteStartingStateSpecimen';
 
-/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused|items|items-reading|items-ended`, `?suite=mixed|running|…` for a suite's Run, `?repair=found|running|…` for a stopped step's repair, `?start=ordinary|one|nine|…` for its Run now, `?page=nightly|new|readonly|sixty|loop|broken|runs` for its own page, `?trigger=nightly|pullRequest|gone|test` for its triggers. */
+/** Dev-only: Run detail specimen (workflows lab run-R1). `?scene=failed|succeeded|offline|asleep|paused|items|items-reading|items-ended`, `?suite=mixed|running|…` for a suite's Run, `?repair=found|running|…` for a stopped step's repair, `?start=ordinary|one|nine|…` for its Run now, `?page=nightly|new|readonly|sixty|loop|broken|runs` for its own page, `?trigger=nightly|pullRequest|gone|test` for its triggers, `?starting=nothing|plain|three|four|branch` for what a suite starts from (`&view=readOnly|noPlace`). */
 export default function WorkflowRunDevScreen() {
-  const params = useLocalSearchParams<{ scene?: string; suite?: string; trigger?: string; repository?: string; view?: string; start?: string; repair?: string; page?: string }>();
+  const params = useLocalSearchParams<{ scene?: string; suite?: string; trigger?: string; repository?: string; view?: string; start?: string; repair?: string; page?: string; starting?: string }>();
+  if (isWorkflowSuiteStartingStateScene(params.starting)) return <WorkflowSuiteStartingStateSpecimen scene={params.starting} readOnly={params.view === 'readOnly'} noPlace={params.view === 'noPlace'} />;
   if (isWorkflowSuitePageScene(params.page)) return <WorkflowSuitePageSpecimen scene={params.page} />;
   if (isWorkflowTestChoiceScene(params.start)) return <WorkflowTestChoiceSpecimen scene={params.start} />;
   if (isWorkflowLocatorRepairScene(params.repair)) return <WorkflowLocatorRepairSpecimen scene={params.repair} />;

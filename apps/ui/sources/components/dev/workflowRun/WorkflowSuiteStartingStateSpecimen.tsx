@@ -1,0 +1,96 @@
+import type { WorkflowActionLeafV1, WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import * as React from 'react';
+import { ScrollView, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
+import type { SuiteStartingStateSources } from '@/components/workflows/suite/suiteStartingStateSources';
+import { SuiteStartingStateSection } from '@/components/workflows/suite/WorkflowSuiteStartingState';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+
+type Binding = WorkflowActionLeafV1['input'][string];
+const literal = (value: Extract<Binding, { kind: 'literal' }>['value']): Binding => ({ kind: 'literal', value });
+const result = (blockId: string, ...path: string[]): Binding => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path });
+const action = (id: string, actionId: string, input: WorkflowActionLeafV1['input'], name?: string): WorkflowBlock => ({ kind: 'action', id, actionId, input, ...(name ? { name } : {}) });
+const workspace = literal({ serverId: 'home', workspaceId: 'shop', machineId: 'mac', rootPath: '/Users/sam/shop' });
+
+const TESTS = ['Sign up', 'Checkout', 'Order history'];
+const test = (id: string, name: string): WorkflowBlock => ({ kind: 'workflow', id, name, workflowRef: '00000000-0000-4000-8000-000000000001', input: {}, onFailure: { then: 'continue' } });
+const script = (id: string, name: string, environmentBindings?: Binding) => action(id, 'projects.script.run',
+    { workspace, selection: literal({ kind: 'named', name }), ...(environmentBindings ? { environmentBindings } : {}) }, name);
+const app = (environmentBindings?: Binding) => action('shop-web', 'localServices.launcher.start', { machineId: literal('mac'), workspace, targetId: literal('project-service:shop'),
+    ...(environmentBindings ? { environmentBindings } : {}) }, 'shop-web');
+const browser = (profileId?: string) => action('open-shop', 'browser.view.open', { kind: literal('openView'), platform: literal('web'), viewId: literal('shop'), browserSessionId: literal('shop-run'),
+    commandId: literal('open-shop'), target: literal({ kind: 'externalUrl', targetId: 'shop', url: 'http://localhost:5173/' }), engineOverride: literal('managed'),
+    ...(profileId ? { profileId: literal(profileId) } : {}) }, 'Open the shop');
+const ANSWER = { method: 'GET', path: '/maps/api/js', status: 200, headers: {}, body: { encoding: 'utf8', data: 'tile' } };
+const rules = action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
+    { id: 'stripe', name: 'Stripe', origins: ['https://api.stripe.com'], mode: 'passThrough' },
+    { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers', recordingFile: '.happier/recordings/checkout.har' },
+    { id: 'rates', name: 'Exchange rates', origins: ['https://api.frankfurter.app'], mode: 'answers', answers: [ANSWER, { ...ANSWER, path: '/latest' }] },
+    { id: 'mail', name: 'Postmark', origins: ['https://api.postmarkapp.com'], mode: 'answers' },
+    { id: 'sentry', name: 'Sentry', origins: ['https://ingest.sentry.io'], mode: 'block' },
+] }) });
+const setup = (...body: WorkflowBlock[]): WorkflowBlock => ({ kind: 'group', purpose: 'setup', id: 'setup', body });
+const DATABASE = { environmentId: literal('qa'), targetLinkId: literal('ledger-db') };
+
+type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; end?: readonly WorkflowBlock[] }>;
+const tests = TESTS.map((name, index) => test(`t${index}`, name));
+const SCENES = {
+    nothing: { blocks: tests },
+    plain: { blocks: [setup(browser()), ...tests] },
+    three: { blocks: [setup(script('seed', 'db:reset'), app(), rules, browser('accountant')), ...tests] },
+    four: { blocks: [setup(app(), rules, browser('accountant')), { kind: 'loop', id: 'loop', repetition: { kind: 'items', items: literal(['desktop', 'phone']), execution: 'sequential', failurePolicy: 'collect_outcomes' },
+        body: [{ kind: 'group', id: 'row', body: [{ ...setup(script('seed', 'db:reset')), id: 'row-setup' }, test('t0', 'Checkout')], always: [script('clear', 'uploads:clear')] }] }],
+        end: [script('stop', 'services:stop'), action('note', 'notifications.send', {}, 'Tell the team')] },
+    branch: { blocks: [setup(action('create-db', 'happier.deploy.neon/actions/branches-create', DATABASE), script('seed', 'db:seed', result('create-db', 'environmentBindings')), app(result('create-db', 'environmentBindings'))), ...tests],
+        end: [action('remove-db', 'happier.deploy.neon/actions/branches-delete', { ...DATABASE, correlation: result('setup', 'create-db', 'correlation'), branchId: result('setup', 'create-db', 'branchId') })] },
+} satisfies Readonly<Record<string, Scene>>;
+type SceneId = keyof typeof SCENES;
+export const isWorkflowSuiteStartingStateScene = (scene: string | undefined): scene is SceneId => scene !== undefined && scene in SCENES;
+
+const RECORDING = JSON.stringify({ log: { entries: [
+    ['GET', '/maps/api/js?key=REDACTED', 200, 312_400], ['GET', '/maps/api/geocode/json?address=x', 200, 4_812], ['POST', '/v1/places:searchText', 200, 9_140], ['GET', '/maps/vt/icon', 404, 1_210],
+].map(([method, path, status, size]) => ({ request: { method, url: `https://maps.googleapis.com${path}` }, response: { status, content: { size } } })) } });
+
+/** What the pickers would read on the suite's computer; no request leaves the page. */
+export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = {
+    context: { workspace }, machineName: 'MacBook Pro', accountLifetime: undefined,
+    readScripts: async () => [
+        { name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'db:seed', command: 'pnpm db:seed', source: 'package.json' },
+        { name: 'db:seed-qa', command: 'node scripts/seedQa.mjs', source: 'happier.json' }, { name: 'uploads:clear', command: 'make uploads-clear', source: 'Makefile' },
+    ],
+    readServices: async () => [
+        { id: 'web', name: 'shop-web', command: 'pnpm dev', input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } },
+        { id: 'mail', name: 'mailpit', command: 'docker compose up mailpit', input: { machineId: literal('mac'), workspace, targetId: literal('project-service:mail') } },
+    ],
+    readSignIns: async () => [{ profileId: 'accountant', name: 'ledger-dev, accountant' }, { profileId: 'viewer', name: 'Viewer without rights' }],
+    readDatabases: async () => [{ environmentId: 'qa', targetLinkId: 'ledger-db', name: 'ledger-db', platform: 'Neon' }],
+    readFile: async () => RECORDING,
+    writeTestData: async () => false,
+};
+
+/** Dev-only: a suite's Starting state (QA lab "Nightly"), with a real draft that keeps what is chosen. `readOnly` shows it to a person who can't edit. */
+export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: SceneId; readOnly?: boolean; noPlace?: boolean }>): React.ReactElement {
+    const [draft, setDraft] = React.useState((): WorkflowEditorDraft => {
+        const scene: Scene = SCENES[props.scene];
+        return { ...createWorkflowEditorDraft({ draftId: `starting-${props.scene}`, name: 'Nightly', blocks: scene.blocks }), purpose: 'suite', ...(scene.end ? { alwaysAtEnd: scene.end } : {}) };
+    });
+    const draftStore = useControlledWorkflowEditorDraftStore(draft);
+    return (
+        <ScrollView style={styles.page} contentContainerStyle={styles.column}>
+            <View>
+                <ListPresentationProvider value="page" pageInsets="contained">
+                    <SuiteStartingStateSection draftStore={draftStore} onChange={setDraft} editable={!props.readOnly} testIDPrefix="suite-start"
+                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
+                </ListPresentationProvider>
+            </View>
+        </ScrollView>
+    );
+}
+
+const styles = StyleSheet.create(theme => ({
+    page: { flex: 1, backgroundColor: theme.colors.surface.base },
+    column: { width: '100%', maxWidth: 792, alignSelf: 'center', padding: theme.space.s16, paddingTop: theme.space.s48 },
+}));

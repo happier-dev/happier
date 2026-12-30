@@ -105,6 +105,43 @@ export type WorkflowSuiteCopy = Readonly<{
         /** Why, one sentence each. */
         notConnected: string; newerCommit: string; closed: string; otherComputer: string; notReached: string; startUnconfirmed: string;
     }>;
+    /** What the tests of a suite start from (QA lab "Starting state"): its data, who is signed in, its outside services and the steps around the tests. */
+    start: Readonly<{
+        title: string; asItIs: string;
+        add: string;
+        data: string; signedInAs: string; services: string;
+        moment: Readonly<{ beforeAll: string; beforeEach: string; afterEach: string; afterAll: string }>;
+        /** Follow a script's name: "db:reset before each test". */
+        each: string; once: string;
+        appData: string; appDataNote: string;
+        script: string; scriptNote: string;
+        branch: string; branchNote: string;
+        /** Follow the branch: "Neon, then db:seed". */
+        thenScript: (params: Readonly<{ script: string }>) => string; withCopy: string;
+        agent: string; agentNote: string;
+        /** The menu of what can be added. */
+        addData: string; addSignIn: string; addServices: string; addScript: string; addService: string; addTest: string;
+        when: string;
+        scriptTitle: string; serviceTitle: string; testTitle: string;
+        noScripts: string; noServices: string; noTests: string; noPlace: string; noPlaceNote: string;
+        profilesOn: (params: Readonly<{ machine: string }>) => string; dontSignIn: string; noProfiles: string; profileGone: string; profile: string;
+        stepMenu: (params: Readonly<{ name: string }>) => string; moveTo: (params: Readonly<{ moment: string }>) => string; moveUp: string; moveDown: string;
+        branchLead: string; database: string; chooseDatabase: string; noDatabase: string; noDatabaseNote: string;
+        /** Why this suite can't take the data choice, with what to do about it. */
+        dataUnavailable: Readonly<Record<'missing_app_launch' | 'ambiguous_app_launch' | 'app_environment_already_bound' | 'missing_project_workspace' | 'unsupported_data_layout', string>>;
+        fill: string; fillScript: string; fillScriptNote: string; fillCopy: string; fillCopyNote: string; fillCopyPrivacy: string;
+        noScript: string; deletedAfter: string; useBranch: string;
+        agentTitle: string; agentLead: string; agentExample: string; agentFoot: string; agentStart: string; agentFailed: string;
+        servicesLead: string; noOutside: string; noOutsideNote: string;
+        live: string; liveNote: string; faked: string; fakedNote: string; blocked: string; blockedNote: string;
+        /** One plain sentence in the service's own row. */
+        liveLine: string; blockedLine: string; savedCount: (params: Count) => string; savedIn: (params: Readonly<{ file: string }>) => string; notSaved: string;
+        /** In the page's line: "Stripe live". */
+        isLive: (params: Readonly<{ name: string }>) => string; isFaked: (params: Readonly<{ name: string }>) => string; isBlocked: (params: Readonly<{ name: string }>) => string;
+        seeAnswers: string; newService: string; address: string; addressInvalid: string; addressTaken: string; removeService: string;
+        answersTitle: (params: Readonly<{ name: string }>) => string; answersLead: string; answersFile: string; answersFileInvalid: string;
+        noAnswers: string; noAnswersNote: string; keysMaskedNote: string;
+    }>;
 }>;
 
 export function createWorkflowSuiteTranslations(copy: WorkflowSuiteCopy): Readonly<{ workflowSuites: WorkflowSuiteCopy }> {

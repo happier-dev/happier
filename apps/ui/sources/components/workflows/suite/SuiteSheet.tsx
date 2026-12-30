@@ -1,0 +1,72 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
+
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
+import type { SuiteStartingStateSources } from './suiteStartingStateSources';
+
+/** What every sheet of the Starting state works on: the page's own draft, and the reads of the place it runs in. */
+export type SuiteSheetTarget = Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    onChange: (next: WorkflowEditorDraft) => void;
+    /** Null while nobody chose where the suite runs. */
+    sources: SuiteStartingStateSources | null;
+    testID: string;
+}>;
+export type SuiteSheetProps = SuiteSheetTarget & Partial<CustomModalInjectedProps> & Readonly<{ onClose: () => void }>;
+type SuiteSheetHead = Readonly<{
+    title: string;
+    subtitle: string | null;
+    /** Its rows hold a name, an address and a choice side by side. */
+    wide?: boolean;
+}>;
+const WIDE_SHEET_PX = 640;
+
+const chromeOf = (head: SuiteSheetHead, testID: string, footer?: React.ReactNode): CustomModalChromeCardConfig => ({
+    kind: 'card', header: 'question', title: head.title, subtitle: head.subtitle, testID, screenKey: testID, phonePresentation: 'sheet',
+    scrollHost: 'bounded', bodyScroll: 'auto', dimensions: head.wide ? { size: 'lg', width: WIDE_SHEET_PX } : { size: 'md' }, ...(footer ? { footer } : {}),
+});
+
+/** One question of a suite's Starting state: the App's flow sheet, a bottom sheet on a phone. */
+export function showSuiteSheet<P extends SuiteSheetProps>(component: React.ComponentType<P>, head: SuiteSheetHead, props: Omit<P, 'onClose' | 'setChrome'>): void {
+    Modal.show({ component: component as React.ComponentType<SuiteSheetProps>, props: props as Omit<SuiteSheetProps, 'onClose'>,
+        chrome: chromeOf(head, props.testID), webPlacement: 'top' });
+}
+
+/** The sheet's body on the head's own edge, and its footer once the body knows what it can do. */
+export function SuiteSheetBody(props: Readonly<{
+    setChrome: CustomModalInjectedProps['setChrome'] | undefined;
+    title: string;
+    subtitle: string | null;
+    wide?: boolean;
+    testID: string;
+    footer?: React.ReactNode;
+    children: React.ReactNode;
+}>): React.ReactElement {
+    const { footer, subtitle, testID, title, wide } = props;
+    const gutter = useFlowSheetGutterPx();
+    const chrome = React.useMemo(() => chromeOf({ title, subtitle, wide }, testID, footer), [footer, subtitle, testID, title, wide]);
+    useModalCardChrome(props.setChrome, chrome);
+    return (
+        <CorePluginUiPresentationScope inherit>
+            <ListPresentationProvider value="page" pageInsets="contained">
+                <View testID={`${testID}-body`} style={[styles.body, { paddingHorizontal: gutter }]}>
+                    {props.children}
+                    {props.setChrome ? null : footer}
+                </View>
+            </ListPresentationProvider>
+        </CorePluginUiPresentationScope>
+    );
+}
+
+const styles = StyleSheet.create(theme => ({
+    body: { gap: theme.space.s16, paddingBottom: theme.space.s16 },
+}));
