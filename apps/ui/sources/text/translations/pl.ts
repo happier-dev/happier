@@ -17357,7 +17357,7 @@ settingsSession: {
       paidAutomaticWork: {
         section: 'Zadania automatyczne',
         title: 'Płatne zadania wykonywane automatycznie',
-        description: 'Określ, kiedy zaplanowane zadania mogą generować opłaty u dostawcy.',
+        description: 'Dotyczy zaplanowanych zadań, które przed uruchomieniem podają cenę.',
         unlimited: 'Uruchamiaj bez limitu',
         bounded: 'Uruchamiaj do limitu',
         manual: 'Nigdy automatycznie',

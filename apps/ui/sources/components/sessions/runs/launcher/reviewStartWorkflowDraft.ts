@@ -10,7 +10,6 @@ import { compileReviewLauncherInput } from './reviewLauncherSelection';
 /** Keep the current recipe as one editable Action; runtime admission still owns its execution graph. */
 export function buildReviewStartWorkflowDraftSeed(params: Readonly<{
     input: Record<string, unknown>;
-    costConsents?: readonly Readonly<{ stepIndex: number; reviewerIndex: number; consent: Readonly<{ optionKey: string }> }>[];
     instructions: string;
     sourceSession: Readonly<{ serverId: string; sessionId: string }> | null;
     name: string;

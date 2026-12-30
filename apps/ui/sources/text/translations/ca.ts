@@ -16618,7 +16618,7 @@ settingsSession: {
         paidAutomaticWork: {
           section: 'Feina automàtica',
           title: 'Feina de pagament que s’executa automàticament',
-          description: 'Tria quan la feina programada pot generar càrrecs del proveïdor.',
+          description: 'Per a la feina programada que indica un preu abans d’executar-se.',
           unlimited: 'Executa-la sense límit',
           bounded: 'Executa-la fins a un límit',
           manual: 'Mai automàticament',

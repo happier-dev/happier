@@ -10,7 +10,7 @@ import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, ReviewCommentTransition
 import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingFixCheck, reviewHistoryFacts } from './reviewFindingFacts';
 
 describe('Review finding facts', () => {
-  it('says how a finding stands in the opened round, and when it was already there', () => {
+  it('says how a finding stands in the opened round, and when its lines are untouched', () => {
     expect(reviewFindingFacts({ appearance: 'new', scopeAttribution: undefined, roundOrdinal: 1 })).toEqual([]);
     expect(reviewFindingFacts({ appearance: 'new', scopeAttribution: undefined, roundOrdinal: 2 }))
       .toEqual(['reviewWalkthrough.detail.newInRound(round=2)']);
@@ -24,7 +24,7 @@ describe('Review finding facts', () => {
     // It had been fixed in between, so "Still there" would hide that the fix did not hold.
     expect(reviewFindingFacts({ appearance: 'still_there', reworded: true, reopened: true, scopeAttribution: undefined, roundOrdinal: 2 }))
       .toEqual(['reviewWalkthrough.detail.findingFoundAgain']);
-    // Beside a finding that was already there, a caused one says so; in a list of caused ones only it needs no word.
+    // Beside a finding on untouched lines, one on touched lines says so; in a list of those alone it needs no word.
     expect(reviewFindingFacts({ appearance: undefined, scopeAttribution: 'in_selected_changes', besidePreExisting: true, roundOrdinal: 1 }))
       .toEqual(['reviewWalkthrough.detail.causedByChanges']);
     expect(reviewFindingFacts({ appearance: undefined, scopeAttribution: 'unknown', besidePreExisting: true, roundOrdinal: 1 })).toEqual([]);

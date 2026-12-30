@@ -440,7 +440,6 @@ export function ReviewDetailSpecimen(
             label: 'DeepSec',
             mark: glyphMark('shield'),
             continuity: 'continues_saved_work',
-            costConsent: { title: 'Use paid model credits for this round' },
           },
           {
             id: 'you',
@@ -716,7 +715,7 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
     setDecisions(current => ({ ...current, ...Object.fromEntries(ids.map(id => [id, decision])) }));
   const folder = scene === 'one-nofolder' ? null : '/Users/nora/code/shop';
   return <ReviewOneByOne title="Fix settings modal remount" rows={rows} onShow={() => undefined} askable={() => true} talking={() => false}
-    findingFacts={id => id === 'f3' ? ['Already there before this change'] : []}
+    findingFacts={id => id === 'f3' ? [t('reviewWalkthrough.detail.preExisting')] : []}
     renderFinding={(rowId, asking) => {
       const fixture = FIXTURES.find(({ finding }) => finding.id === rowId)!;
       return <ReviewFindingPageBody rowId={rowId} finding={fixture.finding} attribution={null} reviewers={asking ? fixture.reviewers : []} original={null}

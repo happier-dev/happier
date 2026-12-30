@@ -648,8 +648,6 @@ export const bundledContentRu = {
             name: "Движок проверки DeepSec",
             description: "Использует DeepSec для проверки кода и безопасности.",
             text: {
-                acceptCharges: "Принять расходы DeepSec",
-                chargeAcknowledgement: "Каждая проверка DeepSec использует платный доступ к моделям. Согласие действует только для этого запуска и не сохраняется в настройках.",
                 parallelBatches: "Параллельные пакеты",
                 folder: "Папка",
                 deepsecRepositorySecurityAudit: "Аудит безопасности репозитория DeepSec",

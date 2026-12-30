@@ -648,8 +648,6 @@ export const bundledContentDe = {
             name: "Prüf-Engine DeepSec",
             description: "Nutzt DeepSec für Code- und Sicherheitsprüfungen.",
             text: {
-                acceptCharges: "DeepSec-Kosten akzeptieren",
-                chargeAcknowledgement: "Jede DeepSec-Prüfung nutzt kostenpflichtigen Modellzugriff. Deine Zustimmung gilt nur für diesen Start und wird nicht als Einstellung gespeichert.",
                 parallelBatches: "Parallele Stapel",
                 folder: "Ordner",
                 deepsecRepositorySecurityAudit: "DeepSec-Sicherheitsaudit des Repositorys",

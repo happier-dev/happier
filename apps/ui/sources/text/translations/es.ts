@@ -17530,7 +17530,7 @@ settingsSession: {
       paidAutomaticWork: {
         section: 'Trabajo automático',
         title: 'Trabajo de pago que se ejecuta automáticamente',
-        description: 'Elige cuándo el trabajo programado puede generar cargos del proveedor.',
+        description: 'Para el trabajo programado que indica un precio antes de ejecutarse.',
         unlimited: 'Ejecutar sin límite',
         bounded: 'Ejecutar hasta un límite',
         manual: 'Nunca automáticamente',

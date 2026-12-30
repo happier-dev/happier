@@ -17619,7 +17619,7 @@ settingsSession: {
         paidAutomaticWork: {
           section: 'Automatische Aufgaben',
           title: 'Kostenpflichtige Aufgaben automatisch ausführen',
-          description: 'Lege fest, wann geplante Aufgaben Anbieterkosten verursachen dürfen.',
+          description: 'Für geplante Aufgaben, die vor dem Ausführen einen Preis nennen.',
           unlimited: 'Ohne Limit ausführen',
           bounded: 'Bis zu einem Limit ausführen',
           manual: 'Nie automatisch',

@@ -399,9 +399,10 @@ a reviewer words it differently, the finding says so and keeps the new words in
 its conversation. A fix an agent recorded is open again when the finding is
 found again. One you marked fixed yourself stays fixed, says **Still there** and
 offers **Reopen**.
-When a list holds findings that were there before the reviewed changes, the ones
-the changes caused say **Caused by these changes**. A finding the reviewer
-didn't place says neither.
+A finding can say **On lines these changes didn't touch**. That is about its lines
+only: the changes may still have caused it. When a list holds such a finding, the
+ones on changed lines say **On lines these changes touched**. When Happier can't
+tell, a finding says neither.
 
 While clawpatch or DeepSec works, the Review shows how far that tool says it is,
 for example **Part 3 of 12**. Other reviewers only say that they are running.

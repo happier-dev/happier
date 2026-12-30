@@ -648,8 +648,6 @@ export const bundledContentZhHans = {
             name: "DeepSec 审查引擎",
             description: "使用 DeepSec 进行代码审查和安全审查。",
             text: {
-                acceptCharges: "接受 DeepSec 费用",
-                chargeAcknowledgement: "每次 DeepSec 审查都会使用付费模型访问。你的同意仅适用于本次启动，不会保存为偏好设置。",
                 parallelBatches: "并行批次数",
                 folder: "文件夹",
                 deepsecRepositorySecurityAudit: "DeepSec 仓库安全审计",

@@ -33,7 +33,7 @@ export function resolveReviewLauncherProfile(reviewer: ReviewEngineReviewerSelec
 
 type ReviewProfileResolution = ReturnType<typeof resolveReviewLauncherProfile>;
 
-function safeOptions(value: ReviewEngineInput, { profile, item, predicateContext }: ReviewProfileResolution): ReviewEngineInput {
+function safeOptions(value: ReviewEngineInput, { profile, predicateContext }: ReviewProfileResolution): ReviewEngineInput {
     const schema = profile?.optionsSchema;
     if (!profile || !schema) return {};
     const fields = resolveEffectiveInputFields({ inputHints: profile.optionsInputHints },
@@ -41,7 +41,6 @@ function safeOptions(value: ReviewEngineInput, { profile, item, predicateContext
     const excluded = fields.flatMap(field => !field.visible || !field.widget
         || field.widget === 'secret' || (field.inputType && 'hostType' in field.inputType
             && (field.inputType.hostType === 'savedSecretReference' || field.inputType.hostType === 'hostedWorkerSecret')) ? [field.path] : []);
-    if (item?.costConsent) excluded.push(item.costConsent.optionKey);
     const overlaps = (path: string) => excluded.some(blocked =>
         path === blocked || path.startsWith(blocked + '.') || blocked.startsWith(path + '.'));
     let safe: Readonly<Record<string, unknown>> = {};

@@ -609,12 +609,10 @@ describe('Artifact composed view reads', () => {
             expect(text).toContain(asSentence('reviewWalkthrough.detail.continuesSession'));
             expect(text).toContain('reviewWalkthrough.detail.askedAgain');
             expect(text).toContain('reviewWalkthrough.detail.optional');
-            expect(confirmation.findByTestId('review-start-cost-consent')).not.toBeNull();
+            expect(text).not.toContain('Approve paid review');
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
             try {
-                expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-                await confirmation.pressByTestIdAsync('review-start-cost-consent');
                 await waitForHomeGovernance(async () => {
                     await footer.update(<>{chrome.current!.footer}</>);
                     expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);

@@ -292,14 +292,16 @@ function FindingNames(props: Readonly<{ names: readonly Readonly<{ key: string; 
     return <View style={styles.names}>{props.names.map(name => <View key={name.key} style={styles.name}><RoundButton testID={name.testID} size="small" display="secondary" title={name.title} titleNumberOfLines={2} onPress={name.onPress} /></View>)}</View>;
 }
 
-/** Severity, place and who found it, then what its owners say about it ("Already there before this change"). */
+/** Severity and who found it, then what its owners say about it ("On lines these changes didn’t touch"). The place is the one
+ * long fact, so it has its own line: joined to the others it broke before and after itself on a phone. */
 function FindingFacts(props: Readonly<{ row: ReviewWalkRow; facts: readonly string[] }>) {
     const { row } = props;
     const found = row.reviewers.map((reviewer, index) => t(index === 0 ? 'runPage.review.foundIt' : 'runPage.review.agrees', { reviewer: reviewer.label }));
     const location = formatReviewFindingLocation(row.finding);
-    return <Text variant="meta" selectable style={styles.quiet}>
-        {joinHappierFacts(reviewSeverityLabel(row.finding.severity), location, ...found, ...props.facts)}
-    </Text>;
+    return <>
+        <Text variant="meta" selectable style={styles.quiet}>{joinHappierFacts(reviewSeverityLabel(row.finding.severity), ...found, ...props.facts)}</Text>
+        {location ? <Text variant="meta" selectable style={styles.quiet}>{location}</Text> : null}
+    </>;
 }
 
 /** After the blockers: what was decided, and every title that is left, so the person can stop here with a clear picture. */

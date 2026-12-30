@@ -8,10 +8,7 @@ import { renderScreen } from '@/dev/testkit';
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
-import {
-  ReviewStartOptions,
-  type ReviewStartCostConsent,
-} from './ReviewStartOptions';
+import { ReviewStartOptions } from './ReviewStartOptions';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -32,23 +29,20 @@ function Harness(
     narration?: boolean;
     engines?: typeof ENGINES;
     onNarrator?: (engineId: string) => void;
-    cost?: Omit<ReviewStartCostConsent, 'accepted' | 'onAcceptedChange'>;
     onChange?: (
       state: Readonly<{
         then: 'report' | 'fix';
         walkthrough: boolean;
-        accepted: boolean;
       }>,
     ) => void;
   }>,
 ) {
   const [then, setThen] = React.useState<'report' | 'fix'>('report');
   const [walkthrough, setWalkthrough] = React.useState(false);
-  const [accepted, setAccepted] = React.useState(false);
   const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
   React.useEffect(() => {
-    props.onChange?.({ then, walkthrough, accepted });
-  }, [accepted, props, then, walkthrough]);
+    props.onChange?.({ then, walkthrough });
+  }, [props, then, walkthrough]);
   // The host's one narrator policy: one Codex reviewer, which writes its own walkthrough unless changed.
   const plan = resolveReviewWalkthroughPlan({ engines: props.engines ?? ENGINES, reviewers: reviewReviewersForEngineIdsV1(['codex']),
     walkthrough, narratorEngineId });
@@ -60,18 +54,13 @@ function Harness(
       onThenChange={setThen}
       walkthrough={walkthrough}
       onWalkthroughChange={setWalkthrough}
-      costs={
-        props.cost
-          ? [{ ...props.cost, accepted, onAcceptedChange: setAccepted }]
-          : []
-      }
     />
   );
 }
 
 describe('ReviewStartOptions', () => {
   it('names on the folded Advanced row exactly what stands inside it', async () => {
-    const base = { then: 'report' as const, onThenChange: null, walkthrough: false, onWalkthroughChange: () => undefined, costs: [] };
+    const base = { then: 'report' as const, onThenChange: null, walkthrough: false, onWalkthroughChange: () => undefined };
     const detail = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(Item)
       .find((node) => node.props.testID === 'review-start-advanced:header')?.props.detail;
     const screen = await renderScreen(<ReviewStartOptions {...base} credentials={<View testID="keys" />}
@@ -98,7 +87,7 @@ describe('ReviewStartOptions', () => {
       });
     };
     const form = (requestKey: string) => <ReviewStartOptions then="report" onThenChange={null}
-      walkthrough={false} onWalkthroughChange={() => undefined} costs={[]}
+      walkthrough={false} onWalkthroughChange={() => undefined}
       counts={[{ id: 'fixture', engine: 'Reviewer', requestKey, run: signal => run(signal) }]} />;
     const screen = await renderScreen(form('original'));
     expect(calls).toHaveLength(0);
@@ -134,39 +123,6 @@ describe('ReviewStartOptions', () => {
     await screen.pressByTestIdAsync('review-start-then:fix');
     await screen.pressByTestIdAsync('review-start-walkthrough');
     expect(states.at(-1)).toMatchObject({ then: 'fix', walkthrough: true });
-    await screen.unmount();
-  });
-
-  it("asks for an engine's own estimate as a consent row, never a saved switch", async () => {
-    const states: Readonly<{ accepted: boolean }>[] = [];
-    const screen = await renderScreen(
-      <Harness
-        cost={{ id: 'deepsec', engine: 'DeepSec', estimate: '$4.80', title: 'Accept DeepSec’s $4.80 estimate' }}
-        onChange={(state) => states.push(state)}
-      />,
-    );
-    expect(screen.getTextContent()).toContain('Cost estimate');
-    expect(screen.getTextContent()).toContain(
-      'Accept DeepSec’s $4.80 estimate',
-    );
-    // The row's host announces the consent as a checkbox state.
-    const checked = () => {
-      const host = screen.findHostByTestId('review-start-cost-consent');
-      return host?.props.accessibilityState?.checked ?? host?.props['aria-checked'];
-    };
-    expect(checked()).toBe(false);
-    await screen.pressByTestIdAsync('review-start-cost-consent');
-    expect(states.at(-1)).toMatchObject({ accepted: true });
-    expect(checked()).toBe(true);
-    await screen.unmount();
-  });
-
-  it("asks for an engine's charges once when it gives no estimate", async () => {
-    const screen = await renderScreen(
-      <Harness cost={{ id: 'deepsec', engine: 'DeepSec', title: 'Accept DeepSec charges', description: 'Uses paid model access.' }} />,
-    );
-    expect(screen.findByTestId('review-start-advanced:header')).toBeNull();
-    expect(screen.getTextContent().split('Uses paid model access.')).toHaveLength(2);
     await screen.unmount();
   });
 

@@ -1814,7 +1814,6 @@
     "sources/components/reviews/reviewCommentFileTarget.ts",
     "sources/components/reviews/reviewRequesterPresentation.ts",
     "sources/components/reviews/reviewRoundReviewers.ts",
-    "sources/components/reviews/start/ReviewCostConsentRows.tsx",
     "sources/components/reviews/start/ReviewStartBranchBase.tsx",
     "sources/components/reviews/start/ReviewStartOptions.tsx",
     "sources/components/reviews/start/ReviewStartSteps.tsx",

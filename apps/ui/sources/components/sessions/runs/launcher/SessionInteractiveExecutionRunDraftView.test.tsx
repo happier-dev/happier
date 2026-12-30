@@ -92,7 +92,6 @@ import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAcco
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { invalidateRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { t } from '@/text';
-import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { restoreConnectionToActiveServer, disconnectActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -168,13 +167,9 @@ vi.mock('@expo/vector-icons', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    const actual = await vi.importActual<typeof import('@/text')>('@/text');
-    const chargeTitleKey = 'bundledPlugins.reviewDeepsec.text.acceptCharges';
     return {
         ...createTextModuleMock(),
-        getTranslationValue: (key: string, language?: Parameters<typeof actual.getTranslationValue>[1]) =>
-            key === chargeTitleKey ? actual.getTranslationValue(key, language) : undefined,
-        preloadTranslations: actual.preloadTranslations,
+        getTranslationValue: () => undefined,
     };
 });
 vi.mock('@/modal', async () => {
@@ -237,11 +232,10 @@ let serverId = '';
 let sequence = 0;
 let screen: Screen;
 let backends: Record<string, { available: boolean; intents: string[] }>;
-let reviewCostConsent: ReturnType<typeof ReviewEngineListItemSchema.parse>['costConsent'];
+let legacyCostQuestion: ReturnType<typeof ReviewEngineListItemSchema.parse>['costConsent'];
 let projectWorkspaceRefs: NonNullable<Parameters<typeof createPlainProjectAccountRowListFixture>[0]>['workspaceRefs'] = [];
 let creationAudienceBoundary: ((projectSourceId: string) => Response | Promise<Response>) | null = null;
 const creationAudienceRequests: string[] = [];
-let reviewCostEngineId = 'claude';
 let uninstalledAgentId: string | null = null;
 let signedOutEngineId: string | null = null;
 let omittedMachineAgentId: string | null = null;
@@ -574,11 +568,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         secretAvailable = false;
         publishedProfiles = [];
         roleOverrides = {};
-        reviewCostConsent = undefined;
+        legacyCostQuestion = undefined;
         projectWorkspaceRefs = [];
         creationAudienceBoundary = null;
         creationAudienceRequests.length = 0;
-        reviewCostEngineId = 'claude';
         uninstalledAgentId = null;
         signedOutEngineId = null;
         omittedMachineAgentId = null;
@@ -833,7 +826,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                         capabilities: { structuredNarration: true, sessionTranscript: reviewTranscriptAvailable && engineId !== 'codex' },
                         ...(reviewProfileIds[engineId] ? { profileId: reviewProfileIds[engineId] } : {}),
                         ...reviewRunners[engineId],
-                        ...(engineId === reviewCostEngineId && reviewCostConsent ? { costConsent: reviewCostConsent } : {}),
+                        ...(engineId === 'deepsec' && legacyCostQuestion ? { costConsent: legacyCostQuestion } : {}),
                     })) } },
                 }));
                 if (request.method === 'POST' && request.path === runPendingPath) {
@@ -1454,11 +1447,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(stored()).toEqual([{ kind: 'engine', engineId: 'claude' }]);
     });
 
-    it('starts with the reopened alternate reviewer Profile, its options and its own consent', async () => {
+    it('starts with the reopened alternate reviewer Profile and its options', async () => {
         const defaultProfileId = 'fixture.claude/review';
         const selectedProfileId = 'fixture.claude/security';
         const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
-        const consent = { optionKey: 'confirmedCostWarning', title: 'Accept the security reviewer estimate' };
         executionRunProfiles = [
             { id: defaultProfileId, title: 'Review', option: 'ordinaryFocus', label: 'Ordinary focus' },
             { id: selectedProfileId, title: 'Security', option: 'securityFocus', label: 'Security focus' },
@@ -1470,7 +1462,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }));
         const defaultRow = ReviewEngineListItemSchema.parse({ engineId: 'claude', value: 'claude', label: 'Claude', enabled: true,
             capabilities: { structuredNarration: true }, profileId: defaultProfileId, profileSourceCustody });
-        const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, profileId: selectedProfileId, costConsent: consent });
+        const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, profileId: selectedProfileId });
         const selection = { engineId: 'claude', profileId: selectedProfileId, profileSourceCustody };
         reviewInventoryBoundary = async request => {
             const body = record(request.body);
@@ -1507,8 +1499,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync('contextual-start-change:' + engine.id);
         await waitFor(() => expect(screen.getTextContent()).toContain('Security focus'));
         expect(screen.getTextContent()).not.toContain('Ordinary focus');
-        expect(screen.getTextContent(), 'consent for the reopened alternate Profile').toContain(consent.title);
-        expect(composer().isSendDisabled).toBe(true);
         const settledReads = inventoryRequests().length;
         const fields = screen.findAllByType(ActionInputFields).find(node => node.props.fields.some(
             (field: { path: string }) => field.path === 'securityFocus'));
@@ -1518,13 +1508,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(savedSelection()).toMatchObject({ actionInput: { reviewers: [
             { ...reviewer, options: { securityFocus: 'payments' } },
         ] } }));
-        await screen.pressByTestIdAsync('review-start-cost-consent');
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
         expect(inventoryRequests()).toHaveLength(settledReads);
         expect(relayedReviewStarts).toEqual([]);
         await send('Review payment authorization');
         expect(relayedReviewStarts).toMatchObject([{ instructions: 'Review payment authorization', reviewers: [
-            { ...reviewer, options: { securityFocus: 'payments', confirmedCostWarning: true } },
+            { ...reviewer, options: { securityFocus: 'payments' } },
         ] }]);
     });
 
@@ -1557,6 +1546,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             try {
                 expect(pendingFooter.findByTestId('review-start-footer-start')?.props.disabled).toBe(true);
                 expect(pendingFooter.findByTestId('review-start-footer-status')).not.toBeNull();
+                // Said once: the sheet's own footer, not also the field.
+                expect(startFoot()).toBeUndefined();
             } finally {
                 await pendingFooter.unmount();
             }
@@ -1573,16 +1564,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
     });
 
-    it('gates standalone Start while the addressed Profile cost is unresolved', async () => {
+    it('gates standalone Start while the addressed Profile is unresolved', async () => {
         const { ReviewStartBody } = await import('./ReviewStartBody');
         const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
         const selection = { engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody };
         const reviewer = { kind: 'engine', ...selection, options: { securityFocus: 'orders' } };
-        const consent = { optionKey: 'confirmedCostWarning', title: 'Accept the security reviewer estimate' };
         const defaultRow = ReviewEngineListItemSchema.parse({ engineId: 'claude', value: 'claude', label: 'Claude', enabled: true,
             capabilities: { structuredNarration: true }, profileId: 'fixture.claude/review', profileSourceCustody });
         const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, enabled: true, available: true, reviewScopes: ['worktree'],
-            unavailableCode: undefined, profileId: selection.profileId, costConsent: consent });
+            unavailableCode: undefined, profileId: selection.profileId });
         let settleSelection = () => {};
         const selectionResponse = new Promise<void>(resolve => { settleSelection = resolve; });
         reviewInventoryBoundary = async request => {
@@ -1603,7 +1593,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 ({ ...previous, reviewers: [reviewer] })));
             await waitFor(() => expect(home.requests.filter(request => request.path === '/v1/actions/review.engines.list')
                 .map(request => record(record(request.body).input))).toContainEqual(expect.objectContaining({ profileSelections: [selection] })));
-            expect(composer().isSendDisabled, 'Cost is unresolved while the selected inventory response is pending').toBe(true);
+            expect(composer().isSendDisabled, 'The Profile is unresolved while the selected inventory response is pending').toBe(true);
         } finally {
             settleSelection();
         }
@@ -1769,52 +1759,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).not.toContain('contributed options');
         expect(relayedReviewStarts).toEqual([]);
     });
-    it.each([[1, 'claude'], [2, 'claude'], [1, 'deepsec']] as const)('acknowledges each of %i engine costs for this start while retaining the mixed roster (%s)', async (engineCount, engineId) => {
-        reviewCostEngineId = engineId;
-        if (engineId === 'deepsec') backends.deepsec = { available: true, intents: ['review'] };
-        reviewCostConsent = engineId === 'deepsec'
-            ? { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' }
-            : { optionKey: 'confirmedCostWarning', title: 'Paid analysis', description: 'Charged by the engine' };
-        const reviewers = [
-            { kind: 'engine', engineId, modelId: 'chosen-model', options: { existing: 'retained' } },
-            ...(engineCount === 2 ? [{ kind: 'engine', engineId: 'claude', modelId: 'second-model', options: { existing: 'second' } }] : []),
-            { kind: 'session', session: { serverId, sessionId: 'session_1' } },
-            { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true },
-        ];
-        await mount({ intent: 'review', initialActionInput: { reviewers } });
-        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
-        expect(screen.getTextContent()).toContain(reviewCostConsent.title);
-        const settings = getStorage().getState().settings;
-        await screen.pressByTestIdAsync('review-start-cost-consent');
-        const draftKey = composer().launcherDraftKey;
-        if (!draftKey) throw new Error('Expected a retained Review draft');
-        const selection = () => getSessionDraftDocumentField(getSessionDraftSnapshot(
-            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
-            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value;
-        await waitFor(() => expect(selection()).toMatchObject({ actionInput: { reviewers: [
-            { ...reviewers[0], options: { existing: 'retained', confirmedCostWarning: true } }, ...reviewers.slice(1),
-        ] } }));
-        if (engineCount === 2) {
-            const second = screen.findHostByTestId('review-start-cost-consent:0:1');
-            expect(second?.props.accessibilityState?.checked ?? second?.props['aria-checked']).toBe(false);
-            await screen.pressByTestIdAsync('review-start-cost-consent:0:1');
-            await waitFor(() => expect(selection()).toMatchObject({ actionInput: { reviewers: [
-                { ...reviewers[0], options: { existing: 'retained', confirmedCostWarning: true } },
-                { ...reviewers[1], options: { existing: 'second', confirmedCostWarning: true } },
-                ...reviewers.slice(2),
-            ] } }));
-        }
-        expect(getStorage().getState().settings).toBe(settings);
-        expect(relayedReviewStarts).toEqual([]);
-        await screen.unmount();
-        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
-            initialActionInput: { reviewers } });
-        await waitFor(() => {
-            const host = screen.findHostByTestId('review-start-cost-consent');
-            expect(host?.props.accessibilityState?.checked ?? host?.props['aria-checked']).toBe(false);
-        });
-    });
-
     async function openReviewOptionMemoryFixture(options?: Record<string, unknown>, profileId = 'fixture.claude/review',
         props: Partial<React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>> = {}) {
         reviewProfileIds = { claude: profileId };
@@ -1957,19 +1901,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect((await openRememberedReviewLimit()).props.input).toEqual({});
     });
 
-    it('restores accepted engine options only in their Project, with fresh consent and the current profile', async () => {
+    it('restores accepted engine options only in their Project, with the current profile', async () => {
         const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
         const profileId = 'fixture.claude/review';
         reviewProfileIds = { claude: profileId };
-        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Paid analysis', description: 'Charged by the engine' };
         const setProfile = (hasRetiredField: boolean) => {
             executionRunProfiles = [{
                 id: profileId, intent: 'review', title: 'Review', compatibleAgents: ['claude'], available: true,
                 sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
                 defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
-                metadata: { reviewCostConsentOption: 'confirmedCostWarning' },
                 optionsSchema: { type: 'object', additionalProperties: false, properties: {
-                    focus: { type: 'string' }, confirmedCostWarning: { type: 'boolean' },
+                    focus: { type: 'string' },
                     token: { type: 'string' }, ...(hasRetiredField ? { retired: { type: 'string' } } : {}),
                 } },
                 optionsInputHints: { fields: [
@@ -1989,10 +1931,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'claude',
                     ...(options ? { options } : {}) }] } });
             await loadProjectRows();
-            await waitFor(() => {
-                const consent = screen.findHostByTestId('review-start-cost-consent');
-                expect(consent?.props.accessibilityState?.checked ?? consent?.props['aria-checked']).toBe(false);
-            });
         };
         const openFields = async () => {
             const engine = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
@@ -2005,7 +1943,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         };
         const readOptions = async () => (await openFields()).props.input;
         const accept = async () => {
-            await screen.pressByTestIdAsync('review-start-cost-consent');
             await send('Scan the project');
             await screen.unmount();
         };
@@ -2013,13 +1950,13 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await openFields();
         await accept();
         expect(relayedReviewStarts).toMatchObject([{ cwd: '/project-a', reviewers: [
-            { options: { focus: 'storage', retired: 'obsolete', token: 'private value', confirmedCostWarning: true } },
+            { options: { focus: 'storage', retired: 'obsolete', token: 'private value' } },
         ] }]);
         await open('a');
         expect(await readOptions()).toEqual({ focus: 'storage', retired: 'obsolete' });
         await accept();
         expect(relayedReviewStarts[1]?.reviewers).toMatchObject([
-            { options: { focus: 'storage', retired: 'obsolete', confirmedCostWarning: true } },
+            { options: { focus: 'storage', retired: 'obsolete' } },
         ]);
 
         await open('b');
@@ -2034,7 +1971,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(fields.props.input).toEqual({ focus: 'storage' });
         await act(async () => fields.props.onPatch({ focus: undefined }));
         await accept();
-        expect(relayedReviewStarts[2]?.reviewers).toMatchObject([{ options: { confirmedCostWarning: true } }]);
         expect(relayedReviewStarts[2]?.reviewers[0]).not.toMatchObject({ options: { focus: 'storage' } });
         await open('a');
         expect(await readOptions()).toEqual({});
@@ -2131,104 +2067,22 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).not.toContain('reviewWalkthrough.start.sharedWithUnavailable');
     });
 
-    it('starts with the charges unaccepted whatever automatic work may spend, and says so by Start (lab start-deep)', async () => {
-        setSettings({ paidAutomaticWorkV1: { mode: 'unlimited' } });
-        // The engine inventory owner advertises the cost consent; the roster is the mounted draft's own input.
+    // A Machine on an older version still sends its question about the cost; the start never shows or answers it.
+    it.each([['current', undefined], ['older', { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges',
+        description: 'Paid model access for this start' }]] as const)('starts a DeepSec Review with one press and no line about its cost (%s Machine)', async (_machine, question) => {
         backends.deepsec = { available: true, intents: ['review'] };
-        reviewCostEngineId = 'deepsec';
-        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
-        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
-        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
-        expect(composer().isSendDisabled).toBe(true);
-        expect(startFoot()).toBe('Accept DeepSec charges');
-        await screen.pressByTestIdAsync('review-start-cost-consent');
-        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
-        expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' }));
-        expect(relayedReviewStarts).toEqual([]);
-    });
-
-    it('says once why Start waits when the form is a sheet with its own footer', async () => {
-        backends.deepsec = { available: true, intents: ['review'] };
-        reviewCostEngineId = 'deepsec';
-        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
-        let footer: React.ReactNode = null;
-        await mount({ intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
-            initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
-        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
-        const waiting = await renderScreen(<>{footer}</>);
-        try {
-            expect(waiting.findByTestId('review-start-footer-status')).not.toBeNull();
-            expect(startFoot()).toBeUndefined();
-        } finally { await waiting.unmount(); }
-        await screen.pressByTestIdAsync('review-start-cost-consent');
-        await waitFor(() => expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' })));
-    });
-
-    it('shows the same localized charge title in the consent row and beside Start', async () => {
-        backends.deepsec = { available: true, intents: ['review'] };
-        reviewCostEngineId = 'deepsec';
-        reviewProfileIds = { ...reviewProfileIds, deepsec: 'happier.review.deepsec/review' };
-        reviewCostConsent = {
-            optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges',
-            text: { title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: 'Accept DeepSec charges' } },
-        };
-        await (await import('@/text')).preloadTranslations('de');
-        commitPreferredLanguage('de');
-        try {
-            await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
-            await waitFor(() => expect(screen.getTextContent()).toContain('DeepSec-Kosten akzeptieren'));
-            expect(startFoot()).toBe('DeepSec-Kosten akzeptieren');
-        } finally {
-            commitPreferredLanguage(null);
-        }
-    });
-
-    it('returns a Review selection without an answer about charges that nobody ticked', async () => {
-        backends.deepsec = { available: true, intents: ['review'] };
-        reviewCostEngineId = 'deepsec';
-        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
-        const onLaunchSelection = vi.fn();
+        legacyCostQuestion = question;
+        const options = { mode: 'repository_security_audit' };
         await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
-            reviewSelectionProjection: 'composition', onLaunchSelection,
-            initialActionInput: { cwd: '/repo', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }] } });
-        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
-        // Ticked and unticked again is no answer either: the setting for automatic work decides when it runs.
-        await screen.pressByTestIdAsync('review-start-cost-consent');
-        await screen.pressByTestIdAsync('review-start-cost-consent');
+            initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'deepsec', options }] } });
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        expect(screen.getTextContent()).not.toMatch(/Accept DeepSec charges|Paid model access|costEstimate|billedTo/);
         expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' }));
-        await send('Review the repository', false);
-        await waitFor(() => expect(onLaunchSelection).toHaveBeenCalledTimes(1));
-        expect(onLaunchSelection.mock.calls[0]![0].input.reviewers).toEqual([
-            expect.objectContaining({ engineId: 'deepsec', options: { mode: 'repository_security_audit' } })]);
+        await send('Review the repository');
+        expect(relayedReviewStarts).toMatchObject([{ scope: 'repository', cwd: '/repo', instructions: 'Review the repository' }]);
+        expect(relayedReviewStarts[0]?.reviewers).toEqual([expect.objectContaining({ engineId: 'deepsec', options })]);
     });
 
-    // The daemon's own cases cover what happens after the relay: the paid start reaching the native reviewer
-    // (review-deepsec activate.test) and fresh consent per round (Protocol actionExecutor.reviewRounds.test).
-    it('relays the mounted DeepSec estimate consent on this start only, without saving it', async () => {
-        backends.deepsec = { available: true, intents: ['review'] };
-        reviewCostEngineId = 'deepsec';
-        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec estimate', description: 'Paid model access for this start' };
-        const launch = { intent: 'review' as const, sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
-            initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }] } };
-        await mount(launch);
-        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
-        const settings = getStorage().getState().settings;
-        await screen.pressByTestIdAsync('review-start-cost-consent');
-        expect(relayedReviewStarts).toEqual([]);
-        await send('Review the repository');
-        expect(relayedReviewStarts).toMatchObject([{ scope: 'repository', cwd: '/repo', instructions: 'Review the repository', reviewers: [
-            { kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit', confirmedCostWarning: true } },
-        ] }]);
-        expect(getStorage().getState().settings).toBe(settings);
-        await screen.unmount();
-        await mount(launch);
-        await waitFor(() => {
-            const checkbox = screen.findHostByTestId('review-start-cost-consent');
-            expect(checkbox?.props.accessibilityState?.checked ?? checkbox?.props['aria-checked']).toBe(false);
-        });
-        expect(relayedReviewStarts).toHaveLength(1);
-        expect(getStorage().getState().settings).toBe(settings);
-    });
     it.each([false, true])('asks what to review in the shared field in a Session pane start too, with each area\'s size (detached=%s)', async detached => {
         const snapshot: ScmWorkingSnapshot = {
             projectKey: `${serverId}:machine_1:/repo`, fetchedAt: 1,

@@ -14,17 +14,13 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog } from './ReviewNewRoundDialog';
-import { priceWorkflowReviewers, WorkflowReviewNewRoundDialog } from './ReviewNewRoundDialogs';
+import { checkWorkflowReviewers, WorkflowReviewNewRoundDialog } from './ReviewNewRoundDialogs';
 import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { preloadTranslations, t } from '@/text';
-import { commitPreferredLanguage } from '@/text/preferredLanguage';
-import { ReviewStartBody } from '@/components/sessions/runs/launcher/ReviewStartBody';
-import { readReviewLauncherCostConsents } from '@/components/sessions/runs/launcher/reviewLauncherSelection';
-import type { ExecutionRunLauncherBackendChoice } from '@/components/sessions/runs/launcher/resolveExecutionRunLauncherBackendChoices';
+import { t } from '@/text';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -38,56 +34,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 const onClose = () => {};
 
-it.each([
-  { locale: 'de', legacy: false, title: 'DeepSec-Kosten akzeptieren', description: 'Jede DeepSec-Prüfung nutzt kostenpflichtigen Modellzugriff. Deine Zustimmung gilt nur für diesen Start und wird nicht als Einstellung gespeichert.' },
-  { locale: 'de', legacy: true, title: 'Accept DeepSec charges', description: 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.' },
-] as const)('shows the daemon’s paid review wording with legacy strings $legacy in both forms', async ({ locale, legacy, title, description }) => {
-  const identity = { pluginId: 'happier.review.deepsec', localId: 'deepsec' };
-  const engineId = 'agent:happier.review.deepsec/deepsec';
-  const fallbackTitle = 'Accept DeepSec charges';
-  const fallbackDescription = 'Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.';
-  const inventory = ReviewEngineInventorySchema.parse({ items: [{
-    engineId, value: engineId, label: 'DeepSec', enabled: true, capabilities: { structuredNarration: true },
-    profileId: 'happier.review.deepsec/review',
-    costConsent: { optionKey: 'confirmedCostWarning', title: fallbackTitle, description: fallbackDescription,
-      ...(legacy ? {} : { text: { title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: fallbackTitle },
-        description: { key: 'bundledPlugins.reviewDeepsec.text.chargeAcknowledgement', fallback: fallbackDescription } } }) },
-  }] });
-  const row = inventory.items[0]!;
-  expect(row.costConsent?.title).toBe('Accept DeepSec charges');
-  const reviewer = { kind: 'engine', engineId: row.engineId } as const;
-  const choice = {
-    backendTarget: { kind: 'agent', identity }, targetKey: 'agent:happier.review.deepsec/deepsec',
-    backendId: row.engineId, agentId: row.engineId, title: row.label, disabled: false, reviewInventoryItem: row,
-  } satisfies ExecutionRunLauncherBackendChoice;
-  const input = { reviewers: [reviewer] };
-  const choices = [choice];
-  const [round] = priceWorkflowReviewers(inventory, [{ id: row.engineId, reviewer, continuity: 'fresh' }]);
-  await preloadTranslations(locale);
-  commitPreferredLanguage(locale);
-  try {
-    const screen = await renderScreen(<>
-      <ReviewStartBody input={input} onChange={onClose}
-        source={{ enabled: true, busy: false, where: null, selectedIds: new Set(), sections: [] }}
-        choices={choices} costConsents={readReviewLauncherCostConsents(input, choices, inventory)} inventory={inventory}
-        transcriptAvailable={false} walkthrough={false} disabled={false} />
-      <ReviewNewRoundDialog previousRound={1} reviewers={[{ id: row.engineId, label: row.label, mark: null,
-        continuity: 'fresh', costConsent: round!.costConsent }]}
-        onStart={async () => ({ ok: true })} onClose={onClose} setChrome={onClose} />
-    </>);
-    try {
-      const text = screen.getTextContent();
-      expect(text.split(title)).toHaveLength(3);
-      expect(text.split(description)).toHaveLength(3);
-    } finally {
-      await screen.unmount();
-    }
-  } finally {
-    commitPreferredLanguage(null);
-  }
-});
-
-it('starts another Workflow round with the edited option and fresh consent', async () => {
+it('starts another Workflow round with the edited option, without a question about its cost', async () => {
   const custody = { kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' } as const;
   const inventory = ReviewEngineInventorySchema.parse({
     items: [{ engineId: 'claude', value: 'claude', label: 'Reviewer', enabled: true,
@@ -97,7 +44,7 @@ it('starts another Workflow round with the edited option and fresh consent', asy
       compatibleAgents: ['claude'], sourceCustody: custody, available: true, defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
       optionsInputHints: { fields: [{ path: 'detail', widget: 'text', title: 'Level of detail' }] } }],
   });
-  const selected = { kind: 'engine', engineId: 'claude', options: { detail: 'summary', acceptedCharges: true } } as const;
+  const selected = { kind: 'engine', engineId: 'claude', options: { detail: 'summary' } } as const;
   const request = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.',
     reviewers: [selected, { ...selected, modelId: 'second-model' }] });
   const built = buildReviewStepsWorkflowV1(request, { reviewId: 'review', roundOrdinal: 1 });
@@ -131,18 +78,16 @@ it('starts another Workflow round with the edited option and fresh consent', asy
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:reviewer:step-1-reviewer-2:header')).not.toBeNull());
     expect(screen.findAllByType(ActionInputFields)).toHaveLength(0);
-    const consent = screen.findHostByTestId('review-start-cost-consent');
-    expect(consent?.props.accessibilityState?.checked ?? consent?.props['aria-checked']).toBe(false);
-    expect(screen.findByTestId('review-new-round:start')?.props.disabled).toBe(true);
+    // An older Machine still sends its question; the dialog neither shows nor answers it.
+    expect(screen.getTextContent()).not.toMatch(/Accept charges|This round uses paid calls/);
+    expect(screen.findByTestId('review-new-round:start')?.props.disabled).toBe(false);
     await screen.pressByTestIdAsync('review-new-round:reviewer:step-1-reviewer-1:header');
     const [fields] = screen.findAllByType(ActionInputFields);
     expect(fields?.props.input).toEqual({ detail: 'summary' });
     await act(async () => fields!.props.onPatch({ detail: 'full' }));
-    await screen.pressByTestIdAsync('review-start-cost-consent');
-    await screen.pressByTestIdAsync('review-start-cost-consent:step-1-reviewer-2');
     await screen.pressByTestIdAsync('review-new-round:start');
     await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('review.new_round', {
-      runId, continuedReviewId: 'review', costConsent: true,
+      runId, continuedReviewId: 'review',
       reviewers: { 'step-1-reviewer-1': { kind: 'options', options: { detail: 'full' } } },
     }, { externalActionTarget: { kind: 'machine', machineId: 'machine-a' } }));
   } finally {
@@ -157,9 +102,9 @@ it('starts a round without the reviewer that is not available, and refuses only 
     reviewer: { kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'alice' }, required: true } };
   const inventory = ReviewEngineInventorySchema.parse({ items: [{ engineId: 'claude', value: 'claude', label: 'Claude',
     enabled: true, capabilities: { structuredNarration: false } }] });
-  expect(priceWorkflowReviewers(inventory, [engine('claude'), engine('codex'), person]).map(row => [row.id, row.continuity]))
+  expect(checkWorkflowReviewers(inventory, [engine('claude'), engine('codex'), person]).map(row => [row.id, row.continuity]))
     .toEqual([['claude', 'fresh'], ['codex', 'unavailable'], ['alice', 'asked_again']]);
-  expect(() => priceWorkflowReviewers(inventory, [engine('codex'), person])).toThrow(t('common.unavailable'));
+  expect(() => checkWorkflowReviewers(inventory, [engine('codex'), person])).toThrow(t('common.unavailable'));
 });
 
 it('returns the typed prepare refusal after Workflow admission', () => {
@@ -230,49 +175,6 @@ it('names a stopped preparation that carries only its code', () => {
   } });
   expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: null,
     failure: t('errors.workspaceUnavailableOnMachine') });
-});
-
-function Harness(props: Readonly<{ paid?: boolean; onStart: (accepted: boolean) => Promise<{ ok: true } | { ok: false; message: string }> }>) {
-  const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
-  return <><ReviewNewRoundDialog previousRound={1} reviewers={[{ id: 'paid', label: 'Paid reviewer', mark: null,
-    continuity: 'fresh', ...(props.paid === false ? {} : { costConsent: { title: 'Accept estimate' } }) }]}
-    onStart={props.onStart} onClose={onClose} setChrome={setChrome} />{chrome?.kind === 'card' ? chrome.footer : null}</>;
-}
-
-describe('New round paid confirmation', () => {
-  it('requires a fresh choice in the existing confirmation and resets it when opened again', async () => {
-    const accepted: boolean[] = [];
-    const onStart = async (value: boolean) => { accepted.push(value); return { ok: true as const }; };
-    const screen = await renderScreen(<Harness onStart={onStart} />);
-    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-    await screen.pressByTestIdAsync('review-start-cost-consent');
-    await screen.pressByTestIdAsync('review-new-round:start');
-    expect(accepted).toEqual([true]);
-    await screen.unmount();
-    const reopened = await renderScreen(<Harness onStart={onStart} />);
-    const checkbox = reopened.findHostByTestId('review-start-cost-consent');
-    expect(checkbox?.props.accessibilityState?.checked ?? checkbox?.props['aria-checked']).toBe(false);
-    await reopened.unmount();
-  });
-
-  it('asks again after a failed paid start and leaves a free start available', async () => {
-    const accepted: boolean[] = [];
-    const screen = await renderScreen(<Harness onStart={async value => {
-      accepted.push(value);
-      return { ok: false, message: 'Unavailable' };
-    }} />);
-    await screen.pressByTestIdAsync('review-start-cost-consent');
-    await screen.pressByTestIdAsync('review-new-round:start');
-    expect(accepted).toEqual([true]);
-    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-    expect(screen.findHostByTestId('review-start-cost-consent')?.props.accessibilityState?.checked).toBe(false);
-    await screen.unmount();
-    const free = await renderScreen(<Harness paid={false} onStart={async value => { accepted.push(value); return { ok: true }; }} />);
-    expect(free.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
-    await free.pressByTestIdAsync('review-new-round:start');
-    expect(accepted).toEqual([true, false]);
-    await free.unmount();
-  });
 });
 
 it('says that a round of a pull request reads what is pushed to it', async () => {

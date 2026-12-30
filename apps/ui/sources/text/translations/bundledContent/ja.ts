@@ -648,8 +648,6 @@ export const bundledContentJa = {
             name: "DeepSec レビューエンジン",
             description: "DeepSec をコードレビューとセキュリティレビューに使います。",
             text: {
-                acceptCharges: "DeepSec の料金を承認",
-                chargeAcknowledgement: "DeepSec のレビューでは毎回、有料のモデルアクセスを使用します。承認は今回の開始にのみ適用され、設定には保存されません。",
                 parallelBatches: "並列バッチ数",
                 folder: "フォルダー",
                 deepsecRepositorySecurityAudit: "DeepSecリポジトリセキュリティ監査",

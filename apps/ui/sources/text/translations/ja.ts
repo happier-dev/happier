@@ -17816,7 +17816,7 @@ settingsSession: {
       paidAutomaticWork: {
         section: '自動実行',
         title: '有料作業の自動実行',
-        description: 'スケジュール済みの作業でプロバイダー料金が発生してもよい条件を選びます。',
+        description: '実行前に価格を提示するスケジュール済みの作業に適用されます。',
         unlimited: '上限なしで実行',
         bounded: '上限まで実行',
         manual: '自動実行しない',

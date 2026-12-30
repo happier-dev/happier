@@ -648,8 +648,6 @@ export const bundledContentZhHant = {
             name: "DeepSec 審查引擎",
             description: "使用 DeepSec 進行程式碼審查和安全性審查。",
             text: {
-                acceptCharges: "接受 DeepSec 費用",
-                chargeAcknowledgement: "每次 DeepSec 審查都會使用付費模型存取。你的同意僅適用於本次啟動，不會儲存為偏好設定。",
                 parallelBatches: "平行批次數",
                 folder: "資料夾",
                 deepsecRepositorySecurityAudit: "DeepSec 儲存庫安全稽核",

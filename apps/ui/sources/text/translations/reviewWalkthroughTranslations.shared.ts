@@ -138,7 +138,6 @@ export type ReviewWalkthroughTranslations = {
         sharedWithRefusedSourceUnavailable: string;
         advanced: string;
         keysAndAccounts: string;
-        costEstimate: string;
         useDefaults: string;
         countFiles: string;
         stopCount: string;
@@ -147,8 +146,6 @@ export type ReviewWalkthroughTranslations = {
         notStartedTitle: string;
         countedFiles: (params: Count, formatNumber: FormatNumber) => string;
         countedSlices: (params: Count, formatNumber: FormatNumber) => string;
-        acceptEstimate: (params: Readonly<{ engine: string; estimate: string }>) => string;
-        billedTo: (params: Readonly<{ engine: string }>) => string;
         includeTranscript: string;
         includeTranscriptLine: string;
         sheetDescription: string;
@@ -643,7 +640,6 @@ export const en: ReviewWalkthroughTranslations = {
         sharedWithRefusedSourceUnavailable: 'This Project isn\'t available to you on this Home, so its Team sharing can\'t be checked.',
         advanced: 'Advanced',
         keysAndAccounts: 'Keys and accounts',
-        costEstimate: 'Cost estimate',
         useDefaults: 'Use defaults',
         countFiles: 'Count',
         stopCount: 'Stop count',
@@ -652,8 +648,6 @@ export const en: ReviewWalkthroughTranslations = {
         notStartedTitle: 'Couldn’t start the Review',
         countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'file' : 'files'}`,
         countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'slice' : 'slices'}`,
-        acceptEstimate: ({ engine, estimate }) => `Accept ${engine}’s ${estimate} estimate`,
-        billedTo: ({ engine }) => `Billed to your ${engine} account, not to Happier.`,
         includeTranscript: 'Include the session’s transcript',
         includeTranscriptLine: 'Every reviewer in this step reads the conversation as well as the changes.',
         sheetDescription: 'Reviewers read the changes and report here. Some agents can still make edits.',
@@ -769,8 +763,8 @@ export const en: ReviewWalkthroughTranslations = {
         stillThereReworded: 'Still there, described differently',
         notFoundInRound: ({ round }) => `Not found in round ${round}`,
         notRecheckedInRound: ({ round }) => `Not rechecked in round ${round}`,
-        preExisting: 'Was there before these changes',
-        causedByChanges: 'Caused by these changes',
+        preExisting: 'On lines these changes didn’t touch',
+        causedByChanges: 'On lines these changes touched',
         historyNewSincePrevious: 'New since the last run',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Open in 1 other review' : `Open in ${count} other reviews`,
         earlierOpenTitle: 'Still open from earlier runs',

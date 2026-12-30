@@ -14599,7 +14599,7 @@ settingsSession: {
         paidAutomaticWork: {
           section: '自動任務',
           title: '自動執行付費任務',
-          description: '選擇排程任務何時可以產生服務供應商費用。',
+          description: '適用於執行前會報價的排程任務。',
           unlimited: '執行，不設上限',
           bounded: '在限額內執行',
           manual: '從不自動執行',

@@ -652,8 +652,6 @@ export const bundledContentEn = {
             name: "DeepSec review engine",
             description: "Runs DeepSec as a review and security-review execution engine.",
             text: {
-                acceptCharges: "Accept DeepSec charges",
-                chargeAcknowledgement: "Every DeepSec review uses paid model access. Accept the charges for this start only; never saved as a preference.",
                 parallelBatches: "Parallel batches",
                 folder: "Folder",
                 deepsecRepositorySecurityAudit: "DeepSec repository security audit",

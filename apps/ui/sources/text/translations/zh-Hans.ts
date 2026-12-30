@@ -17050,7 +17050,7 @@ settingsSession: {
       paidAutomaticWork: {
         section: '自动任务',
         title: '自动运行付费任务',
-        description: '选择计划任务何时可以产生服务商费用。',
+        description: '适用于运行前会报价的计划任务。',
         unlimited: '运行，不设上限',
         bounded: '在限额内运行',
         manual: '从不自动运行',

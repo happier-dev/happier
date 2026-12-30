@@ -648,8 +648,6 @@ export const bundledContentPl = {
             name: "Silnik recenzji DeepSec",
             description: "Używa DeepSec do recenzji kodu i bezpieczeństwa.",
             text: {
-                acceptCharges: "Zaakceptuj koszty DeepSec",
-                chargeAcknowledgement: "Każdy przegląd DeepSec korzysta z płatnego dostępu do modeli. Zgoda dotyczy tylko tego uruchomienia i nie zostanie zapisana jako preferencja.",
                 parallelBatches: "Równoległe partie",
                 folder: "Folder",
                 deepsecRepositorySecurityAudit: "Audyt bezpieczeństwa repozytorium DeepSec",

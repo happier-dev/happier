@@ -316,15 +316,15 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
-it.each([false, true])('opens the actual native New round with exact inventory and fresh consent (paid=%s)', async paid => {
+it.each([false, true])('opens the actual native New round with exact inventory, also after the catalog could not be read (profile=%s)', async withProfile => {
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
     settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
   const { storage } = await import('@/sync/domains/state/storage');
   const scope = storage.getState().profileScope;
   if (!scope) throw new Error('Expected the mounted Account scope');
   run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
-    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: paid ? 'claude' : 'opencode' },
-    ...(paid ? { profileId: 'paid-profile', profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } } : {}),
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: withProfile ? 'claude' : 'opencode' },
+    ...(withProfile ? { profileId: 'security-profile', profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } } : {}),
     permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
   const inventoryInputs: unknown[] = [];
@@ -334,14 +334,14 @@ it.each([false, true])('opens the actual native New round with exact inventory a
       inventoryInputs.push(input);
       expect(context.target.machineId).toBe('selected-machine');
       expect(input).toMatchObject({ sessionId: null, machineId: 'selected-machine',
-        engineIds: [paid ? 'claude' : 'opencode'],
-        ...(paid ? { profileSelections: [{ engineId: 'claude', profileId: 'paid-profile',
+        engineIds: [withProfile ? 'claude' : 'opencode'],
+        ...(withProfile ? { profileSelections: [{ engineId: 'claude', profileId: 'security-profile',
           profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } }] } : {}) });
-      if (paid && inventoryInputs.length === 1) throw Object.assign(new Error('Catalog unavailable'), { code: 'target_unavailable' });
-      const item = { engineId: paid ? 'claude' : 'opencode', value: paid ? 'claude' : 'opencode',
-        label: paid ? 'Paid reviewer' : 'OpenCode', enabled: true, capabilities: { structuredNarration: false },
-        ...(paid ? { profileId: 'paid-profile', costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } } : {}) };
-      return { items: paid ? [] : [item], ...(paid ? { selectionItems: [item] } : {}) };
+      if (withProfile && inventoryInputs.length === 1) throw Object.assign(new Error('Catalog unavailable'), { code: 'target_unavailable' });
+      const item = { engineId: withProfile ? 'claude' : 'opencode', value: withProfile ? 'claude' : 'opencode',
+        label: withProfile ? 'Claude' : 'OpenCode', enabled: true, capabilities: { structuredNarration: false },
+        ...(withProfile ? { profileId: 'security-profile', costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } } : {}) };
+      return { items: withProfile ? [] : [item], ...(withProfile ? { selectionItems: [item] } : {}) };
     },
   });
   const launches: unknown[] = [];
@@ -353,36 +353,31 @@ it.each([false, true])('opens the actual native New round with exact inventory a
         reviewRound: { reviewId: review.reviewId, roundOrdinal: 2 } } };
     },
   });
-  const screen = await renderScreen(<Harness scope={scope} newCommits={paid} />);
+  const screen = await renderScreen(<Harness scope={scope} newCommits={withProfile} />);
   await vi.waitFor(() => expect(screen.findHostByTestId('open-new-round')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('open-new-round');
   await vi.waitFor(() => expect(headerReads).toBeGreaterThan(0));
   await vi.waitFor(() => expect(inventoryInputs).toHaveLength(1));
-  if (paid) {
+  if (withProfile) {
     await vi.waitFor(() => expect(screen.findByTestId('review-new-round:retry')).not.toBeNull());
     await screen.pressByTestIdAsync('review-new-round:retry');
-    await vi.waitFor(() => expect(screen.findByTestId('review-start-cost-consent')).not.toBeNull());
-    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-  } else await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false));
-  expect(inventoryInputs).toHaveLength(paid ? 2 : 1);
+  }
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false));
+  expect(screen.getTextContent()).not.toContain('Approve paid review');
+  expect(inventoryInputs).toHaveLength(withProfile ? 2 : 1);
   run = ExecutionRunPublicStateSchema.parse({ ...run, finishedAtMs: 3 });
   const before = headerReads;
   const runId = run.runId;
   await act(async () => notifyExecutionRunActivity({ serverId: scope.serverId, machineId: 'selected-machine' }, { runId }));
   await vi.waitFor(() => expect(headerReads).toBeGreaterThan(before));
   await flushHookEffects();
-  expect(inventoryInputs).toHaveLength(paid ? 2 : 1);
-  if (paid) await screen.pressByTestIdAsync('review-start-cost-consent');
+  expect(inventoryInputs).toHaveLength(withProfile ? 2 : 1);
   await screen.pressByTestIdAsync('review-new-round:start');
   await vi.waitFor(() => expect(launches, screen.getTextContent()).toHaveLength(1));
   expect(launches[0]).toMatchObject({ runId: 'retained-run', target: { kind: 'detached' },
-    ...(paid ? { costConsent: true, scope: 'new_commits' } : {}) });
-  if (!paid) expect(launches[0]).not.toHaveProperty('scope');
-  if (paid) {
-    await screen.pressByTestIdAsync('open-new-round');
-    await vi.waitFor(() => expect(screen.findByTestId('review-start-cost-consent')).not.toBeNull());
-    expect(screen.findHostByTestId('review-start-cost-consent')?.props.accessibilityState?.checked).toBe(false);
-  }
+    ...(withProfile ? { scope: 'new_commits' } : {}) });
+  if (!withProfile) expect(launches[0]).not.toHaveProperty('scope');
+  expect(launches[0]).not.toHaveProperty('costConsent');
   await screen.unmount();
 });
 

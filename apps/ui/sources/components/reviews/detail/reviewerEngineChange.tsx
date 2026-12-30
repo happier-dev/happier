@@ -85,7 +85,7 @@ export function useReviewerEngineChanges(input: Readonly<{ serverId: string; mac
         const agentId = target ? resolveBundledAgentIdFromContributionIdentity(target.identity) : null;
         const label = target ? resolveAgentCatalogTitle(agentId ?? target.identity.localId) : row.label;
         return { ...row, label,
-            ...(target ? { continuity: 'fresh' as const, costConsent: undefined,
+            ...(target ? { continuity: 'fresh' as const,
                 mark: agentId ? <ExecutionRunAgentMark size={18} agentId={agentId} /> : null } : {}),
             engine: <ReviewerEngineChip reviewerId={row.id} reviewerLabel={label} engine={engine} changed={selection !== undefined}
                 selection={selection ?? { ...roleEngineToSessionSelectionV1(engine), ...(modelSelection ? { modelSelection } : {}) }}

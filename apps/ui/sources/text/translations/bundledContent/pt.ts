@@ -648,8 +648,6 @@ export const bundledContentPt = {
             name: "Motor de revisão DeepSec",
             description: "Usa o DeepSec para revisões de código e de segurança.",
             text: {
-                acceptCharges: "Aceitar as cobranças do DeepSec",
-                chargeAcknowledgement: "Cada revisão do DeepSec usa acesso pago aos modelos. Seu consentimento vale apenas para esta execução e não é salvo como preferência.",
                 parallelBatches: "Lotes em paralelo",
                 folder: "Pasta",
                 deepsecRepositorySecurityAudit: "Auditoria de segurança do repositório com o DeepSec",

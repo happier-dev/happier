@@ -34,7 +34,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { type readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
+import { readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -50,8 +50,6 @@ type Props = Readonly<{
     onChange: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
     source: ContextualStartSource;
     choices: readonly ExecutionRunLauncherBackendChoice[];
-    costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
-    rememberedOptions?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'engine' }>) => Record<string, unknown> | undefined;
     counts?: ReviewStartOptionsProps['counts'];
     inheritedModel?: ReviewLauncherInheritedModel;
     /** The Roles that can review, each a row of Who that runs on its own Agent, else on this start's. */
@@ -220,17 +218,6 @@ export function ReviewStartBody(props: Props) {
                 : reviewer.kind !== 'person',
             warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
     }, [props.choices, props.inventory, props.inheritedModel, props.roles, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId, choices]);
-    const costs: ReviewStartOptionsProps['costs'] = (props.costConsents ?? [])
-        .map(({ stepIndex, reviewerIndex, choice, consent, profileId, accepted }) => ({ ...consent, id: `${stepIndex}:${reviewerIndex}`,
-            engine: choice.title, profileId, accepted,
-            onAcceptedChange: (next: boolean) => props.onChange(previous => updateReviewLauncherStepInput(previous, stepIndex, current => ({
-                ...current, reviewers: readReviewLauncherReviewers(current).map((value, index) => {
-                    if (index !== reviewerIndex || value.kind !== 'engine') return value;
-                    // Unticked is no answer, not a refusal: saved for later, it must not hold back work the setting allows.
-                    const { [consent.optionKey]: _answer, ...options } = value.options ?? props.rememberedOptions?.(value) ?? {};
-                    return { ...value, options: next ? { ...options, [consent.optionKey]: true } : options };
-                }),
-            }))) }));
     const changeType = ReviewChangeTypeSchema.safeParse(props.input.changeType);
     const comparisonSource = ScmComparisonSourceSchema.safeParse(props.input.source);
     const staged = comparisonSource.success && comparisonSource.data.kind === 'workingTree' && comparisonSource.data.area === 'included';
@@ -292,7 +279,7 @@ export function ReviewStartBody(props: Props) {
             walkthrough={props.walkthrough}
             onWalkthroughChange={props.walkthroughOffered === false ? null
                 : walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
-            narrator={props.narrator} credentials={props.credentials} costs={costs} counts={props.counts} disabled={props.disabled}
+            narrator={props.narrator} credentials={props.credentials} counts={props.counts} disabled={props.disabled}
             onSaveAsWorkflow={props.onSaveAsWorkflow} more={props.more}
             audience={<ReviewStartAudienceRow audience={audience} />} />}
     </View>;

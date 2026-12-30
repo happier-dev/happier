@@ -18,9 +18,6 @@ import { t } from '@/text';
 
 import { ReviewLabel } from '../ReviewLabel';
 
-import { ReviewCostConsentRows, type ReviewStartCostConsent } from './ReviewCostConsentRows';
-export type { ReviewStartCostConsent } from './ReviewCostConsentRows';
-
 export type ReviewStartCount = Readonly<{
   id: string;
   engine: string;
@@ -42,7 +39,6 @@ export type ReviewStartOptionsProps = Readonly<{
   narrator?: Readonly<{ plan: ReviewWalkthroughPlan; onSelect: (engineId: string) => void }> | null;
   /** The host's keys and accounts control (Secret / Team credential selection). */
   credentials?: React.ReactNode;
-  costs: readonly ReviewStartCostConsent[];
   counts?: readonly ReviewStartCount[];
   disabled?: boolean;
   onSaveAsWorkflow?: () => void;
@@ -55,7 +51,7 @@ export type ReviewStartOptionsProps = Readonly<{
 /**
  * Everything the start sheet asks once for the whole review, after its steps (Reviews lab rounds 6–12):
  * Then, Walk me through it and Advanced stay in the scroll body; Advanced names its contents while folded and
- * holds the narrator, keys and accounts and any engine estimate. A paid engine's consent follows as its own row.
+ * holds the narrator, keys and accounts and an engine's own count of what it would read.
  */
 export function ReviewStartOptions(props: ReviewStartOptionsProps) {
   const [advanced, setAdvanced] = React.useState(false);
@@ -66,8 +62,6 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     ],
     [],
   );
-  const costs = props.costs;
-  const estimates = costs.filter(cost => cost.estimate);
   const onWalkthroughChange = props.onWalkthroughChange;
   const narratorPlan = props.walkthrough && onWalkthroughChange ? props.narrator?.plan ?? null : null;
   const walkthroughLeftOut = narratorPlan?.narrator != null && !narratorPlan.walkthrough;
@@ -78,7 +72,6 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     props.credentials ? t('reviewWalkthrough.start.keysAndAccounts') : null,
     props.more?.label ?? null,
     props.onSaveAsWorkflow ? t('workflows.run.saveAsWorkflow') : null,
-    estimates.length > 0 ? t('reviewWalkthrough.start.costEstimate') : null,
     props.counts?.length ? t('reviewWalkthrough.start.countFiles') : null,
   ].filter(value => value !== null);
   const onThenChange = props.onThenChange;
@@ -194,17 +187,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
           disabled={props.disabled}
         /> : null}
         {props.counts?.map(count => <ReviewStartCountRow key={count.id} count={count} disabled={props.disabled} />)}
-        {estimates.map(cost => (
-          <Item
-            key={cost.id}
-            title={t('reviewWalkthrough.start.costEstimate')}
-            mode="info"
-            showChevron={false}
-            detail={`${cost.engine} · ${cost.estimate}`}
-          />
-        ))}
       </ExpandableItem> : null}
-      <ReviewCostConsentRows costs={costs} disabled={props.disabled} />
     </View>
     </HappierBodyEdgeContext.Provider>
   );

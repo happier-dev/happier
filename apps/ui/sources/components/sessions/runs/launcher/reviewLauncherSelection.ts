@@ -166,27 +166,6 @@ export function isReviewLauncherReviewerUnavailable(inventory: ReviewEngineInven
         && readReviewInventoryItemForReviewer(inventory, reviewer)?.enabled !== true;
 }
 
-/**
- * The engine costs a review roster asks the person to accept for this start (lab start-deep): one per engine reviewer
- * whose inventory item carries a cost consent. The sheet draws these rows and the Start gate reads the same list, so a
- * roster with an unaccepted cost can't start; server admission still refuses it on its own. Only the person's own tick
- * accepts: the setting for paid automatic work speaks for starts nobody is at, and the Machine reads it there.
- */
-export function readReviewLauncherCostConsents(
-    input: Record<string, unknown>,
-    choices: readonly ExecutionRunLauncherBackendChoice[],
-    inventory?: ReviewEngineInventory,
-) {
-    return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
-        if (reviewer.kind !== 'engine') return [];
-        const choice = readReviewLauncherChoiceForEngine(choices, reviewer.engineId);
-        const item = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem);
-        const consent = item?.costConsent;
-        if (!choice || !consent) return [];
-        return [{ stepIndex, reviewerIndex, choice, consent, profileId: item.profileId, accepted: reviewer.options?.[consent.optionKey] === true }];
-    }));
-}
-
 export function decideReviewLauncherChoiceWrites(choice: ExecutionRunLauncherBackendChoice, role?: RoleRailItem) {
     const capabilities = choice.agentCatalogEntry?.capabilities;
     return decidePickedReviewToolWritesV1(role && { roleId: role.roleId, workspaceWrites: role.handsOff ? 'deny' : 'allow' },
@@ -234,11 +213,6 @@ export function updateReviewLauncherStepInput(input: Record<string, unknown>, st
 /** Run QA: testers alone, with no reviewer before them. */
 export function reviewLauncherRunsOnlyTryIt(input: Record<string, unknown>): boolean {
     return readReviewLauncherSteps(input).every(isReviewTryItStep);
-}
-
-/** Where an authored step stands in the start itself, which leaves out a Try it step nobody tries. */
-export function reviewLauncherStartStepIndex(input: Record<string, unknown>, stepIndex: number): number {
-    return readReviewLauncherSteps(input).slice(0, stepIndex).filter(step => !isReviewTryItStep(step) || step.reviewers.length > 0).length;
 }
 
 /** Some tester would start with no address to open. */

@@ -17733,7 +17733,7 @@ settingsSession: {
       paidAutomaticWork: {
         section: 'Attività automatica',
         title: 'Attività a pagamento eseguita automaticamente',
-        description: 'Scegli quando le attività pianificate possono generare costi del fornitore.',
+        description: 'Per le attività pianificate che indicano un prezzo prima di essere eseguite.',
         unlimited: 'Esegui senza limiti',
         bounded: 'Esegui fino a un limite',
         manual: 'Mai automaticamente',

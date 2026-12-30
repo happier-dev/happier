@@ -648,8 +648,6 @@ export const bundledContentFr = {
             name: "Moteur de revue DeepSec",
             description: "Utilise DeepSec pour les revues de code et de sécurité.",
             text: {
-                acceptCharges: "Accepter les frais DeepSec",
-                chargeAcknowledgement: "Chaque revue DeepSec utilise un accès payant aux modèles. Ton accord vaut uniquement pour ce lancement et ne sera pas enregistré comme préférence.",
                 parallelBatches: "Lots en parallèle",
                 folder: "Dossier",
                 deepsecRepositorySecurityAudit: "Audit de sécurité du dépôt par DeepSec",

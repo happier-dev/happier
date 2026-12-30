@@ -44,7 +44,7 @@ import { t } from '@/text';
 
 /**
  * Dev-only specimen of the Reviews start sheet (Presets & Crews r16 `review-a`; Reviews lab rounds 8–12 `start-rounds`,
- * `start-deep`): the real sheet chrome, subject, step, option and shared Who-list owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec's estimate.
+ * `start-deep`): the real sheet chrome, subject, step, option and shared Who-list owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec and its file count.
  * Fixture names are the lab's illustration, not product copy; nothing is started.
  */
 type Fixture = Readonly<{
@@ -358,7 +358,6 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
   const [then, setThen] = React.useState<'report' | 'fix'>('report');
   const [subject, setSubject] = React.useState<ReviewStartSubjectValue>('uncommitted');
   const [walkthrough, setWalkthrough] = React.useState(false);
-  const [accepted, setAccepted] = React.useState(false);
   const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
   // Two model engines review, so one writes the walkthrough (Advanced › Narrator).
   const narrationPlan = React.useMemo(() => resolveReviewWalkthroughPlan({ engines: SPECIMEN_NARRATORS,
@@ -435,18 +434,6 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
           narrator={{ plan: narrationPlan, onSelect: setNarratorEngineId }}
           counts={hasDeepSec && (scene === 'deep' || scene === 'count-stopped' || scene === 'count-error')
             ? [{ id: 'deepsec', engine: 'DeepSec', requestKey: scene, run: specimenCounts[scene] ?? specimenCounts.deep! }] : undefined}
-          costs={
-            scene === 'deep' && hasDeepSec
-              ? [{
-                  id: 'deepsec',
-                  engine: 'DeepSec',
-                  estimate: '$4.80',
-                  title: t('reviewWalkthrough.start.acceptEstimate', { engine: 'DeepSec', estimate: '$4.80' }),
-                  accepted,
-                  onAcceptedChange: setAccepted,
-                }]
-              : []
-          }
         />}
       </View>
   );

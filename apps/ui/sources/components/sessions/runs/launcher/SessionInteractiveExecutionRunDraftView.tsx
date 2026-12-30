@@ -88,7 +88,6 @@ import { sync } from '@/sync/sync';
 import { describePermissionChoice, getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { t } from '@/text';
-import { useReviewCostConsentText } from '@/components/reviews/start/ReviewCostConsentRows';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { canonicalJson } from '@happier-dev/protocol/plugins/data/collectionContractV1';
 import { patchHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
@@ -171,7 +170,7 @@ import { ReviewStartBody } from './ReviewStartBody';
 import { reviewStartHeadWords, type ReviewStartSheetHead } from './reviewStartSheetChrome';
 import type { ReviewTryItService } from '@/components/reviews/start/ReviewTryItApp';
 import { isReviewTryItStep, isStartedReviewStep } from '@/components/reviews/start/reviewTryItDraft';
-import { reviewLauncherNeedsTryItApp, reviewLauncherRunsOnlyTryIt, reviewLauncherStartStepIndex, settleReviewLauncherTryItApp } from './reviewLauncherSelection';
+import { reviewLauncherNeedsTryItApp, reviewLauncherRunsOnlyTryIt, settleReviewLauncherTryItApp } from './reviewLauncherSelection';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
@@ -188,7 +187,7 @@ import { requestActionOperationStop } from '@/components/inbox/actionOperations/
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { canStartReviewWithoutAccountInventory, compileReviewLauncherInput, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
+import { canStartReviewWithoutAccountInventory, compileReviewLauncherInput, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
 import { isSessionWithoutRequesterSignInCauseV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
@@ -624,9 +623,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         return matches.length === 1 ? matches[0]!.runId : null;
     }, [identity.correlationId, props.launchOrigin, props.sessionId, serverId]);
 
-    const reviewCostConsents = React.useMemo(() => intent === 'review'
-        ? readReviewLauncherCostConsents(actionInput, options.backendChoices, reviewEngineInventory) : [],
-    [actionInput, intent, options.backendChoices, reviewEngineInventory]);
     const { items: roles, status: rolesStatus } = useRoleRailCatalog();
     const reviewFileChangers = React.useMemo(() => intent === 'review'
         ? readReviewLauncherFileChangers(actionInput, options.backendChoices, roles) : null, [actionInput, intent, options.backendChoices, roles]);
@@ -639,8 +635,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewLauncherRolesStartApart(actionInput), inventory: reviewEngineInventory,
             engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,
     [actionInput, intent, reviewEngineInventory, reviewSessionRoute, roles]);
-    const localizeReviewCost = useReviewCostConsentText();
-    const unacceptedCost = reviewCostConsents.find(cost => !cost.accepted);
     const [tryItServices, setTryItServices] = React.useState<readonly ReviewTryItService[]>(NO_TRY_IT_SERVICES);
     const reviewTryIt = React.useMemo(() => ({ services: tryItServices, onServicesChange: setTryItServices }), [tryItServices]);
     const shownTryItApp = tryItServices[0]?.url ?? null;
@@ -664,8 +658,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ? t('runPage.launcher.checking')
             : (startsRun && reviewInventoryRefused && needsReviewInventory) || reviewProfileRefusal?.noneCanRun
                 ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed')
-                : unacceptedCost ? localizeReviewCost({ ...unacceptedCost.consent, profileId: unacceptedCost.profileId }).title
-                    : tryItBlock ? tryItBlock
+                : tryItBlock ? tryItBlock
                     : props.comparisonReview != null && !comparisonReview.plan.canStart ? chooseWho : null;
     const reviewStartBlocked = reviewStartBlock !== null;
     /**
@@ -1441,7 +1434,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     ...comparisonReview.launchInput,
                     ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
                 }, rememberableReviewOptions), shownTryItApp)),
-                costConsents: reviewCostConsents.map(cost => ({ ...cost, stepIndex: reviewLauncherStartStepIndex(actionInput, cost.stepIndex) })),
                 instructions,
                 sourceSession: props.sessionId ? { sessionId: props.sessionId, serverId } : null,
                 name: resolveExecutionRunLaunchTitle({ intent: 'review', instructions }),
@@ -1457,7 +1449,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             return { ok: false, code: 'internal_error' };
         }
     }, [accountLifetime, mountedComposerRef, serverId, launcher.prepareStartInput, comparisonReview.launchInput,
-        secretOverlayState.overlay, rememberableReviewOptions, reviewCostConsents, actionInput, shownTryItApp, props.sessionId, whereTarget, router]);
+        secretOverlayState.overlay, rememberableReviewOptions, shownTryItApp, props.sessionId, whereTarget, router]);
     const reviewDraftCommands = useCurrentUiContextLocalCommands(intent === 'review' && !selectingReviewInput && editable ? [{
         key: 'review.start.save_as_workflow',
         title: t('workflows.run.saveAsWorkflow'),
@@ -1934,7 +1926,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 failure={reviewFailure}
                 onRetry={reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry} /> : null}
             {usesSessionSelection ? null : intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
-                onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents} rememberedOptions={rememberableReviewOptions} counts={reviewCounts}
+                onChange={setActionInput} source={contextualSource} choices={options.backendChoices} counts={reviewCounts}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepDetails={reviewStepDetails}
                 roles={offeredRoles} ownTargetKey={options.initialBackendChoice?.targetKey ?? null}

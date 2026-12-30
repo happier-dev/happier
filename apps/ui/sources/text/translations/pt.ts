@@ -17633,7 +17633,7 @@ settingsSession: {
       paidAutomaticWork: {
         section: 'Trabalho automático',
         title: 'Trabalho pago executado automaticamente',
-        description: 'Escolha quando o trabalho agendado pode gerar cobranças do fornecedor.',
+        description: 'Para o trabalho agendado que informa um preço antes de ser executado.',
         unlimited: 'Executar sem limite',
         bounded: 'Executar até um limite',
         manual: 'Nunca automaticamente',

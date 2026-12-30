@@ -17384,7 +17384,7 @@ settingsSession: {
       paidAutomaticWork: {
         section: 'Tâches automatiques',
         title: 'Tâches payantes exécutées automatiquement',
-        description: 'Choisissez quand les tâches planifiées peuvent entraîner des frais du fournisseur.',
+        description: 'Pour les tâches planifiées qui annoncent un prix avant de s’exécuter.',
         unlimited: 'Exécuter sans limite',
         bounded: 'Exécuter dans la limite fixée',
         manual: 'Jamais automatiquement',

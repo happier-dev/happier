@@ -2,22 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { ReviewStartInputSchema, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { applyExecutionRunChildSelection, selectReviewLauncherRunner, setExecutionRunOptionValue } from './executionRunChildChoice';
 import { createReviewTryItStep, setReviewTesterSizes } from '@/components/reviews/start/reviewTryItDraft';
-import { compileReviewLauncherInput, reviewLauncherNeedsTryItApp, reviewLauncherStartStepIndex, settleReviewLauncherTryItApp, readReviewLauncherCostConsents, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, reviewLauncherNeedsTryItApp, settleReviewLauncherTryItApp, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 
 describe('review launcher submission', () => {
-    it("accepts an engine's charges only when the person ticked them, and adds no answer of its own", () => {
-        const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude'], executionRunsBackends: {},
-            reviewEngines: [{ engineId: 'claude', value: 'agent:happier.agent.claude/claude', label: 'Claude', enabled: true,
-                capabilities: { structuredNarration: false }, costConsent: { optionKey: 'acceptCharge', title: 'Accept charge' } }] });
-        for (const options of [undefined, { acceptCharge: false }, { acceptCharge: true }]) {
-            const reviewers = [{ kind: 'engine', engineId: 'claude', ...(options ? { options } : {}) }];
-            expect(readReviewLauncherCostConsents({ reviewers }, choices).map(cost => cost.accepted)).toEqual([options?.acceptCharge === true]);
-            // What is saved for later without an answer leaves the question to the setting that rules when it runs.
-            expect(compileReviewLauncherInput({ reviewers }, 'Inspect', null).reviewers).toEqual(reviewers);
-        }
-    });
-
     it("uses the new engine's Machine login while preserving other and explicitly selected reviewer routes", () => {
         const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -190,7 +178,6 @@ describe('review launcher submission', () => {
         const input = { reviewers: review.reviewers, steps: [review, createReviewTryItStep(), { ...review, kind: 'verify' }] };
         expect(reviewLauncherNeedsTryItApp(input, null)).toBe(false);
         expect(ReviewStartInputSchema.parse(compileReviewLauncherInput(input, 'Inspect', null)).steps?.map(step => step.kind)).toEqual(['review', 'verify']);
-        expect(reviewLauncherStartStepIndex(input, 2)).toBe(1);
         expect(ReviewStartInputSchema.parse(compileReviewLauncherInput({ steps: input.steps.slice(0, 2) }, 'Inspect', null)).steps).toBeUndefined();
     });
     it('runs QA as Try it alone, without what its sheet does not ask', () => {

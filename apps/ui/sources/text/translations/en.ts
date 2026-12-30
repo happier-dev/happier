@@ -19548,7 +19548,7 @@ const enSettingsAccount = {
   paidAutomaticWork: {
     section: 'Automatic work',
     title: 'Paid work that runs automatically',
-    description: 'Choose when scheduled work can incur provider charges.',
+    description: 'For scheduled work that quotes a price before it runs.',
     unlimited: 'Run it, no limit',
     bounded: 'Run it up to a limit',
     manual: 'Never automatically',

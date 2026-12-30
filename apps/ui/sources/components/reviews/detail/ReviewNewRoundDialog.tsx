@@ -18,7 +18,6 @@ import type {
   CustomModalInjectedProps,
 } from '@/modal/types';
 import { t } from '@/text';
-import { ReviewCostConsentRows, type ReviewCostConsentText } from '../start/ReviewCostConsentRows';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
@@ -35,13 +34,12 @@ export type ReviewNewRoundReviewer = Readonly<{
   /** Null while the round's owner has not said yet (its preview is loading or its Machine did not answer). */
   continuity: 'continues' | 'continues_saved_work' | 'fresh' | 'asked_again' | 'unavailable' | null;
   required?: boolean;
-  costConsent?: ReviewCostConsentText;
   /** Its model on a chip that picks another Agent or model for the new round; absent for a person. */
   engine?: React.ReactNode;
   profileOptions?: Omit<React.ComponentProps<typeof ExecutionRunProfileOptionFields>, 'editable'>;
 }>;
 
-export type ReviewNewRoundStart = (costConsent: boolean) => Promise<
+export type ReviewNewRoundStart = () => Promise<
   Readonly<{ ok: true } | { ok: false; message: string | null } | { ok: false; returnedToOffer: true }>
 >;
 
@@ -125,11 +123,6 @@ function sentenceStart(label: string | null): string | undefined {
 export function ReviewNewRoundDialog(
   props: ReviewNewRoundDialogProps,
 ): React.ReactElement {
-  const [acceptedCosts, setAcceptedCosts] = React.useState<ReadonlySet<string>>(() => new Set());
-  const costs = props.reviewers.flatMap(reviewer => reviewer.costConsent ? [{ id: reviewer.id, engine: reviewer.label,
-    ...reviewer.costConsent, accepted: acceptedCosts.has(reviewer.id), onAcceptedChange: (accepted: boolean) =>
-      setAcceptedCosts(previous => { const next = new Set(previous); if (accepted) next.add(reviewer.id); else next.delete(reviewer.id); return next; }) }] : []);
-  const costsAccepted = costs.every(cost => cost.accepted);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
   const { onStart, onClose } = props;
@@ -145,12 +138,11 @@ export function ReviewNewRoundDialog(
   const start = React.useCallback(async () => {
     setBusy(true);
     setFailure(null);
-    const result = await onStart(costs.length > 0 && costsAccepted);
-    setAcceptedCosts(new Set());
+    const result = await onStart();
     setBusy(false);
     if (result.ok || 'returnedToOffer' in result) onClose();
     else setFailure(result.message);
-  }, [costs.length, costsAccepted, onClose, onStart]);
+  }, [onClose, onStart]);
   const chrome = React.useMemo(
     (): CustomModalChromeCardConfig => ({
       kind: 'card',
@@ -182,7 +174,7 @@ export function ReviewNewRoundDialog(
             testID="review-new-round:start"
             title={t('reviewWalkthrough.detail.startRound')}
             loading={busy}
-            disabled={busy || props.ready === false || !costsAccepted}
+            disabled={busy || props.ready === false}
             onPress={() => {
               void start();
             }}
@@ -190,7 +182,7 @@ export function ReviewNewRoundDialog(
         </ModalCardFooterActions>
       ),
     }),
-    [busy, costsAccepted, failure, onClose, props.ready, start, subtitle, title, unavailable],
+    [busy, failure, onClose, props.ready, start, subtitle, title, unavailable],
   );
   useModalCardChrome(props.setChrome, chrome);
   return (
@@ -230,7 +222,6 @@ export function ReviewNewRoundDialog(
           </ExecutionRunProfileOptionsDisclosure> : <React.Fragment key={reviewer.id}>{renderRow()}</React.Fragment>;
         })}
       </ItemGroup>
-      <ReviewCostConsentRows costs={costs} disabled={busy} />
       {props.pullRequest ? <UnpushedWorkNote pullRequest={props.pullRequest} /> : null}
       <Text variant="body" style={styles.note}>
         {t('reviewWalkthrough.detail.newRoundNote', {
