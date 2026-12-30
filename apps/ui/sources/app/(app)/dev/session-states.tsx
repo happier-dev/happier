@@ -329,7 +329,7 @@ function buildLimitedTranscript(nowMs: number): Message[] {
       kind: 'agent-event', id: 'limit-retry', localId: null, createdAt: nowMs - 60_000,
       event: { type: 'connected-service-runtime-auth-recovery', status: 'retry_scheduled', serviceId: 'claude', profileId: 'work',
         nextRetryAtMs: nowMs + 3 * 3_600_000, diagnostic: { code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery',
-          source: 'runtime_auth_recovery', diagnostics: { runtimeFailureKind: 'usage_limit' }, suggestedActions: ['retry'] } },
+          source: 'runtime_auth_recovery', retryable: true, diagnostics: { runtimeFailureKind: 'usage_limit' }, suggestedActions: ['retry'] } },
     } as Message,
   ];
 }

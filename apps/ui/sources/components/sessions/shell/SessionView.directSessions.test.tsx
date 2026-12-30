@@ -4276,7 +4276,7 @@ describe('SessionView (direct sessions)', () => {
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditExhausted');
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditRecovery');
       expect(screen.getTextContent()).not.toContain('session.usageLimitRecovery.banner.waitingTitle');
-      sessionUsageLimitCheckNowSpy.mockResolvedValueOnce({ ok: true, status: 'waiting', sessionId: 's1' });
+      sessionUsageLimitCheckNowSpy.mockResolvedValueOnce({ ok: true, status: 'waiting' });
       await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-resumeNow'));
       await settleDirectSessionView();
       expect(sessionUsageLimitCheckNowSpy).toHaveBeenCalledWith('s1', expect.objectContaining({ serverId: 'server-route-1' }));

@@ -2,7 +2,7 @@ import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
     buildSessionUsageLimitRecoveryPresentation,
