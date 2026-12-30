@@ -12,34 +12,38 @@ import { projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/pro
 
 import type { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 
+type SelectModel = (sessionModel: SessionModelSelection | null) => SessionModelSelection | null;
+
 /** Build native Open input from the admitted Session, including on its first Open after birth. */
 export function projectHomeCloudOpenConfiguration(
     admitted: Awaited<ReturnType<typeof readAdmittedHomeCloudOwnerMetadata>>,
     identity: PluginContributionIdentityV1,
     supportsCloudModelSelection: boolean,
-    messageModel?: SessionModelSelection | null,
+    selectModel?: SelectModel,
 ) {
     const metadata = projectAdmittedSessionOwnerCompatibilityViewV1({
         sharedMetadata: admitted.admittedSharedMetadata,
         ownerMetadata: admitted.ownerEnvelope.v,
     });
-    return projectHomeCloudRuntimeConfiguration(metadata, identity, supportsCloudModelSelection, messageModel);
+    return projectHomeCloudRuntimeConfiguration(metadata, identity, supportsCloudModelSelection, selectModel);
 }
 
 export function projectHomeCloudRuntimeConfiguration(
     metadata: Readonly<Record<string, unknown>>,
     identity: PluginContributionIdentityV1,
     supportsCloudModelSelection: boolean,
-    messageModel?: SessionModelSelection | null,
+    selectModel?: SelectModel,
 ) {
-    const model = messageModel !== undefined ? messageModel : supportsCloudModelSelection
+    const sessionModel = supportsCloudModelSelection
         ? resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2({ kind: 'agent', identity }))
         : null;
+    const model = selectModel ? selectModel(sessionModel) : sessionModel;
     const mode = readAcpSessionModeIntentFromMetadata(metadata);
     const permission = resolvePermissionIntentFromSessionMetadata(metadata);
     const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
         metadata,
         modelSelection: model ? { ...model.ref, providerConnectionId: readSessionModelSelectionProviderConnectionId(model) } : null,
+        includeMetadataConfigurationOptions: model !== null && model.ref.modelId === sessionModel?.ref.modelId,
         mode: { value: mode?.modeId ?? null, updatedAtMs: mode?.updatedAt ?? 0 },
         model: model ? { value: model.ref.modelId, updatedAtMs: model.updatedAt, selectionSource: 'explicit' }
             : { value: null, updatedAtMs: 0 },

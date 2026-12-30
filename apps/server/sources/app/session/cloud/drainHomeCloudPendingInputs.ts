@@ -56,8 +56,10 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
             continue;
         }
+        const requester = claim[homeCloudPendingRequester];
+        const { content, inputAdmissionReceipt, sentAgainAfterRefusal } = claim.message;
         const selection = await params.readDispatchSelection(
-            claim[homeCloudPendingRequester]?.brokerSendAdmission, claim.message.content, claim.message.inputAdmissionReceipt,
+            requester?.brokerSendAdmission, content, inputAdmissionReceipt, sentAgainAfterRefusal, requester,
         );
         if (!selection.ok) {
             const result = await blockPendingDelivery({

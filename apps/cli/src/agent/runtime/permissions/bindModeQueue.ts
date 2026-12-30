@@ -13,7 +13,8 @@ import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausa
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
-import { readSessionMessageModelSelectionV1, type SessionModelSelection } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionMessageModelSelectionV1, resolveOwnerMessageModelPrecedence } from '@happier-dev/protocol/providers/model-selection';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionModelRef } from '@happier-dev/protocol';
@@ -397,11 +398,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           && !message.callerInputConstraints && !receipt.data.callerInputConstraints
           && authority && !authority.sourceSession && isTypedByPerson(authority, receipt.data)) {
           const intent = opts.inFlightSteer?.readSessionModelSelectionIntent?.();
-          if (intent?.ref.agentTargetKey === requested.ref.agentTargetKey
-            && intent.updatedAt > 0 && requested.updatedAt > 0 && intent.updatedAt !== requested.updatedAt) {
-            return intent.updatedAt > requested.updatedAt ? intent.ref : requested.ref;
-          }
-          if (message.sentAgainAfterRefusal === true) {
+          const precedence = resolveOwnerMessageModelPrecedence(requested, intent, message.sentAgainAfterRefusal === true);
+          if (precedence === 'sessionIntent' && intent) return intent.ref;
+          if (precedence === 'currentSession') {
             const current = opts.inFlightSteer?.readArmedModelSelection?.()
               ?? opts.inFlightSteer?.readSavedNativeModelSelection?.()
               ?? opts.inFlightSteer?.readActiveModelSelection?.();

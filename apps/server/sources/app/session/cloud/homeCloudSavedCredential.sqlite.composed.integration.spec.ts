@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/specs/session/messages';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -12,9 +12,10 @@ import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/acc
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { buildExistingSessionConfigOptionActionInput, buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import nacl from 'tweetnacl';
@@ -65,6 +66,10 @@ it.each([
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'active', replaceKey: false },
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'racing-wake', replaceKey: false },
     { ...providers[0], accountMode: 'e2ee' as const, retry: 'allow', replaceKey: false },
+    { ...providers[0], accountMode: 'e2ee' as const, retry: 'level-default', replaceKey: false },
+    ...(['level-default', 'level-model-change', 'level-explicit-model', 'model-default-recovery', 'model-picker-recovery', 'model-send-now'] as const).map(retry => ({
+        ...providers[0], accountMode: 'plain' as const, retry, replaceKey: false,
+    })),
     ...([
         { accountMode: 'plain', guestMode: 'plain' },
         { accountMode: 'plain', guestMode: 'e2ee' },
@@ -94,10 +99,19 @@ it.each([
     const terminal = Promise.withResolvers<void>();
     const vendorId = 'bc-00000000-0000-0000-0000-000000000001';
     const followupPath = `/v1/agents/${vendorId}/runs`;
-    const modelJourney = provider.retry === 'models';
+    const levelJourney = provider.retry === 'level-default' || provider.retry === 'level-model-change'
+        || provider.retry === 'level-explicit-model';
+    const recoveryJourney = provider.retry === 'model-picker-recovery' || provider.retry === 'model-send-now'
+        || provider.retry === 'model-default-recovery';
+    const modelJourney = provider.retry === 'models' || levelJourney || recoveryJourney;
     const chosenModel = 'standin-cloud';
     const nextModel = 'another-cloud-model';
+    const unavailableModel = 'temporarily-unavailable-model';
+    let vendorOffersUnavailableModel = false;
     const sentModels: (string | null)[] = [];
+    const vendorPrompts: unknown[] = [];
+    const vendorParameters: unknown[] = [];
+    const vendorModels: unknown[] = [];
     let refuseFollowup = true;
     let holdFollowupResponse: (() => Promise<void>) | undefined;
     const fetchVendor = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -109,10 +123,20 @@ it.each([
         if (modelJourney && method === 'POST') {
             const body = input instanceof Request ? await input.json() : await new Response(init?.body).json();
             const model = isRecord(body) ? body.model : undefined;
+            vendorModels.push(model);
             sentModels.push(isRecord(model) && typeof model.id === 'string' ? model.id : null);
+            vendorParameters.push(isRecord(model) ? model.params : undefined);
+            const prompt = isRecord(body) ? body.prompt : undefined;
+            vendorPrompts.push(isRecord(prompt) ? prompt.text : undefined);
         }
         if (provider.agent === 'cursor' && url.pathname === '/v1/models') {
-            return Response.json({ items: [chosenModel, nextModel].map(id => ({ id })) });
+            return Response.json({ items: [
+                { id: chosenModel, parameters: [{ id: 'thinking', displayName: 'Thinking',
+                    values: [{ value: 'high', displayName: 'High' }] }],
+                    variants: [{ params: [], isDefault: true }, { params: [{ id: 'thinking', value: 'high' }] }] },
+                { id: nextModel },
+                ...(vendorOffersUnavailableModel ? [{ id: unavailableModel }] : []),
+            ] });
         }
         if (method === 'POST' && url.pathname === provider.post) {
             if (provider.agent === 'cursor') return Response.json({
@@ -454,6 +478,144 @@ it.each([
                 }, { timeout: 10_000 });
 
                 refuseFollowup = false;
+                const reopen = async () => {
+                    const reopened = await executeAccountHomeCloudAction({
+                        account, actionId: SESSION_OPEN_ACTION_ID_V1, requestId: randomUUID(),
+                        sessionEncryptionMode: 'plain', input: { sessionId, intent: 'resume' },
+                        context: { surface: 'ui', authority: 'present_user' },
+                    });
+                    expect(reopened).toMatchObject({ ok: true, result: { ok: true } });
+                };
+                const sendNow = async (localId: string) => {
+                    const session = await readSession();
+                    if (!session) throw new Error('Expected the Home Session in the App');
+                    storage.getState().applySessions([session]);
+                    const released = await createFrontDoorActionExecute()(SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
+                        { sessionId, localId, deliveryIntent: 'interrupt_and_send' },
+                        { surface: 'ui', defaultSessionId: sessionId, serverId: account.serverId });
+                    expect(released, JSON.stringify(released)).toMatchObject({ ok: true });
+                };
+                if (levelJourney) {
+                    const session = await readSession();
+                    if (!session) throw new Error('Expected the Home Session in the App');
+                    storage.getState().applySessions([session]);
+                    await selectModel(chosenModel);
+                    const configured = await createFrontDoorActionExecute()(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
+                        buildExistingSessionConfigOptionActionInput({ sessionId, configId: 'thinking', valueId: 'high' }),
+                        { surface: 'ui', defaultSessionId: sessionId, serverId: account.serverId });
+                    expect(configured, JSON.stringify(configured)).toMatchObject({ ok: true });
+                    await expectPending('Use the high Thinking level');
+                    await waitForTurns(2);
+                    expect(sentModels.at(-1)).toBe(chosenModel);
+                    expect(vendorParameters.at(-1)).toEqual([{ id: 'thinking', value: 'high' }]);
+
+                    if (provider.retry === 'level-explicit-model') {
+                        await expectPending('Use another model for this prompt', {
+                            metaOverrides: withSessionMessageModelSelectionV1({}, { v: 1, updatedAt: Date.now() + 1, ref: {
+                                agentTargetKey: buildBackendTargetKeyV2(input.agentTarget), modelId: nextModel, providerConnectionId: null,
+                            } }),
+                        });
+                        await waitForTurns(3);
+                        await expectPending('Keep the Session model and its level');
+                        await waitForTurns(4);
+                        expect(sentModels).toEqual([chosenModel, chosenModel, nextModel, chosenModel]);
+                        expect(vendorParameters[2] ?? []).toEqual([]);
+                        expect(vendorParameters[3]).toEqual([{ id: 'thinking', value: 'high' }]);
+                        return;
+                    }
+
+                    const defaultModel = provider.retry === 'level-default';
+                    await selectModel(defaultModel ? 'default' : nextModel);
+                    await expectPending('Send with the new model choice');
+                    await waitForTurns(3);
+                    expect(sentModels.at(-1)).toBe(defaultModel ? null : nextModel);
+                    expect(vendorParameters.at(-1) ?? []).toEqual([]);
+                    if (defaultModel) {
+                        await publisher.close();
+                        publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                        await reopen();
+                        await expectPending('Use the vendor default after reopening');
+                        await waitForTurns(4);
+                        expect(sentModels).toEqual([chosenModel, chosenModel, null, null]);
+                        expect(vendorModels.slice(2)).toEqual([undefined, undefined]);
+                    } else {
+                        await selectModel(chosenModel);
+                        await expectPending('Return to the first model');
+                        await waitForTurns(4);
+                        expect(sentModels.at(-1)).toBe(chosenModel);
+                        expect(vendorParameters.at(-1) ?? []).toEqual([]);
+                    }
+                    return;
+                }
+                if (provider.retry === 'model-default-recovery') {
+                    await selectModel('default');
+                    refuseFollowup = true;
+                    const first = await expectPending('Retry the refused Default prompt');
+                    await vi.waitFor(async () => {
+                        expect(await db.sessionPendingMessage.findUnique({
+                            where: { sessionId_localId: { sessionId, localId: first } },
+                        })).toMatchObject({
+                            deliveryState: 'blocked', deliveryBlockedReason: 'provider_rejected_before_acceptance',
+                            content: { t: 'plain', v: { meta: { model: null } } },
+                        });
+                    });
+                    await selectModel(nextModel);
+                    refuseFollowup = false;
+                    await sendNow(first);
+                    await waitForTurns(2);
+                    expect(sentModels).toEqual([chosenModel, null, nextModel]);
+                    expect(vendorPrompts.slice(1)).toEqual(['Retry the refused Default prompt', 'Retry the refused Default prompt']);
+                    return;
+                }
+                if (recoveryJourney) {
+                    await expectPending('Send on an available model first');
+                    await waitForTurns(2);
+                    await selectModel(unavailableModel);
+                    const first = await expectPending('First held prompt');
+                    await vi.waitFor(async () => {
+                        expect(await db.sessionPendingMessage.findUnique({
+                            where: { sessionId_localId: { sessionId, localId: first } },
+                        })).toMatchObject({ deliveryState: 'blocked',
+                            deliveryFailure: { code: 'cursor_cloud_model_unavailable' } });
+                    });
+                    const second = await expectPending('Second held prompt', { requestedAction: { v: 1, kind: 'enqueue' } });
+                    const readQueue = () => db.sessionPendingMessage.findMany({
+                        where: { sessionId, localId: { in: [first, second] } },
+                        orderBy: { position: 'asc' }, select: { localId: true, status: true, deliveryState: true },
+                    });
+                    expect(await readQueue()).toMatchObject([
+                        { localId: first, status: 'queued', deliveryState: 'blocked' },
+                        { localId: second, status: 'queued' },
+                    ]);
+                    expect(sentModels).toEqual([chosenModel, chosenModel]);
+                    const recoverWithPicker = provider.retry === 'model-picker-recovery';
+                    if (recoverWithPicker) {
+                        await expectPending('Keep the model chosen for this prompt', {
+                            requestedAction: { v: 1, kind: 'enqueue' },
+                            metaOverrides: withSessionMessageModelSelectionV1({}, { v: 1, updatedAt: 0, ref: {
+                                agentTargetKey: buildBackendTargetKeyV2(input.agentTarget), modelId: unavailableModel, providerConnectionId: null,
+                            } }),
+                        });
+                        await selectModel(nextModel);
+                        expect(await readQueue()).toMatchObject([
+                            { localId: first, status: 'queued', deliveryState: 'blocked' },
+                            { localId: second, status: 'queued' },
+                        ]);
+                        expect(sentModels).toEqual([chosenModel, chosenModel]);
+                    } else {
+                        await publisher.close();
+                        publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
+                    }
+                    vendorOffersUnavailableModel = true;
+                    await sendNow(first);
+                    await waitForTurns(recoverWithPicker ? 5 : 4);
+                    const releasedModel = recoverWithPicker ? nextModel : unavailableModel;
+                    expect(sentModels).toEqual([chosenModel, chosenModel, releasedModel, releasedModel,
+                        ...(recoverWithPicker ? [unavailableModel] : [])]);
+                    expect(vendorPrompts.slice(2)).toEqual(['First held prompt', 'Second held prompt',
+                        ...(recoverWithPicker ? ['Keep the model chosen for this prompt'] : [])]);
+                    return;
+                }
                 const firstFollowup = Promise.withResolvers<void>();
                 holdFollowupResponse = () => firstFollowup.promise;
                 try {
@@ -467,7 +629,7 @@ it.each([
                     firstFollowup.resolve();
                 }
                 await waitForTurns(3);
-                expect(sentModels).toEqual([chosenModel, chosenModel, chosenModel]);
+                expect(sentModels).toEqual([chosenModel, chosenModel, nextModel]);
 
                 const changedModelInput = await expectPending('Use the changed picker model', {
                     displayText: 'Continue on the newly selected model',
@@ -486,13 +648,7 @@ it.each([
                 await selectModel(nextModel);
                 await publisher.close();
                 publisher = startHomeCloudPublisherHost(app, createSessionPublisherPresence());
-                const reopen = { sessionId, intent: 'resume' };
-                const reopened = await executeAccountHomeCloudAction({
-                    account, actionId: SESSION_OPEN_ACTION_ID_V1, requestId: randomUUID(),
-                    sessionEncryptionMode: 'plain', input: reopen,
-                    context: { surface: 'ui', authority: 'present_user' },
-                });
-                expect(reopened).toMatchObject({ ok: true, result: { ok: true } });
+                await reopen();
                 await expectPending('Continue after reopening on a restarted Home');
                 await waitForTurns(6);
                 const structured = await submit('Review @notes.md', {
@@ -504,7 +660,7 @@ it.each([
                     persistence: 'none', errorCode: 'unsupported_operation',
                     errorMessage: expect.stringContaining('structured commands or references'),
                 });
-                expect(sentModels).toEqual([chosenModel, chosenModel, chosenModel, nextModel, null, nextModel]);
+                expect(sentModels).toEqual([chosenModel, chosenModel, nextModel, nextModel, null, nextModel]);
 
                 const { guestMode } = provider;
                 if (!guestMode) return;

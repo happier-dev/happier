@@ -314,6 +314,7 @@ import {
     resolveModelSelectionIntentFromSessionMetadata,
 } from '@happier-dev/agents';
 import {
+  clearAcpConfigOptionIntentSessionMetadata,
   createModelIntentMetadataCasCandidate,
   createModelIntentV2MetadataCasCandidate,
   isInactiveModelIntentSessionActiveError,
@@ -1937,12 +1938,18 @@ function deferActionPort<T>(create: () => T): () => T {
       ? await admitDirectTeamModelChange({ account: accountContext, sessionId, machineId, requestId, selection, context }) : null;
   };
   /** The Session runs where nobody can write this person's record. This device can, so it saves the model choice. */
-  const saveModelIntentAsRequester = async (target: Readonly<{ sessionId: string; serverId?: string | null }>, ref: SessionModelRef, updatedAt: number,
+  const saveModelIntentAsRequester = async (target: Readonly<{ sessionId: string; serverId?: string | null; clearCloudModelOptions?: true }>, ref: SessionModelRef, updatedAt: number,
     prepareDirectTeamModelCommit?: UiDirectTeamModelCommit) => {
     const nowMs = () => updatedAt;
     const candidate = 'source' in ref ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, ref, updatedAt: 0 }, nowMs })
       : createModelIntentMetadataCasCandidate({ selection: ref, nowMs });
-    await sync.patchSessionMetadataWithRetry(target.sessionId, candidate.update, { serverId: target.serverId?.trim() || null,
+    await sync.patchSessionMetadataWithRetry(target.sessionId, metadata => {
+      const next = candidate.update(metadata);
+      if (!target.clearCloudModelOptions || next === metadata) return next;
+      const before = readSessionModelSelectionFromMetadata(metadata, ref.agentTargetKey);
+      const after = readSessionModelSelectionFromMetadata(next, ref.agentTargetKey);
+      return before?.ref.modelId === after?.ref.modelId ? next : clearAcpConfigOptionIntentSessionMetadata(next);
+    }, { serverId: target.serverId?.trim() || null,
       ...(prepareDirectTeamModelCommit ? { prepareDirectTeamModelCommit } : {}),
       ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}) });
     return candidate.readState();
@@ -6594,7 +6601,7 @@ function deferActionPort<T>(create: () => T): () => T {
         if (!ownsSession(normalizedSessionId)) return modelNotSaved;
         // A choice can change between prompts on the admitted Cloud connection.
         if (connectedAccountBinding || args.captureBefore || args.expected) return unsupportedSessionSelection;
-        const state = await saveModelIntentAsRequester({ sessionId: normalizedSessionId, serverId },
+        const state = await saveModelIntentAsRequester({ sessionId: normalizedSessionId, serverId, clearCloudModelOptions: true },
           initialRequest.request.selection, Date.now());
         if (!state.accepted || state.updatedAt === null) return { ok: false, errorCode: 'superseded', error: 'superseded' };
         return { ok: true, status: 'intent_updated', sessionId: normalizedSessionId, modelId: requestedSelection.modelId,

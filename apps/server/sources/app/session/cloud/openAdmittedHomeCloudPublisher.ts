@@ -1,6 +1,6 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionMessageModelSelectionV1, resolveOwnerMessageModelPrecedence } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import {
     SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1,
@@ -227,6 +227,8 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     admission?: HomeCloudRequester['brokerSendAdmission'],
                     content?: SessionStoredMessageContent,
                     inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 | null,
+                    sentAgainAfterRefusal = false,
+                    requester?: HomeCloudRequester,
                 ) {
                     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: contribution });
                     const meta = content?.t === 'plain' && isRecord(content.v) && isRecord(content.v.meta) ? content.v.meta : undefined;
@@ -267,7 +269,21 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                         && inputAdmissionReceipt.sessionRelationship !== 'owner'
                         && inputAdmissionReceipt.callerInputConstraints?.models == null;
                     const { mode, model, options, modelRef } = projectHomeCloudOpenConfiguration(
-                        current, contribution, agent.capabilities.cloudModels === true, ownerChooses ? undefined : messageModel,
+                        current, contribution, agent.capabilities.cloudModels === true, sessionModel => {
+                            if (ownerChooses || messageModel === undefined) return sessionModel;
+                            if ((structured.status === 'valid' || messageModel === null)
+                                && requester && inputAdmissionReceipt?.issuer === 'authenticatedAccount'
+                                && inputAdmissionReceipt.actorAccountId === requester.accountId
+                                && inputAdmissionReceipt.sessionRelationship === 'owner'
+                                && inputAdmissionReceipt.verifiedPresentUser === true
+                                && !inputAdmissionReceipt.sentByEmbedVisitor && !inputAdmissionReceipt.callerInputConstraints
+                                && !requester.brokerJob && !requester.brokerSendAdmission
+                                && !requester.sessionActionOrigin && !requester.workflowInvocation) {
+                                const precedence = resolveOwnerMessageModelPrecedence(messageModel, sessionModel, sentAgainAfterRefusal);
+                                if (precedence !== 'message') return sessionModel;
+                            }
+                            return messageModel;
+                        },
                     );
                     if (ownerChooses && messageModel !== undefined && (messageModel?.ref.modelId ?? null) !== model.value) {
                         return { ok: false as const, code: SESSION_MODEL_CHOICE_BY_OWNER_V1,
