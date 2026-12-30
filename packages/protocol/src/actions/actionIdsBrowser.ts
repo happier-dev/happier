@@ -79,6 +79,7 @@ export function isBrowserBridgeActionIdV1(actionId: string): actionId is Browser
   return (BROWSER_BRIDGE_ACTION_IDS as readonly string[]).includes(actionId);
 }
 export const BROWSER_VIEW_OPEN_ACTION_ID_V1 = 'browser.view.open';
+export const BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 = 'browser.view.setViewport';
 export const BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 = 'browser.automation.semanticSnapshot';
 
 const BROWSER_VOICE_VIEW_ACTION_BINDINGS = {
@@ -128,7 +129,7 @@ const BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS = [
 export const REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1: ReadonlySet<string> = new Set([
   ...Object.keys(BROWSER_VOICE_ACTION_BINDINGS).filter(id => id !== 'browser.view.list'),
   ...BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS,
-  'browser.view.close', 'browser.view.setViewport',
+  'browser.view.close', BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1,
   BROWSER_RECORDING_ACTION_IDS_V1.start, BROWSER_RECORDING_ACTION_IDS_V1.stop,
 ]);
 
@@ -149,7 +150,7 @@ export function readBrowserVoiceActionBindingV1(actionId: string):
  */
 const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
   ...BROWSER_HAR_ACTION_IDS,
-  'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', 'browser.view.setViewport',
+  'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1,
   'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS, ...Object.values(BROWSER_REQUEST_RULES_ACTION_IDS_V1),
   'browser.context.capturePage', 'browser.context.captureScreenshot', 'browser.context.captureSelectedElement',
   'browser.context.captureNetworkSummary', 'browser.context.captureConsoleSummary',

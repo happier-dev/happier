@@ -199,6 +199,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         // Its host supplies the parent Workflow's admitted Review scope.
         const detachedWorkflowRunId = reviewCommentActionId && ctx.surface === 'agent' && ctx.runtimeRunId && !ctx.defaultSessionId
           ? ctx.executionRunWorkflowRunId : undefined;
+        const detachedVerification = detachedWorkflowRunId ? ctx.reviewVerification : undefined;
+        const detachedReviewVerification = detachedVerification && 'reviewId' in detachedVerification
+          ? detachedVerification : undefined;
         const workflowRunId = workflowCaller?.runId ?? detachedWorkflowRunId;
         // The Home can't read who saved a Workflow version, so its own step is told apart here. A detached Agent isn't the step.
         if (workflowRunId && (reviewCommentActionId === 'reviews.comments.reply' || reviewCommentActionId === 'reviews.comments.attachEvidence')
@@ -234,7 +237,7 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const workflowScope = workflowCaller ? workflowSessionScope : ctx.executionRunWorkflowScope;
           ctx.signal?.throwIfAborted();
           const { workflowScope: _suppliedScope, ...principal } = reviewCommentPrincipal ?? {};
-          const executionRunId = detachedWorkflowRunId && ctx.reviewVerification?.verify ? ctx.runtimeRunId : undefined;
+          const executionRunId = detachedReviewVerification ? ctx.runtimeRunId : undefined;
           reviewCommentPrincipal = { ...principal, actor: { kind: 'workflow', runId: workflowRunId,
             ...(executionRunId ? { executionRunId } : {}) },
             ...(workflowScope ? { workflowScope } : {}) };
@@ -275,9 +278,9 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           };
         }
         const serverId = normalizeId(ctx.serverId) || null;
-        const verification = detachedWorkflowRunId && reviewCommentActionId === 'reviews.comments.setDisposition'
-          && matchesAdmittedReviewVerificationSuggestion(ctx.reviewVerification, reviewCommentActionId, reviewCommentInput)
-          ? ctx.reviewVerification : undefined;
+        const verification = reviewCommentActionId === 'reviews.comments.setDisposition'
+          && matchesAdmittedReviewVerificationSuggestion(detachedReviewVerification, reviewCommentActionId, reviewCommentInput)
+          ? detachedReviewVerification : undefined;
         const checkedFinding = typeof data.commentId === 'string' ? verification?.checkedFindings?.[data.commentId] : undefined;
         if (verification?.comparisonUnavailableReason) {
           const reason = typeof data.reason === 'string' ? `${data.reason}\n` : '';

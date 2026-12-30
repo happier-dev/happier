@@ -12,7 +12,7 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { SessionInputForgeEvidenceV1Schema } from '../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { ReviewCommentScopeV1Schema } from './comments/v1.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
-import { ReviewRoundBindingV1Schema, ReviewVerificationScopeV1Schema } from './reviewRoundBindingV1.js';
+import { ReviewBoundVerificationScopeV1Schema, ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 import type { WorkflowLoopOutcomeV1 } from '../workflows/workflowProgressV1.js';
 
 export const REVIEW_IMPROVE_STOP_REASON_V1 = {
@@ -103,7 +103,7 @@ export const ReviewFindingsApplyResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('spawned'), spawn: SessionSpawnNewActionResultV1Schema }),
   z.strictObject({ status: z.literal('prepared'), prompt: z.string(), commentIds: z.array(z.string()),
     evidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)),
-    verification: z.optional(ReviewVerificationScopeV1Schema),
+    verification: z.optional(ReviewBoundVerificationScopeV1Schema),
     linkFailure: z.optional(ActionFailureCauseV1Schema),
     /** The one folder every finding was reviewed in; absent when they differ or name none. */
     workspace: ReviewCommentScopeV1Schema.shape.workspace }),

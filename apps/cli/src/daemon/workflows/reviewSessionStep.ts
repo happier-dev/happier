@@ -58,7 +58,7 @@ export function readWorkflowSessionReviewStep(input: ReviewStepInput) {
   return selection?.success && prepared?.success ? { ...selection.data, prepared: prepared.data } : null;
 }
 
-function readWorkflowLocatorRepairSessionStep(stepId: string, input: ReviewStepInput) {
+export function readWorkflowLocatorRepairSessionStep(stepId: string, input: ReviewStepInput) {
   if (stepId !== WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1) return null;
   const marker = input.values.map(value => WorkflowLocatorRepairStepV1Schema.safeParse(value)).find(value => value.success);
   return marker?.data ?? null;

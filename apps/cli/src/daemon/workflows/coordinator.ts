@@ -28,7 +28,7 @@ import { readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, wor
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ReviewRoundBindingV1Schema, ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { ReviewRoundBindingV1Schema, ReviewBoundVerificationScopeV1Schema, type ReviewBoundVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readWorkflowSessionReviewStep } from './reviewSessionStep';
 import { resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -316,7 +316,7 @@ type WorkflowStepApprovalResume = (invocation: WorkflowProgressEnvelopeV1) => Pr
 
 export type WorkflowStepExecutor = (params: Readonly<{
   runId: string;
-  reviewVerification?: ReviewVerificationScopeV1;
+  reviewVerification?: ReviewBoundVerificationScopeV1;
   source?: WorkflowAcceptedSnapshotV1['source'];
   /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
   sourceKey?: string;
@@ -758,7 +758,7 @@ async function resolveWorkflowReviewVerification(
   runtime: ReturnType<typeof createResolutionRuntime>,
   reviewStep?: ReturnType<typeof readWorkflowSessionReviewStep>,
   reviewRoundAdmitted?: true,
-): Promise<ReviewVerificationScopeV1 | undefined> {
+): Promise<ReviewBoundVerificationScopeV1 | undefined> {
   if (!leaf.reviewVerification) return undefined;
   const { producer, path } = leaf.reviewVerification;
   const binding = await resolveWorkflowValueReference(leaf.reviewVerification, runtime);
@@ -772,7 +772,7 @@ async function resolveWorkflowReviewVerification(
     }
     return { reviewId: reviewStep.prepared.reviewRound.reviewId, verify: true };
   }
-  const prepared = ReviewVerificationScopeV1Schema.safeParse(binding);
+  const prepared = ReviewBoundVerificationScopeV1Schema.safeParse(binding);
   if (prepared.success && prepared.data.commentIds !== undefined) {
     const source = await runtime.resolveResultSource?.(producer, path);
     if (source?.actionId !== 'review.apply' || !isWorkflowJsonObject(source.source)

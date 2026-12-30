@@ -11,6 +11,9 @@ import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from './workf
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 import { readBrowserVoiceActionBindingV1 } from '../actions/actionIdsBrowser.js';
 import { normalizeBrowserAutomationLocator } from '../browser/automation/locators.js';
+import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
+import { BrowserViewportEmulationV1Schema } from '../browser/input/v1.js';
+import { BrowserExternalUrlTargetV1Schema } from '../browser/target/v1.js';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonObject, type JsonValue } from '../json/strictJsonValue.js';
 import { readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationStructureV1.js';
@@ -123,17 +126,35 @@ const capturedLocatorFields = () => ({
   leafId: z.string(),
   oldLocator: WorkflowLocatorV1Schema,
 });
-const WorkflowLocatorRepairCaptureV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...capturedLocatorFields(), digest: WorkflowRepositoryDigestV1Schema }),
-  z.strictObject({ ...capturedLocatorFields(), revision: WorkflowArtifactRevisionV1Schema }),
-]));
+const locatorRepairCapture = <Extra extends z.core.$ZodShape>(extra: Extra) => z.union([
+  z.strictObject({ ...capturedLocatorFields(), ...extra, digest: WorkflowRepositoryDigestV1Schema }),
+  z.strictObject({ ...capturedLocatorFields(), ...extra, revision: WorkflowArtifactRevisionV1Schema }),
+]);
+const WorkflowLocatorRepairCaptureV1Schema = lazyZodSchema(() => locatorRepairCapture({}));
+const locatorRepairBrowserFields = () => ({
+  browserOpen: z.optional(z.strictObject({
+    targetId: BrowserExternalUrlTargetV1Schema.shape.targetId,
+    url: z.optional(BrowserExternalUrlTargetV1Schema.shape.url),
+    profileId: BrowserOpenViewCommandV1Schema.shape.profileId,
+  })),
+  browserViewport: z.optional(BrowserViewportEmulationV1Schema),
+});
+const WorkflowLocatorRepairSearchTargetV1Schema = lazyZodSchema(() => locatorRepairCapture(locatorRepairBrowserFields()));
 
 export const WorkflowLocatorRepairStepV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('locator_repair.v1'),
   ...WorkflowLocatorRepairSearchV1Schema.shape,
-  targets: z.array(WorkflowLocatorRepairCaptureV1Schema),
+  targets: z.array(WorkflowLocatorRepairSearchTargetV1Schema),
 }));
 export type WorkflowLocatorRepairStepV1 = z.infer<typeof WorkflowLocatorRepairStepV1Schema>;
+export type WorkflowLocatorRepairBrowserCaptureV1 = Pick<WorkflowLocatorRepairStepV1['targets'][number],
+  'browserOpen' | 'browserViewport'>;
+
+export function projectWorkflowLocatorRepairSourceV1(
+  { browserOpen: _browserOpen, browserViewport: _browserViewport, ...source }: WorkflowLocatorRepairStepV1['targets'][number],
+): z.infer<typeof WorkflowLocatorRepairCaptureV1Schema> {
+  return source;
+}
 
 const reason = () => z.string().check(z.refine(reason => Boolean(reason.trim())));
 

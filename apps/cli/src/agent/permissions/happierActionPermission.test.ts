@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol';
+import { ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readToolPermissionFacts, resolveImmediateToolPermission, type ToolPermissionCallContext } from './providerEnforced/immediatePolicy';
 import { createHappierActionIngressExecutor } from './happierActionPermission';
 
 const callerSession = { sessionId: 'caller-session', serverId: 'home' };
@@ -18,7 +20,7 @@ describe('Try it Action ingress', () => {
   const open = { ...view, kind: 'openView', commandId: 'open', platform: 'web', engineOverride: 'managed',
     target: { kind: 'externalUrl', targetId: 'ledger', url: 'https://ledger.example.test/app' } };
   const refused = { ok: false, errorCode: 'permission_exceeds_ceiling' };
-  function ingressFor(readScope = () => scope as typeof scope | undefined) {
+  function ingressFor(readScope: () => ReviewVerificationScopeV1 | undefined = () => scope) {
     return createHappierActionIngressExecutor({
       executor: { execute: async () => targetResult },
       readPermission: () => ({ mode: 'read-only', witness: { causalPermissionAuthority: {
@@ -61,6 +63,36 @@ describe('Try it Action ingress', () => {
     expect(await ingress.execute('browser.diagnostics.eval', view)).toMatchObject(refused);
     expect(await ingress.execute('scm.suggestion.apply', { path: '/repo/file', content: 'changed' })).toMatchObject(refused);
     expect(await ingress.execute('reviews.comments.setDisposition', { reviewId: scope.reviewId, disposition: 'suggest_fix' })).toMatchObject(refused);
+  });
+  it('confines locator repair to its admitted Browser and preserves the native read-only ceiling', async () => {
+    const repair = ReviewVerificationScopeV1Schema.parse({ verify: true,
+      tryIt: { browserSessionId: view.browserSessionId, viewIds: [view.viewId], profileIdsByView: { [view.viewId]: 'saved' } } });
+    const ingress = ingressFor(() => repair);
+    const repairOpen = { ...open, profileId: 'saved', target: { ...open.target, url: 'http://localhost:3000/test' } };
+    expect(await ingress.execute('browser.view.open', repairOpen)).toEqual(targetResult);
+    for (const actionId of ['browser.automation.click', 'browser.automation.check'] as const) {
+      expect(await ingress.execute(actionId, view)).toEqual(targetResult);
+      expect(await ingress.execute(actionId, { ...view, viewId: 'another-view' })).toMatchObject(refused);
+      expect(await ingress.execute(actionId, { ...view, browserSessionId: 'another-session' })).toMatchObject(refused);
+      expect(await ingress.execute(actionId, { ...view, viewerId: 'another-viewer' })).toMatchObject(refused);
+    }
+    expect(await ingress.execute('browser.view.open', { ...repairOpen, openerViewId: 'opener' })).toMatchObject(refused);
+    expect(await ingress.execute('browser.view.open', { ...repairOpen, profileId: 'another-profile' })).toMatchObject(refused);
+    expect(await ingress.execute('browser.recording.start', { ...view, captureKind: 'cdpScreencast' })).toMatchObject(refused);
+    expect(await ingress.execute('reviews.comments.setDisposition', { reviewId: scope.reviewId, disposition: 'suggest_fix' })).toMatchObject(refused);
+
+    for (const [toolName, toolInput, origin] of [
+      ['Bash', { command: 'touch changed.txt' }, 'host_acp_terminal'],
+      ['writeTextFile', { path: '/repo/file', content: 'changed' }, 'host_acp_fs_write'],
+    ] as const) {
+      const context: ToolPermissionCallContext = { origin, causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', reviewVerification: repair,
+      } };
+      const facts = readToolPermissionFacts({ toolName, context, currentMode: 'default', readMcpToolContext: () => null });
+      expect(resolveImmediateToolPermission({ toolName, toolInput, context, facts })).toMatchObject({
+        decision: 'denied', reasonCode: 'permission_exceeds_ceiling',
+      });
+    }
   });
 });
 

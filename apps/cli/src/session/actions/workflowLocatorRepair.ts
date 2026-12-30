@@ -3,7 +3,7 @@ import { BrowserCheckPayloadV1Schema } from '@happier-dev/protocol/browser/autom
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
-    WorkflowLocatorRepairAnswerV1Schema, workflowLocatorRepairViewIdV1,
+    projectWorkflowLocatorRepairSourceV1, WorkflowLocatorRepairAnswerV1Schema, workflowLocatorRepairViewIdV1,
     type WorkflowLocatorRepairResultV1, type WorkflowLocatorRepairStepV1,
 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import type { ReadReviewTryItViewFacts } from '@/daemon/workflows/reviewTryItReport';
@@ -39,7 +39,8 @@ export async function materializeWorkflowLocatorRepair(input: Readonly<{
             return { kind: 'no_repair', occurrence, reason: 'browser_proof_unavailable' };
         }
         if (!proof.onCurrentNavigation) return { kind: 'no_repair', occurrence, reason: 'browser_proof_stale' };
-        return { kind: 'verified', occurrence, locator: proposed.locator, reason: proposed.reason, source };
+        return { kind: 'verified', occurrence, locator: proposed.locator, reason: proposed.reason,
+            source: projectWorkflowLocatorRepairSourceV1(source) };
     }));
     return { kind: 'locator_repair.v1', repairs };
 }

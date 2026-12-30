@@ -88,7 +88,7 @@ import {
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { readSessionInputRequest, settleSessionInputRequestV2, SessionInputWorkflowV2Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputRequest, readSessionInputCausalPermissionAuthorityV1, settleSessionInputRequestV2, SessionInputWorkflowV2Schema, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -642,7 +642,7 @@ function sessionInputBoundary(
  */
 function workflowDaemonProcess(input: Readonly<{
   storage: Readonly<{ execute: WorkflowRunStorageTestkit['execute'] }>;
-  sessionInput?: ReturnType<typeof sessionInputBoundary>;
+  sessionInput?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['sessionInput'];
   machineAdmissionTransport?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['machineAdmissionTransport'];
   directory: string;
   machineId?: string;
@@ -732,7 +732,7 @@ function workflowDaemonProcess(input: Readonly<{
       resolveExistingSessionConversation: input.readActualConversation
         ? async params => await resolveWorkflowSessionConversation({ ...params, credentials: input.credentials ?? { token: 'token', encryption: null } })
         : async () => ({ sessionId: input.conversationSessionId ?? sessionId, machineId: workflowMachineId, directory: input.directory, agentTarget }),
-      ...(input.sessionInput ? { sessionInput: input.sessionInput as never } : {}),
+      ...(input.sessionInput ? { sessionInput: input.sessionInput } : {}),
       readTryItView: input.readTryItView,
       detachedRun: input.detachedRun ?? { actionExecutor: unusedRunActions as never, buildActionContext: actionContext as never },
     },
@@ -9300,11 +9300,14 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   const { openWorkflowProgressStoredEnvelopeV1 } = await import('@happier-dev/protocol');
   const { ExternalActionTargetV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
   const { WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionUpdateRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
-  const { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
+  const { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
+  const { createHappierActionIngressExecutor } = await import('@/agent/permissions/happierActionPermission');
+  const { enqueueWorkflowSessionInput } = await import('./stepExecution');
   const {
     readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1, workflowLocatorRepairViewIdV1,
     WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1,
   } = await import('@happier-dev/protocol/workflows/workflowLocatorRepairV1');
+  const { BrowserOpenViewCommandV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
   const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
   const { createBrowserAutomationDaemonService } = await import('@/daemon/browser/automation/service');
   const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
@@ -9320,10 +9323,17 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
     navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'suite-agent' },
     actionKind: 'click', timeoutMs: 1000, payload: { locator: oldLocator },
   };
+  const target = { kind: 'externalUrl', targetId: 'test-page', url: 'http://localhost:3000/test' };
+  const openInput = { browserSessionId: sessionId, viewId: 'suite', kind: 'openView', commandId: 'open-suite',
+    target, platform: 'web', engineOverride: 'managed', profileId: 'saved-sign-in' };
   const test: WorkflowDefinitionV1 = {
     version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(),
-    blocks: [{ kind: 'action', id: 'save', actionId: 'browser.automation.click',
-      input: Object.fromEntries(Object.entries(clickInput).map(([key, value]) => [key, { kind: 'literal', value }])) }],
+    blocks: [
+      { kind: 'action', id: 'open', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
+        input: Object.fromEntries(Object.entries(openInput).map(([key, value]) => [key, { kind: 'literal', value }])) },
+      { kind: 'action', id: 'save', actionId: 'browser.automation.click',
+        input: Object.fromEntries(Object.entries(clickInput).map(([key, value]) => [key, { kind: 'literal', value }])) },
+    ],
   };
   const suite: WorkflowDefinitionV1 = {
     ...test, purpose: 'suite', defaults: { agentTarget }, blocks: [{ kind: 'workflow', id: 'test', workflowRef: testId, input: {} }],
@@ -9400,7 +9410,11 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
       }
       throw new Error('test_unexpected_child_action');
     },
-    runtimeActionExecute: async ({ input }) => {
+    runtimeActionExecute: async ({ actionId, input }) => {
+      if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
+        const { commandId } = BrowserOpenViewCommandV1Schema.parse(input);
+        return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+      }
       const request = BrowserAutomationActionRequestV1Schema.parse(input);
       const visible = request.actionKind === 'click' && JSON.stringify(request.payload.locator) === JSON.stringify(locator);
       return {
@@ -9444,9 +9458,9 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   expect(failure).toBeDefined();
   if (scenario === 'App saved step changed') {
     const current = readDefinition(testId);
-    const click = test.blocks[0]!;
+    const click = test.blocks[1]!;
     if (click.kind !== 'action') throw new Error('test_expected_click');
-    definitions.set(testId, { ...current, definition: { ...test, blocks: [{ ...click, input: {
+    definitions.set(testId, { ...current, definition: { ...test, blocks: [test.blocks[0]!, { ...click, input: {
       ...click.input, payload: { kind: 'literal', value: { locator: { kind: 'css', selector: '#another-save' } } },
     } }] }, revision: { ...current.revision, bodyVersion: current.revision.bodyVersion + 1 } });
   }
@@ -9480,13 +9494,14 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   if (opened.kind !== 'available') throw new Error('test_missing_search_snapshot');
   const search = readWorkflowLocatorRepairSearchStepV1(opened.content.authoredDefinition);
   if (!search) throw new Error('test_missing_search_step');
-  const searchSessionId = 'repair-browser-session';
+  let searchSessionId = 'copied-search-session';
+  let spawningRunId: string = randomUUID();
   freshSessionBoundary = raw => {
     const request = SpawnDaemonSessionRequestSchema.parse(raw);
     if (request.sessionCreationTag) freshSessionCreationTags.set(request.sessionCreationTag, searchSessionId);
     freshSessionRecords.set(searchSessionId, createSessionRecordFixture({
       id: searchSessionId, active: true, encryptionMode: 'plain', machineId,
-      origin: { kind: 'run_step', runId: searchRunId }, workDepth: 1,
+      origin: { kind: 'run_step', runId: spawningRunId }, workDepth: 1,
       metadata: JSON.stringify({ ...buildCommittedLaunchMetadata({ options: request, directory, accountSettings: {} }),
         machineId, runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
     }));
@@ -9500,23 +9515,117 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
       resultSummary: { check: { met: true, expected: '1', observed: '1' } } }),
   } });
   onTestFinished(() => browser.dispose());
-  const repairs = await Promise.all(search.marker.occurrences.map(async (occurrence, ordinal) => {
-    const requestId = `check-${ordinal}`;
-    const check = await browser.execute(BrowserAutomationActionRequestV1Schema.parse({
-      v: 1, automationRequestId: requestId, browserSessionId: searchSessionId, viewId: workflowLocatorRepairViewIdV1(ordinal),
-      navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'repair-agent' },
-      actionKind: 'check', payload: { locator, expect: { kind: 'count', value: 1 } },
-    }), { callerSessionId: searchSessionId }, BROWSER_AUTOMATION_CHECK_ACTION_ID_V1);
-    expect(check).toMatchObject({ status: 'succeeded' });
-    return { occurrence, locator, reason: 'The control was renamed.', requestId };
-  }));
-  const searchInputs = sessionInputBoundary({ [leafLabel(search.step.document.text)]: {
-    kind: 'final_text', text: JSON.stringify({ repairs }),
-  } }, { sessionId: searchSessionId });
-  await expect(execute(searchRunId, {
-    sessionInput: searchInputs,
+  // Anybody can write this step into a shared Workflow. Only the search the host started may use the Browser unasked.
+  let copiedStepInput: { prompt: string; grant: unknown } | undefined;
+  await start({ runId: spawningRunId, source: { kind: 'inline', definition: opened.content.authoredDefinition },
+    inputs: opened.content.inputs, executionTarget: { kind: 'session' } });
+  await execute(spawningRunId, {
+    sessionInput: { ...sessionInputBoundary({}, { sessionId: searchSessionId }), enqueue: enqueueWorkflowSessionInput },
+    machineAdmissionTransport: async raw => {
+      const { content } = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+      if (content.t !== 'plain') throw new Error('Expected plain Session input');
+      const record = content.v as { meta: unknown; content: { text: string } };
+      const admission = readSessionInputRequest(record.meta);
+      copiedStepInput = { prompt: record.content.text, grant: admission?.v === 2 ? admission.reviewVerification : 'unread' };
+      return { status: 'rejected', code: 'session_input_invalid' };
+    },
+  });
+  expect(copiedStepInput?.prompt).toContain('Investigate the failed Browser locators');
+  expect(copiedStepInput?.grant).toBeUndefined();
+  expect(copiedStepInput?.prompt).not.toContain(`: ${BROWSER_VIEW_OPEN_ACTION_ID_V1} {`);
+  stores.delete(spawningRunId);
+  searchSessionId = 'repair-browser-session';
+  spawningRunId = searchRunId;
+
+  const outcomes: Record<string, Extract<WaitForSessionInputReplyResult, { ok: true }>['result']> = {};
+  const repairs: { occurrence: string; locator: typeof locator; reason: string; requestId: string }[] = [];
+  let transportFailure: unknown;
+  const searchExecution = await execute(searchRunId, {
+    sessionInput: { ...sessionInputBoundary(outcomes, { sessionId: searchSessionId }), enqueue: enqueueWorkflowSessionInput },
+    machineAdmissionTransport: async raw => {
+      try {
+        const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+        expect(request.sessionId).toBe(searchSessionId);
+        if (request.content.t !== 'plain') throw new Error('Expected plain Session input');
+        const record = request.content.v;
+        if (!record || typeof record !== 'object' || !('meta' in record) || !('content' in record)) {
+          throw new Error('Expected the produced Session input');
+        }
+        const content = record.content;
+        if (!content || typeof content !== 'object' || !('text' in content) || typeof content.text !== 'string') {
+          throw new Error('Expected the repair prompt on the Session input');
+        }
+        const prompt = content.text;
+        const readBrowserCall = (actionId: string): unknown => {
+          const start = `: ${actionId} {`;
+          const call = prompt.split('\n').find(line => line.includes(start));
+          if (!call) throw new Error(`Missing ${actionId} from the repair prompt`);
+          return JSON.parse(call.slice(call.indexOf(start) + start.length - 1).replaceAll('<this Session ID>', searchSessionId));
+        };
+        const inputAdmission = readSessionInputRequest(record.meta);
+        if (inputAdmission?.v !== 2) throw new Error('Expected protected Workflow input');
+        const receipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+        const settled = settleSessionInputRequestV2({
+          request: inputAdmission, inputAdmissionReceipt: receipt, currentSessionPermissionCeiling: 'default',
+        });
+        const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(
+          withSessionInputAuthority(null, settled), 'stored', receipt,
+        );
+        const ingress = createHappierActionIngressExecutor({
+          callerSession: { sessionId: searchSessionId, serverId: 'server-1' },
+          readPermission: () => ({ mode: 'default', witness: { causalPermissionAuthority } }),
+          executor: { execute: async (actionId, input) => {
+            expect(getActionSpec(actionId).inputSchema.safeParse(input).success).toBe(true);
+            if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
+              const { commandId } = BrowserOpenViewCommandV1Schema.parse(input);
+              return { ok: true, result: { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } };
+            }
+            if (actionId !== BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 && actionId !== 'browser.automation.click'
+              && actionId !== 'browser.automation.snapshot') throw new Error(`Unexpected Browser Action: ${actionId}`);
+            const result = await browser.execute(BrowserAutomationActionRequestV1Schema.parse(input),
+              { callerSessionId: searchSessionId }, actionId);
+            return { ok: true, result };
+          } },
+        });
+        for (const [ordinal, occurrence] of search.marker.occurrences.entries()) {
+          const view = { browserSessionId: searchSessionId, viewId: workflowLocatorRepairViewIdV1(ordinal) };
+          expect(causalPermissionAuthority).toMatchObject({ admittedPermissionCeiling: 'read-only', reviewVerification: {
+            verify: true, tryIt: {
+              browserSessionId: searchSessionId, viewIds: [view.viewId], profileIdsByView: { [view.viewId]: 'saved-sign-in' },
+            },
+          } });
+          expect(causalPermissionAuthority?.reviewVerification).not.toHaveProperty('reviewId');
+          const open = BrowserOpenViewCommandV1Schema.parse(readBrowserCall(BROWSER_VIEW_OPEN_ACTION_ID_V1));
+          expect(open).toMatchObject({ ...view, target, profileId: 'saved-sign-in' });
+          expect(await ingress.execute(BROWSER_VIEW_OPEN_ACTION_ID_V1, open)).toMatchObject({ ok: true });
+          const snapshot = BrowserAutomationActionRequestV1Schema.parse(readBrowserCall('browser.automation.snapshot'));
+          const automation = { ...snapshot, navigationGeneration: 1 };
+          expect(await ingress.execute('browser.automation.snapshot', { ...automation, automationRequestId: 'snapshot' }))
+            .toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          expect(await ingress.execute('browser.automation.click', { ...automation, automationRequestId: 'replay-click',
+            actionKind: 'click', payload: { locator: oldLocator } })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          const requestId = `check-${ordinal}`;
+          const suggestedCheck = BrowserAutomationActionRequestV1Schema.parse(readBrowserCall(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1));
+          expect(suggestedCheck.payload).toMatchObject({ expect: { kind: 'count', value: 1 } });
+          const check = { ...suggestedCheck, navigationGeneration: 1, automationRequestId: requestId,
+            payload: { ...suggestedCheck.payload, locator } };
+          expect(await ingress.execute(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, { ...check, viewId: 'another-view' }))
+            .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+          expect(await ingress.execute(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, check))
+            .toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          repairs.push({ occurrence, locator, reason: 'The control was renamed.', requestId });
+        }
+        outcomes[request.localId] = { kind: 'final_text', text: JSON.stringify({ repairs }) };
+        return { status: 'accepted', localId: request.localId };
+      } catch (error) {
+        transportFailure = error;
+        return { status: 'rejected', code: 'session_input_invalid' };
+      }
+    },
     readTryItView: async view => ({ recordings: [], actions: browser.readReviewActions(view) }),
-  })).resolves.toMatchObject({ state: 'succeeded' });
+  });
+  if (transportFailure) throw transportFailure;
+  expect(searchExecution).toMatchObject({ state: 'succeeded' });
 
   const searchRow = rowFor(searchStore, WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1);
   if (!searchRow) throw new Error('Missing repair search result');
@@ -9529,7 +9638,7 @@ it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test',
   expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { writes: [{ definitionRef: testId, outcome: { kind: 'updated' } }],
     rerun: { admission: 'created' } } });
   const repaired = readDefinition(testId).definition;
-  expect(repaired).toEqual({ ...test, blocks: test.blocks.map(block => block.kind === 'action' ? {
+  expect(repaired).toEqual({ ...test, blocks: test.blocks.map(block => block.kind === 'action' && block.id === 'save' ? {
     ...block, input: { ...block.input, payload: { kind: 'literal', value: { locator } } },
   } : block) });
   expect(readDefinition(rootId).definition).toEqual(suite);

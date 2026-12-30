@@ -11,7 +11,9 @@ import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actio
 import { ReviewModelOutputV1Schema, ReviewTryItModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
-import { BROWSER_VIEWPORT_PRESETS } from '@happier-dev/protocol/browser/input/v1';
+import { BROWSER_VIEWPORT_PRESETS, type BrowserViewportEmulationV1, type BrowserViewportPresetIdV1 } from '@happier-dev/protocol/browser/input/v1';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { workflowLocatorRepairSearchRunIdV1, workflowLocatorRepairViewIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
 import { REVIEW_CURRENT_FINDINGS_GUIDANCE } from '@/agent/reviews/prompt/buildStandardReviewPrompt';
 import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
@@ -98,7 +100,7 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, sessionStepAsksFirst, settleSessionStepAsk } from './sessionStepAsk';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
-import { needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
+import { needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult, readWorkflowLocatorRepairSessionStep, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -757,7 +759,7 @@ function resolveWorkflowTryItViews(
   return review.tryIt.targets.map(target => ({
     ...target, viewId: reviewTryItViewIdV1(review.prepared.reviewRound, review.reviewerId, target.targetId, invocationRecordId),
     ...(target.viewport ? { presetId: Object.entries(BROWSER_VIEWPORT_PRESETS)
-      .find(([, size]) => size.width === target.viewport?.width && size.height === target.viewport?.height)?.[0] } : {}),
+      .find(([, size]) => size.width === target.viewport?.width && size.height === target.viewport?.height)?.[0] as BrowserViewportPresetIdV1 | undefined } : {}),
   }));
 }
 
@@ -778,25 +780,43 @@ export function renderWorkflowSessionStepInput(params: WorkflowSessionStepPrompt
 const TRY_IT_AUTOMATION_FIELDS = { v: 1, automationRequestId: '<new ID>', browserSessionId: '<this Session ID>', viewId: '<viewId>', navigationGeneration: 0,
   requestedBy: 'agent', requesterRef: { kind: 'session', id: '<this Session ID>' }, actionKind: 'snapshot', timeoutMs: 30_000 };
 
-/** The host knows every technical value of these calls; a tester that has to find them itself gets them refused. */
-function describeTryItViewCalls(
-  tryIt: NonNullable<NonNullable<ReturnType<typeof readWorkflowSessionReviewStep>>['tryIt']>,
-  target: NonNullable<ReturnType<typeof resolveWorkflowTryItViews>>[number],
-): readonly string[] {
+type TryItBrowserTarget = Readonly<{
+  viewId: string;
+  targetId: string;
+  url: string;
+  profileId?: string;
+  emulation?: BrowserViewportEmulationV1;
+}>;
+
+/** The host supplies the exact Browser address and request fields for the assigned views. */
+function describeTryItViewCalls(target: TryItBrowserTarget, recording: boolean): readonly string[] {
   const view = { browserSessionId: '<this Session ID>', viewId: target.viewId };
-  const profile = tryIt.signIn ? { profileId: tryIt.signIn.profileId } : {};
-  const emulation = target.presetId ? { kind: 'preset', presetId: target.presetId }
-    : target.viewport ? { kind: 'custom', width: target.viewport.width, height: target.viewport.height } : null;
+  const profile = target.profileId === undefined ? {} : { profileId: target.profileId };
+  const open = `- ${JSON.stringify(target.targetId)}, open: ${BROWSER_VIEW_OPEN_ACTION_ID_V1} ${JSON.stringify({
+    ...view, commandId: `open-${target.viewId}`, kind: 'openView', platform: 'web', engineOverride: 'managed',
+    ...profile, target: { kind: 'externalUrl', targetId: target.targetId, url: target.url },
+  })}`;
+  const size = target.emulation ? [`- ${JSON.stringify(target.targetId)}, size: ${BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1} ${JSON.stringify({
+    ...view, commandId: `size-${target.viewId}`, kind: 'setViewport', emulation: target.emulation,
+  })}`] : [];
+  if (recording) {
+    return [
+      open, ...size,
+      `- ${JSON.stringify(target.targetId)}, record before the first step: ${BROWSER_RECORDING_ACTION_IDS_V1.start} ${JSON.stringify({ ...view, ...profile,
+        targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast',
+        fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend' })}`,
+      `- ${JSON.stringify(target.targetId)}, after its last step: ${BROWSER_RECORDING_ACTION_IDS_V1.stop} ${JSON.stringify({
+        recordingId: '<recordingId from the start>', expectedView: view, navigationGenerationEnd: 0 })}`,
+    ];
+  }
+  const fields = { ...TRY_IT_AUTOMATION_FIELDS, viewId: target.viewId };
   return [
-    `- ${JSON.stringify(target.targetId)}, open: browser.view.open ${JSON.stringify({ ...view, commandId: `open-${target.viewId}`, kind: 'openView', platform: 'web',
-      engineOverride: 'managed', ...profile, target: { kind: 'externalUrl', targetId: target.targetId, url: tryIt.app.url } })}`,
-    ...(emulation ? [`- ${JSON.stringify(target.targetId)}, size: browser.view.setViewport ${JSON.stringify({ ...view,
-      commandId: `size-${target.viewId}`, kind: 'setViewport', emulation })}`] : []),
-    `- ${JSON.stringify(target.targetId)}, record before the first step: ${BROWSER_RECORDING_ACTION_IDS_V1.start} ${JSON.stringify({ ...view, ...profile,
-      targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast',
-      fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend' })}`,
-    `- ${JSON.stringify(target.targetId)}, after its last step: ${BROWSER_RECORDING_ACTION_IDS_V1.stop} ${JSON.stringify({
-      recordingId: '<recordingId from the start>', expectedView: view, navigationGenerationEnd: 0 })}`,
+    open,
+    `- ${JSON.stringify(target.targetId)}, snapshot: browser.automation.snapshot ${JSON.stringify({ ...fields, payload: {} })}`,
+    ...size,
+    `- ${JSON.stringify(target.targetId)}, prove the replacement after replay: ${BROWSER_AUTOMATION_CHECK_ACTION_ID_V1} ${JSON.stringify({
+      ...fields, actionKind: 'check', payload: { locator: '<replacement locator>', expect: { kind: 'count', value: 1 } },
+    })}`,
   ];
 }
 
@@ -804,6 +824,7 @@ function renderSessionStepPrompt(
   params: WorkflowSessionStepPromptInput,
   review: ReturnType<typeof readWorkflowSessionReviewStep>,
   targets: ReturnType<typeof resolveWorkflowTryItViews>,
+  repairTargets?: readonly TryItBrowserTarget[],
 ): string {
   const tryIt = review?.tryIt;
   const viewInstruction = targets ? `Try only these targets in this Session's Browser: ${JSON.stringify(targets)}.` : undefined;
@@ -823,7 +844,11 @@ function renderSessionStepPrompt(
     : '';
   const tryItGuidance = targets && tryIt ? `\n\n${viewInstruction}
 Make these calls as they stand, in this order, with this Session's own ID as browserSessionId. Opening answers once the page is open. On a new computer that can take a minute, because the browser is installed first. If it reports a failure, open once more, then report could_not_do. Judge the app by what its page shows. Reading the source never replaces a step. If a requested size is unavailable, explain the missing coverage.
-${targets.flatMap(target => describeTryItViewCalls(tryIt, target)).join('\n')}
+${targets.flatMap(target => describeTryItViewCalls({
+  viewId: target.viewId, targetId: target.targetId, url: tryIt.app.url, profileId: tryIt.signIn?.profileId,
+  emulation: target.presetId ? { kind: 'preset', presetId: target.presetId as keyof typeof BROWSER_VIEWPORT_PRESETS }
+    : target.viewport ? { kind: 'custom', width: target.viewport.width, height: target.viewport.height } : undefined,
+}, true)).join('\n')}
 ${tryIt.signIn ? "Follow the Browser's ordinary sign-in and approval controls.\n" : ''}Keep the Browser open until you return the report and keep workspace files read-only.
 Every browser.automation call except status and cancelActive also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time.
 What a step acts on or enters goes inside its payload, never beside it: {"payload":{"locator":"<selector>"}} for tap, with "value" for select and setValue and "text" for type.
@@ -832,7 +857,9 @@ A freshly opened page has navigationGeneration 0. Afterwards use the number in t
 Use browser.automation.check for each expectation. If the check is unavailable, use waitFor or queryElements and describe the outcome. Include the automation request IDs for your steps.
 Name each scenario, each step and its target. Use not_run or could_not_do for steps you could not verify. Do not copy secrets into the report. Link a finding using its tryItStep address.
 Do not repeat values you entered in the report’s words.` : '';
-  return instruction ? `${text}${reviewGuidance}${tryItGuidance}\n\n${instruction}` : text;
+  const repairGuidance = repairTargets?.length ? `\n\nMake these calls using this Session's own ID. If the open is accepted or in_progress, repeat the snapshot until the page answers. Use the Browser's ordinary sign-in and approval controls. For each automation call set actionKind to the last part of the Action ID, use a new automationRequestId, and use navigationGeneration 0 on open or the generation from the latest answer. Put the locator, values, and expectations inside payload. Use the check after replaying the test and return its request ID.
+${repairTargets.flatMap(target => describeTryItViewCalls(target, false)).join('\n')}` : '';
+  return instruction ? `${text}${reviewGuidance}${tryItGuidance}${repairGuidance}\n\n${instruction}` : text;
 }
 
 /** Session-first leaf adapter. Conversation selection/creation stays in its injected Session owner. */
@@ -1268,9 +1295,23 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     }).snapshot : null;
     const review = readWorkflowSessionReviewStep(params.input);
     const assignedViews = resolveWorkflowTryItViews(review, invocationRecordId);
+    const repairMarker = (params.conversationBinding ?? params.execution.conversation)?.kind === 'fresh' && requestedPermissionCeiling === 'read-only'
+      ? readWorkflowLocatorRepairSessionStep(params.step.id, params.input) : undefined;
+    // Any author can write this step and name a saved sign-in in it. Only a search the host started has this Run id.
+    const repair = repairMarker && params.runId === workflowLocatorRepairSearchRunIdV1(repairMarker.runId, repairMarker.previousSearchRunId)
+      ? repairMarker : undefined;
+    const repairTargets = repair?.targets.map((target, ordinal): TryItBrowserTarget => {
+      const viewId = workflowLocatorRepairViewIdV1(ordinal);
+      return {
+        viewId, targetId: target.browserOpen?.targetId ?? viewId,
+        url: target.browserOpen?.url ?? '<HTTP(S) URL from the failed test>',
+        profileId: target.browserOpen?.profileId,
+        emulation: target.browserViewport,
+      };
+    });
     const text = renderSessionStepPrompt({ input: params.input, result: params.step.result,
       ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
-      roleInstructions: deps.resolveRoleInstructions?.(params, prepared.existing) }, review, assignedViews);
+      roleInstructions: deps.resolveRoleInstructions?.(params, prepared.existing) }, review, assignedViews, repairTargets);
     const sidecars = {
       ...(review ? { review: { reviewId: review.prepared.reviewRound.reviewId } } : {}),
       mentions: params.input.references,
@@ -1472,7 +1513,15 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           origin: new URL(review.tryIt.app.url).origin,
           ...(review.tryIt.signIn ? { profileId: review.tryIt.signIn.profileId } : {}) },
       } : undefined
-      : params.reviewVerification;
+      : repairTargets?.length ? {
+        verify: true,
+        tryIt: {
+          browserSessionId: conversation.sessionId,
+          viewIds: repairTargets.map(target => target.viewId),
+          profileIdsByView: Object.fromEntries(repairTargets.flatMap(target =>
+            target.profileId === undefined ? [] : [[target.viewId, target.profileId]])),
+        },
+      } : params.reviewVerification;
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       ...(reviewVerification ? { reviewVerification } : {}),

@@ -1,4 +1,6 @@
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
+import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import {
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
@@ -7,7 +9,8 @@ import { WorkflowDefinitionGetActionResultV1Schema, WorkflowDefinitionUpdateActi
   WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import {
-  fingerprintWorkflowLocatorRepairLeafV1, readWorkflowLocatorRepairTargetV1, readWorkflowLocatorRepairSearchStepV1, replaceWorkflowLocatorV1,
+  fingerprintWorkflowLocatorRepairLeafV1, projectWorkflowLocatorRepairSourceV1, readWorkflowLocatorRepairTargetV1,
+  readWorkflowLocatorRepairSearchStepV1, replaceWorkflowLocatorV1, type WorkflowLocatorRepairBrowserCaptureV1,
   WorkflowLocatorRepairResultV1Schema, WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1,
   workflowLocatorRepairAcceptedRunIdV1, workflowLocatorRepairDefinitionV1, workflowLocatorRepairSearchRunIdV1,
 } from '../../workflows/workflowLocatorRepairV1.js';
@@ -4873,6 +4876,52 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: body.run, invocation: index, disposition: body.disposition });
   };
 
+  function readLocatorRepairBrowserBinding(row: PriorInvocationRow): string | undefined {
+    const { execution, invocationPath } = row.progress;
+    if (execution?.kind !== 'action') return undefined;
+    const { browserSessionId, viewId } = execution.input;
+    if (typeof browserSessionId !== 'string' || typeof viewId !== 'string') return undefined;
+    const callDepth = invocationPath.scope.map(frame => frame.kind).lastIndexOf('workflow') + 1;
+    return JSON.stringify([browserSessionId, viewId, invocationPath.scope.slice(0, callDepth)]);
+  }
+
+  function readLocatorRepairBrowserCapture(
+    failed: PriorInvocationRow,
+    browserRows: readonly PriorInvocationRow[],
+  ): WorkflowLocatorRepairBrowserCaptureV1 {
+    const failedSequence = BigInt(failed.index.sequence);
+    let open: { sequence: bigint; request: zodMiniCore0.infer<typeof BrowserOpenViewCommandV1Schema> } | undefined;
+    let viewport: { sequence: bigint; request: zodMiniCore0.infer<typeof BrowserSetViewportCommandV1Schema> } | undefined;
+    for (const row of browserRows) {
+      const sequence = BigInt(row.index.sequence);
+      const execution = row.progress.execution;
+      if (sequence >= failedSequence || execution?.kind !== 'action') continue;
+      const settled = BrowserCommandDispatchResultV1Schema.safeParse(row.progress.result);
+      if (!settled.success || settled.data.status !== 'dispatched' || settled.data.commandId !== execution.input.commandId) continue;
+      if (execution.actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1 && (!open || sequence > open.sequence)) {
+        const request = BrowserOpenViewCommandV1Schema.safeParse(execution.input);
+        if (request.success) open = { sequence, request: request.data };
+      }
+      if (execution.actionId === BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 && (!viewport || sequence > viewport.sequence)) {
+        const request = BrowserSetViewportCommandV1Schema.safeParse(execution.input);
+        if (request.success) viewport = { sequence, request: request.data };
+      }
+    }
+    const capture: WorkflowLocatorRepairBrowserCaptureV1 = {};
+    if (open?.request.target.kind === 'externalUrl') {
+      const { targetId, url } = open.request.target;
+      const { username, password } = new URL(url);
+      const { profileId } = open.request;
+      capture.browserOpen = {
+        targetId,
+        ...(!username && !password ? { url } : {}),
+        ...(profileId === undefined ? {} : { profileId }),
+      };
+    }
+    if (viewport && (!open || viewport.sequence > open.sequence)) capture.browserViewport = viewport.request.emulation;
+    return capture;
+  }
+
   async function repairLocator(
     args: Extract<RunArgs, { actionId: typeof WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 | typeof WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 }>,
     selected: Awaited<ReturnType<typeof readAccepted>>,
@@ -4965,7 +5014,22 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     };
     if (args.actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1) {
       const reads = new Map<string, ReturnType<typeof readDefinition>>();
-      const captured = await Promise.all(targets.map(async item => {
+      const bindings = targets.map(item => readLocatorRepairBrowserBinding(item.row));
+      const browserRows = new Map<string, PriorInvocationRow[]>();
+      for (const binding of bindings) if (binding !== undefined) browserRows.set(binding, []);
+      if (browserRows.size > 0) {
+        const graph = await readInvocationGraph(runId, opened, context.signal);
+        for (const id of graph.currentParents.keys()) {
+          const row = graph.get(id)!;
+          const execution = row.progress.execution;
+          if (row.index.lifecycle !== 'completed' || execution?.kind !== 'action'
+            || (execution.actionId !== BROWSER_VIEW_OPEN_ACTION_ID_V1
+              && execution.actionId !== BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1)) continue;
+          const binding = readLocatorRepairBrowserBinding(row);
+          if (binding !== undefined) browserRows.get(binding)?.push(row);
+        }
+      }
+      const captured = await Promise.all(targets.map(async (item, index) => {
         let reading = reads.get(item.definitionRef);
         if (!reading) {
           reading = readDefinition(item.request);
@@ -4990,8 +5054,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           || (originalRevision !== undefined && !sameStrictJsonValue(originalRevision, revision))) {
           throw workflowError('currentness_conflict');
         }
+        const binding = bindings[index];
         return { occurrence: item.occurrence, definitionRef: item.definitionRef, leafId: target.leafId, oldLocator: target.locator,
-          ...(digest !== undefined ? { digest } : { revision }) };
+          ...(digest !== undefined ? { digest } : { revision }),
+          ...(binding === undefined ? {} : readLocatorRepairBrowserCapture(item.row, browserRows.get(binding) ?? [])) };
       }));
       const readChoice = async (definition: WorkflowDefinitionV1, sourceKey: string,
         readInputs: () => Promise<typeof accepted.inputs>, occurrenceBlockId?: string) => {
@@ -5077,7 +5143,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const repair = matches.length === 1 ? matches[0] : undefined;
       const capture = searchStep.marker.targets.find(entry => entry.occurrence === occurrence);
       if (repair?.kind !== 'verified' || !capture || capture.definitionRef !== definitionRef || capture.leafId !== target.leafId
-        || !sameStrictJsonValue(capture.oldLocator, target.locator) || !sameStrictJsonValue(repair.source, capture)) throw workflowError('invalid_input');
+        || !sameStrictJsonValue(capture.oldLocator, target.locator)
+        || !sameStrictJsonValue(repair.source, projectWorkflowLocatorRepairSourceV1(capture))) throw workflowError('invalid_input');
       const group = changes.get(definitionRef) ?? { first: item, operations: [] };
       const previous = group.operations.find(operation => operation.target.leafId === target.leafId);
       if (previous && !sameStrictJsonValue(previous.locator, repair.locator)) {

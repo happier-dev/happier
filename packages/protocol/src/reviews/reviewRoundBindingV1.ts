@@ -45,13 +45,17 @@ export function takeNamedReviewV1(actionId: string, input: unknown): Readonly<{ 
     ...(typeof continuedReviewId === 'string' && continuedReviewId ? { reviewDiscussionId: continuedReviewId } : {}) };
 }
 
+const assignedBrowserViews = () => ({
+  browserSessionId: z.string().check(z.minLength(1)),
+  viewIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+});
+
 /** Host-admitted authority for a verification leaf's Review suggestions or a Try it attempt. */
-export const ReviewVerificationScopeV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReviewBoundVerificationScopeV1Schema = lazyZodSchema(() => z.strictObject({
   reviewId: ReviewRoundBindingV1Schema.shape.reviewId,
   verify: z.literal(true),
   tryIt: z.optional(z.strictObject({
-    browserSessionId: z.string().check(z.minLength(1)),
-    viewIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+    ...assignedBrowserViews(),
     origin: BrowserHttpOriginV1Schema,
     profileId: z.optional(z.string().check(z.minLength(1))),
   })),
@@ -62,6 +66,20 @@ export const ReviewVerificationScopeV1Schema = lazyZodSchema(() => z.strictObjec
   /** A failed host open leaves the checker's suggestion advisory with this diagnostic. */
   comparisonUnavailableReason: z.optional(z.string().check(z.minLength(1))),
 }));
+export type ReviewBoundVerificationScopeV1 = z.infer<typeof ReviewBoundVerificationScopeV1Schema>;
+
+/** Locator repair can use its assigned Browser views with the profile retained for each view. */
+const BrowserVerificationScopeV1Schema = lazyZodSchema(() => z.strictObject({
+  verify: z.literal(true),
+  tryIt: z.strictObject({
+    ...assignedBrowserViews(),
+    origin: z.optional(BrowserHttpOriginV1Schema),
+    profileIdsByView: z.optional(z.record(z.string().check(z.minLength(1)), z.string().check(z.minLength(1)))),
+  }),
+}));
+export const ReviewVerificationScopeV1Schema = lazyZodSchema(() => z.union([
+  ReviewBoundVerificationScopeV1Schema, BrowserVerificationScopeV1Schema,
+]));
 export type ReviewVerificationScopeV1 = z.infer<typeof ReviewVerificationScopeV1Schema>;
 
 export function matchesAdmittedReviewVerificationAction(
@@ -72,6 +90,8 @@ export function matchesAdmittedReviewVerificationAction(
   if (!scope?.tryIt) return matchesAdmittedReviewVerificationSuggestion(scope, actionId, input);
   const attempt = scope.tryIt;
   if (!REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1.has(actionId)) return false;
+  if (!('reviewId' in scope) && (actionId === BROWSER_RECORDING_ACTION_IDS_V1.start
+    || actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop)) return false;
   const operand = readRecord(input);
   const address = actionId === BROWSER_RECORDING_ACTION_IDS_V1.stop ? readRecord(operand.expectedView) : operand;
   if (address.browserSessionId !== attempt.browserSessionId || typeof address.viewId !== 'string'
@@ -79,8 +99,11 @@ export function matchesAdmittedReviewVerificationAction(
 
   if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
     const target = readRecord(operand.target);
+    const profileId = 'reviewId' in scope ? scope.tryIt?.profileId
+      : scope.tryIt.profileIdsByView && Object.hasOwn(scope.tryIt.profileIdsByView, address.viewId)
+        ? scope.tryIt.profileIdsByView[address.viewId] : undefined;
     return operand.engineOverride === 'managed' && operand.openerViewId === undefined
-      && operand.profileId === attempt.profileId
+      && operand.profileId === profileId
       && target.kind === 'externalUrl' && isAtTryItOrigin(target.url, attempt.origin)
       && (operand.currentUrl === undefined || isAtTryItOrigin(operand.currentUrl, attempt.origin));
   }
@@ -92,11 +115,11 @@ export function matchesAdmittedReviewVerificationAction(
   return true;
 }
 
-function isAtTryItOrigin(value: unknown, origin: string): boolean {
+function isAtTryItOrigin(value: unknown, origin: string | undefined): boolean {
   if (typeof value !== 'string') return false;
   try {
     const url = new URL(value);
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === origin;
+    return (url.protocol === 'http:' || url.protocol === 'https:') && (origin === undefined || url.origin === origin);
   } catch {
     return false;
   }
@@ -107,7 +130,7 @@ export function matchesAdmittedReviewVerificationSuggestion(
   actionId: string,
   input: unknown,
 ): boolean {
-  if (scope?.verify !== true || scope.tryIt) return false;
+  if (scope?.verify !== true || !('reviewId' in scope) || scope.tryIt) return false;
   const operand = readRecord(input);
   if (operand.reviewId !== scope.reviewId || (scope.commentIds !== undefined
     && (typeof operand.commentId !== 'string' || !scope.commentIds.includes(operand.commentId)))) return false;

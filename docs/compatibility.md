@@ -12794,6 +12794,12 @@ deadlines; they are not a second scheduling authority. The owners are
 
 ### Workflow Session input admission (development)
 
+Locator repair uses the existing authenticated Machine Session input
+`reviewVerification` scope with a Browser-only variant. This variant omits
+`reviewId` and names the fresh repair Session's views and each saved profile.
+Retained repair markers may omit Browser open and viewport operands. Older
+strict admission readers require an update to accept the Browser-only variant.
+
 Development Action field bindings support a flat `object` of existing value
 references alongside `list`. The preview caller uses this to combine the saved
 credential principal with a branch Action's returned native identity for the
