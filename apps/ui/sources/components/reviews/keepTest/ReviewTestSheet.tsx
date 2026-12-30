@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_CHOICE_ROW_METRICS, HappierField, HappierPressable, HappierRadioChoiceList, joinHappierFacts, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { formatWorkflowDefinitionRefV1, WORKFLOW_REPOSITORY_DIRECTORY_V1, WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { ReviewTryItRecordingV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
@@ -14,6 +15,7 @@ import { useNavigateToProjectOpen } from '@/components/projects/activation/proje
 import { seedAndOpenProjectDraft } from '@/components/projects/activation/projectOpenDraftSeed';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -39,7 +41,7 @@ import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRep
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { allocateWorkflowDefinitionId, createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { isWorkflowProjectTarget, resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
-import { updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { readRepositoryWorkflowYaml, updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
@@ -117,20 +119,25 @@ export type ReviewTestClient = Readonly<{
   capture: ReturnType<typeof useReviewWorkflowCapture>;
   /** The identity of a new Workflow of the Home. */
   allocate: (signal: AbortSignal) => Promise<string>;
+  /** What a file of the checkout says now. */
+  read: (file: Readonly<{ project: WorkflowProjectTargetV1; path: string }>, signal: AbortSignal) => Promise<string>;
   save: (test: Readonly<{ title: string; definition: WorkflowDefinitionV1; to: ReviewTestDestination }>, signal: AbortSignal) => Promise<SavedTest>;
   /** A hook: how the steps are tried before they are saved. */
   useTrials: typeof useReviewTestTrials;
 }>;
 
+const repositoryRef = (path: string) => formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(path) });
+
 function useReviewTestClient(lifetime: ServerAccountScopeLifetime): ReviewTestClient {
   const capture = useReviewWorkflowCapture(lifetime.scope.serverId);
-  return React.useMemo((): ReviewTestClient => ({ capture, useTrials: useReviewTestTrials, allocate: signal => allocateWorkflowDefinitionId(lifetime, undefined, signal), save: async ({ definition, title, to }, signal) => {
+  return React.useMemo((): ReviewTestClient => ({ capture, useTrials: useReviewTestTrials, allocate: signal => allocateWorkflowDefinitionId(lifetime, undefined, signal),
+    read: ({ project, path }, signal) => readRepositoryWorkflowYaml({ project, workflow: repositoryRef(path), accountLifetime: lifetime, signal }), save: async ({ definition, title, to }, signal) => {
     if (to.kind === 'account') {
       const { definitionId, revision } = await createWorkflowDefinition({ definitionId: to.definitionId, definition, metadata: { title }, accountLifetime: lifetime, signal });
       return { kind: 'account', definitionId, revision };
     }
     const receipt = await updateRepositoryWorkflow({ project: to.project, accountLifetime: lifetime, signal, expectedHash: null,
-      workflow: formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(to.path) }), content: { title, definition } });
+      workflow: repositoryRef(to.path), content: { title, definition } });
     return { kind: 'repository', workflow: receipt.workflow, path: receipt.path, project: to.project };
   } }), [capture, lifetime]);
 }
@@ -279,9 +286,10 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const [saving, setSaving] = React.useState(false);
   const [problem, setProblem] = React.useState<WorkflowProblemPresentation | null>(null);
   const operation = React.useRef<AbortController | null>(null);
+  const comparison = React.useRef<AbortController | null>(null);
   React.useEffect(() => {
     const retirement = lifetime.onRetire(() => { operation.current?.abort(); onClose(); });
-    return () => { retirement.dispose(); operation.current?.abort(); };
+    return () => { retirement.dispose(); operation.current?.abort(); comparison.current?.abort(); };
   }, [lifetime, onClose]);
 
   const keepable = React.useMemo(() => drafts?.filter(draft => draft.keepable) ?? [], [drafts]);
@@ -336,6 +344,23 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     }
   });
   const onSave = useEventCallback(() => { void save(); });
+  /** The name is taken: what this test says beside what the file with that name says. */
+  const compareWithFile = useEventCallback(async (draft: TestDraft) => {
+    if (!project || !lifetime.isCurrent()) return;
+    comparison.current?.abort();
+    const controller = new AbortController();
+    comparison.current = controller;
+    const current = () => !controller.signal.aborted && lifetime.isCurrent();
+    setProblem(null);
+    try {
+      const path = filePath(draft);
+      const [oldText, newText] = await Promise.all([client.read({ project, path }, controller.signal),
+        serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1, title: draft.name.trim(), definition: definitionOf(draft) })]);
+      if (current()) showTextComparison({ oldText, newText, filePath: path, subtitle: t('workflows.destination.repository.compareFileSubtitle') });
+    } catch (error) {
+      if (current()) setProblem(resolveWorkflowProblemPresentation(error));
+    }
+  });
 
   // The steps are tried before they are saved. A test that fails as the tester saw it is as good as one that passes.
   const unproven = pending.filter(draft => !isProven(draft, trials.of(draft.id)));
@@ -425,11 +450,13 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     <FieldTextInput testID="review-test:name" accessibilityLabel={t('common.name')} value={draft.name} editable={!locked && draft.saved === null}
       onChangeText={name => update(draft.id, { name })} />
   </HappierField>;
-  const fileField = (draft: TestDraft) => <HappierField label={t('reviewTests.fileName')} aside={`${WORKFLOW_REPOSITORY_DIRECTORY_V1}/`} theme={pluginTheme} issue={draft.nameTaken ? t('reviewTests.nameTaken') : undefined}>
+  const fileField = (draft: TestDraft) => <><HappierField label={t('reviewTests.fileName')} aside={`${WORKFLOW_REPOSITORY_DIRECTORY_V1}/`} theme={pluginTheme} issue={draft.nameTaken ? t('reviewTests.nameTaken') : undefined}>
     <FieldTextInput testID={`review-test:file:${draft.id}`} accessibilityLabel={`${t('reviewTests.fileName')}: ${draft.name}`} monospace autoCapitalize="none"
       value={draft.fileName} editable={!locked && draft.saved === null}
       onChangeText={fileName => update(draft.id, { fileName, nameTaken: false })} />
-  </HappierField>;
+  </HappierField>
+    {draft.nameTaken ? <View style={styles.link}><TextLinkButton testID={`review-test:compare:${draft.id}`} size="body" disabled={locked}
+      label={t('workflows.destination.repository.compareFile')} onPress={() => { void compareWithFile(draft); }} /></View> : null}</>;
   const editorLink = (draft: TestDraft) => draft.saved ? null : <View style={styles.link}><TextLinkButton testID={`review-test:edit:${draft.id}`} size="body" disabled={locked}
     label={t('reviewTests.openInEditor')} onPress={() => editDraft(draft)} /></View>;
 

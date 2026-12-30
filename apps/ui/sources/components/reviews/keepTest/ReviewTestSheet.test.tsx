@@ -239,6 +239,7 @@ it('keeps the draft when the file name is taken, and saves it under another name
   let taken = true;
   actions.answer = (actionId, input) => actionId !== 'workflow.definition.update' ? home(actionId, input)
     : taken ? { ok: false, error: 'exists', errorCode: 'currentness_conflict', details: { errorCode: 'expected_file_absent' } } : savedAnswer(input);
+  const before = actions.answer;
   const { screen } = await open([TESTER], CHECKOUT, 'rename');
   await typeInto(screen, 'review-test:name', 'My renaming test');
   await tryThem(screen);
@@ -246,9 +247,24 @@ it('keeps the draft when the file name is taken, and saves it under another name
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('A file with this name already exists'));
   expect(screen.findHostByTestId('review-test:name')!.props.value).toBe('My renaming test');
 
+  // What is in that file helps to choose: another name, or the test that is already there.
+  const compared = vi.spyOn(Modal, 'show').mockReturnValue('comparison');
+  const file = 'title: What a teammate wrote\n';
+  actions.answer = (actionId, input) => actionId === 'workflow.definition.get'
+    ? { ok: false, error: 'invalid', errorCode: 'invalid_input', details: { yaml: file } } : before(actionId, input);
+  await screen.pressByTestIdAsync('review-test:compare:rename');
+  await vi.waitFor(() => expect(compared).toHaveBeenCalled());
+  const comparison = compared.mock.calls[0]![0].props as { oldText: string; newText: string };
+  expect(comparison.oldText).toBe(file);
+  expect(comparison.newText).toContain('title: My renaming test');
+  expect(actions.calls.at(-1)).toMatchObject({ actionId: 'workflow.definition.get', input: { workflow: writes()[0]!.workflow }, project: CHECKOUT });
+  compared.mockRestore();
+  expect(screen.findHostByTestId('review-test:name')!.props.value).toBe('My renaming test');
+
   taken = false;
   await typeInto(screen, 'review-test:file:rename', 'renaming-again.yaml');
   expect(screen.getTextContent()).not.toContain('A file with this name already exists');
+  expect(screen.findHostByTestId('review-test:compare:rename')).toBeNull();
   await screen.pressByTestIdAsync('review-test:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   expect(writes().at(-1)).toMatchObject({ workflow: 'repo:.happier/workflows/renaming-again.yaml', title: 'My renaming test' });

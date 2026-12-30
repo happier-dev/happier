@@ -56,6 +56,23 @@ export async function getRepositoryWorkflow({ project, workflow, ...operation }:
 
 export type RepositoryWorkflowDefinition = Awaited<ReturnType<typeof getRepositoryWorkflow>>;
 
+/** What the file says where it was refused as a Workflow; `null` for every other failure. */
+export function readRefusedRepositoryWorkflowYaml(error: unknown): string | null {
+    const details = error instanceof WorkflowActionError && error.rawCode === 'invalid_input' ? error.rawDetails : null;
+    return details !== null && typeof details === 'object' && 'yaml' in details && typeof details.yaml === 'string' ? details.yaml : null;
+}
+
+/** What the file says, whether or not it is a Workflow that can be used. */
+export async function readRepositoryWorkflowYaml(address: Parameters<typeof getRepositoryWorkflow>[0]): Promise<string> {
+    try {
+        return (await getRepositoryWorkflow(address)).yaml;
+    } catch (error) {
+        const yaml = readRefusedRepositoryWorkflowYaml(error);
+        if (yaml === null) throw error;
+        return yaml;
+    }
+}
+
 export async function updateRepositoryWorkflow({ project, workflow, expectedHash, content, ...operation }: Address & Readonly<{
     workflow: string;
     expectedHash: WorkflowRepositoryDefinitionUpdateRequestV1['expectedHash'];

@@ -20,7 +20,7 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { getRepositoryWorkflow, listRepositoryWorkflows, updateRepositoryWorkflow, withdrawRepositoryApprovals } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { getRepositoryWorkflow, readRefusedRepositoryWorkflowYaml, listRepositoryWorkflows, updateRepositoryWorkflow, withdrawRepositoryApprovals } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowSuiteDraft } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
@@ -369,10 +369,8 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
             return isCurrent() ? current : null;
         } catch (error) {
             if (!isCurrent()) return null;
-            const details = error instanceof WorkflowActionError && error.rawCode === 'invalid_input' ? error.rawDetails : null;
-            if (details && typeof details === 'object' && 'yaml' in details && typeof details.yaml === 'string') {
-                return { yaml: details.yaml };
-            }
+            const yaml = readRefusedRepositoryWorkflowYaml(error);
+            if (yaml !== null) return { yaml };
             if (!options?.afterSaveConflict) setFailure(resolveRepositoryWorkflowProblem(error));
             return null;
         }

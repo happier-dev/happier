@@ -192,6 +192,15 @@ function specimenClient(scene: Scene): ReviewTestClient {
       return { drafts, prepareEditorEntry: () => null };
     },
     allocate: async () => 'specimen-test',
+    read: async () => `kind: happier.workflow
+version: 1
+title: Saving a filter
+definition:
+  blocks:
+    - id: open_transactions
+      kind: action
+      name: Open Transactions
+`,
     save: async ({ to }) => {
       const answer = scene.answer ?? 'saved';
       if (answer === 'pending') return never();
