@@ -22,6 +22,7 @@ import { TranscriptRowLayoutMutationProvider } from '@/components/sessions/trans
 import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
 import { StructuredFindMessageProvider } from '@/components/sessions/transcript/structured/structuredFindText';
+import { findBundledModelName } from '@/sync/domains/models/modelOptions';
 import { WorkerUpdateCard, describeWorkerFollowLine, projectWorkerUpdateFindText } from './WorkerUpdateCard';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -226,6 +227,16 @@ describe('WorkerUpdateCard hosted navigation', () => {
         // A value cut in the middle can't be read; the card says it is cut and the Run has it whole.
         const cut = projectWorkerUpdateFindText({ ...update, result: '{"summary":"Release no', truncated: true });
         expect(cut.map(block => block.id)).not.toContain('structured-worker-result');
+    });
+
+    it('names the model as the App does, and by its id only when nothing names it', () => {
+        const engine = (modelId: string) => projectWorkerUpdateFindText({ v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'finished',
+            headline: 'Done', canInspect: true, engine: { agentId: 'claude', modelId } }).find(block => block.id === 'structured-worker-engine')?.text;
+        const known = findBundledModelName('claude-opus-5-6');
+        expect(known).toBeTruthy();
+        expect(engine('claude-opus-5-6')).toContain(known);
+        expect(engine('claude-opus-5-6')).not.toContain('claude-opus-5-6');
+        expect(engine('nobody-names-this')).toContain('nobody-names-this');
     });
 
     it('reads a reviewing Session\'s structured answer as the overview the reviewer wrote', () => {

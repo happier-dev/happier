@@ -37,6 +37,7 @@ import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSe
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
+import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
@@ -70,6 +71,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const kind = describeWorkKind(update.workerKind);
     const engine = update.engine;
     const engineLabel = engine ? resolveAgentCatalogTitle(engine.agentId) : null;
+    const model = engine?.modelId ? findKnownModelName({ agentId: engine.agentId, agentTargetKey: engine.agentId, modelId: engine.modelId, serverId: null }) ?? engine.modelId : null;
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
     const unreadableAnswer = update.workerKind === 'execution_run' && !isEmbedWindowContext()
@@ -112,7 +114,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         issue: hidesCause ? runtimeIssue ? issueText : null : workflowProblem?.message ?? (!resultIsFailure && issueText === update.result ? null : issueText),
         technicalLines: hidesCause ? [] : workflowProblem && update.result ? [{ key: 'output', label: t('toolView.output'), value: update.result }] : issue.technicalLines,
         reset: issue.reset,
-        engine: engineLabel ? joinHappierFacts(engineLabel, engine?.modelId) : null,
+        engine: engineLabel ? joinHappierFacts(engineLabel, model) : null,
         truncated: update.truncated ? t('sessionWork.workerUpdate.truncated') : null,
         inspect: options.canInspect ? (update.transcriptPointer?.kind === 'session' ? t('runs.openSession') : t('runs.openRun')) : null,
     };

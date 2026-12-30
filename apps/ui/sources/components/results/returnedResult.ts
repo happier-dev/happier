@@ -5,6 +5,9 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 
+/** Something that came back and can be looked at. A check of the whole report is a line of its own (`ResultCheckLine`). */
+export type ReturnedResultReference = Exclude<WorkerDeliverableReferenceV1, Readonly<{ kind: 'check_outcome' }>>;
+
 export type ReturnedResultPresentation = Readonly<{
     icon: IconName;
     title: string;
@@ -69,7 +72,7 @@ function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonl
 }
 
 /** What one returned thing says in the small What came back. Everything comes from the report itself: no read. */
-export function presentReturnedResult(reference: WorkerDeliverableReferenceV1): ReturnedResultPresentation {
+export function presentReturnedResult(reference: ReturnedResultReference): ReturnedResultPresentation {
     switch (reference.kind) {
         case 'artifact':
         case 'screenshot': {
@@ -95,15 +98,11 @@ export function presentReturnedResult(reference: WorkerDeliverableReferenceV1): 
         case 'preview_url':
             return { icon: 'browsers', title: readAddress(reference.url).host, fact: t('sessionWork.cameBack.kind.preview'),
                 open: t('sessionWork.cameBack.open.link'), problem: null };
-        case 'check_outcome':
-            return { icon: reference.outcome === 'passed' ? 'check-circle' : reference.outcome === 'failed' ? 'x-circle' : 'circle', 
-                title: reference.outcome === 'passed' ? t('workflows.triggers.checks.passed', { workflow: reference.name }) : reference.name,
-                fact: reference.outcome === 'passed' ? null : t(`workflows.runState.${reference.outcome}`), open: null, problem: null };
     }
 }
 
 /** A kept result named as the worker's report names it, so every place gives it the same words and mark. */
-export function readReturnedArtifactReference(artifact: DecryptedArtifact, bodyVersion?: number): WorkerDeliverableReferenceV1 {
+export function readReturnedArtifactReference(artifact: DecryptedArtifact, bodyVersion?: number): ReturnedResultReference {
     const mime = artifact.header?.mime;
     return {
         kind: 'artifact', artifactId: artifact.id,

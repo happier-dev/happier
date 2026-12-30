@@ -14,8 +14,8 @@ import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/st
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ResultPicture, type ResultPictureEntry, type ResultPictureSize } from './ResultPicture';
-import { describeResultChecks } from './ResultChecks';
-import { presentReturnedResult } from './returnedResult';
+import { describeResultChecks, ResultCheckLine } from './ResultChecks';
+import { presentReturnedResult, type ReturnedResultReference } from './returnedResult';
 
 export type WhatCameBackItem = Readonly<{
     key: string;
@@ -26,8 +26,6 @@ export type WhatCameBackItem = Readonly<{
     /** Opens it where it lives. False or a failure: it could not be opened. Absent: this place can't open anything. */
     onOpen?: () => Promise<boolean> | boolean;
 }>;
-
-const MARK_SIZE = 18;
 
 /** `sheet`: the results of one answer, on one sheet (a conversation). `cards`: things that came back by themselves (an Overview). */
 export type WhatCameBackLayout = 'sheet' | 'cards';
@@ -50,9 +48,9 @@ export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{
 }>) {
     const layout = props.layout ?? 'sheet';
     // What can be opened comes first; what was checked stands below it.
-    const checks = props.items.filter(item => item.reference.kind === 'check_outcome');
-    const results = props.items.filter(item => item.reference.kind !== 'check_outcome');
-    const row = (item: WhatCameBackItem, index: number) => {
+    const checks = props.items.flatMap(({ key, testID, reference }) => reference.kind === 'check_outcome' ? [{ key, testID, check: reference }] : []);
+    const results = props.items.flatMap(({ reference, ...item }) => reference.kind === 'check_outcome' ? [] : [{ ...item, reference }]);
+    const row = (item: ReturnedItem, index: number) => {
         const shared = { item, serverId: props.serverId, layout, pictures: props.pictures, divided: layout === 'sheet' && index > 0 };
         return item.cameBack ? <DatedResultRow key={item.key} {...shared} cameBack={item.cameBack} /> : <ReturnedResultRow key={item.key} {...shared} />;
     };
@@ -62,27 +60,14 @@ export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{
     const sheet = <ResultSheet testID={props.testID} spaced>
         {results.map(row)}
         {checks.length ? <View style={[styles.checks, results.length ? styles.divided : null]}>
-            {checks.map(item => <CheckLine key={item.key} item={item} />)}
+            {checks.map(({ key, testID, check }) => <ResultCheckLine key={key} testID={testID} check={check} />)}
         </View> : null}
     </ResultSheet>;
     return props.footer ? <View style={styles.withFooter}>{sheet}{props.footer}</View> : sheet;
 });
 
-/** What was checked: a quiet line; one that failed says so in the tone of a failure. */
-function CheckLine({ item }: Readonly<{ item: WhatCameBackItem }>) {
-    const { theme } = useUnistyles();
-    const { icon, title, fact } = presentReturnedResult(item.reference);
-    const failed = item.reference.kind === 'check_outcome' && item.reference.outcome === 'failed';
-    const color = failed ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
-    return <View testID={item.testID} style={styles.check}>
-        <View style={styles.mark}><Icon name={icon} size={15} color={color} /></View>
-        <Text variant="body" style={[styles.words, styles.fact]}>
-            {title}{fact ? <Text variant="body" emphasis={failed ? 'medium' : undefined} style={{ color }}>{` · ${fact}`}</Text> : null}
-        </Text>
-    </View>;
-}
-
-type ReturnedRowProps = Readonly<{ item: WhatCameBackItem; serverId: string | null | undefined; divided: boolean; layout: WhatCameBackLayout; pictures?: ResultPictureSize }>;
+type ReturnedItem = WhatCameBackItem & Readonly<{ reference: ReturnedResultReference }>;
+type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: WhatCameBackLayout; pictures?: ResultPictureSize }>;
 
 function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<WhatCameBackItem['cameBack']> }>) {
     const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
@@ -208,12 +193,10 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s12,
         paddingHorizontal: theme.space.s14,
     },
-    checks: { gap: theme.space.s6, paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s14 },
-    check: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+    checks: { paddingVertical: theme.space.s4, paddingHorizontal: theme.space.s14 },
     divided: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     hovered: { backgroundColor: theme.colors.surface.pressed },
     pressed: { backgroundColor: theme.colors.surface.selected },
-    mark: { width: MARK_SIZE, flexShrink: 0, alignItems: 'center' },
     words: { flex: 1, minWidth: 0 },
     title: { color: theme.colors.text.primary },
     fact: { color: theme.colors.text.secondary },

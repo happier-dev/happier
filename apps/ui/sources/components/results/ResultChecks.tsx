@@ -29,6 +29,17 @@ export function describeResultChecks(checks: readonly ReturnedCheckV1[] | undefi
         .map(check => ({ words: checkWords(check), failed: check.outcome === 'failed' }));
 }
 
+/** One check: its mark says how it ended, beside its name. One look wherever a check has a line of its own. */
+export function ResultCheckLine({ check, testID }: Readonly<{ check: ReturnedCheckV1; testID: string }>) {
+    const { theme } = useUnistyles();
+    const { name, outcome } = check;
+    const color = outcome === 'passed' ? theme.colors.state.success.textForeground : outcome === 'failed' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
+    return <View testID={testID} accessible accessibilityLabel={checkWords(check)} style={styles.check}>
+        <View style={styles.mark}><Icon name={MARKS[outcome]} size={16} color={color} /></View>
+        <Text variant="body" style={[styles.words, outcome === 'skipped' ? styles.heading : null]}>{outcome === 'skipped' ? checkWords(check) : name}</Text>
+    </View>;
+}
+
 /** What its maker checked on this version, under an opened result (lab agents-at-work, story 2 "Look at one"). */
 export const ResultChecks = React.memo(function ResultChecks(props: Readonly<{
     checks: VersionChecks | undefined;
@@ -36,7 +47,6 @@ export const ResultChecks = React.memo(function ResultChecks(props: Readonly<{
     /** The Home the result is kept at. */
     serverId: string | null;
 }>) {
-    const { theme } = useUnistyles();
     const { checks, bodyVersion: n } = props;
     const by = checks?.by;
     const agent = useSessionSelector(by?.kind === 'agent' ? by.sessionId ?? '' : '', props.serverId, session => session
@@ -44,15 +54,9 @@ export const ResultChecks = React.memo(function ResultChecks(props: Readonly<{
     if (!checks) return null;
     // Who checked is only what the document's writers say. An Agent's name is as strong as "Made by" on the same page; a person is never named, least of all the reader.
     const heading = agent ? t('sessionWork.cameBack.checks.by', { name: agent, n }) : t('sessionWork.cameBack.checks.onVersion', { n });
-    const color = { passed: theme.colors.state.success.textForeground, failed: theme.colors.state.danger.textForeground, skipped: theme.colors.text.secondary };
     return <View testID="artifact:checks" style={styles.checks}>
         <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.heading}>{heading}</Text>
-        {checks.items.map((check, index) => <View key={index} testID={`artifact:check:${index}`} accessible accessibilityLabel={checkWords(check)} style={styles.check}>
-            <View style={styles.mark}><Icon name={MARKS[check.outcome]} size={16} color={color[check.outcome]} /></View>
-            <Text variant="body" style={[styles.words, check.outcome === 'skipped' ? styles.heading : null]}>
-                {check.outcome === 'skipped' ? checkWords(check) : check.name}
-            </Text>
-        </View>)}
+        {checks.items.map((check, index) => <ResultCheckLine key={index} testID={`artifact:check:${index}`} check={check} />)}
     </View>;
 });
 

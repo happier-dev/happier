@@ -7,6 +7,7 @@ import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntim
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { WhatCameBack } from './WhatCameBack';
 
@@ -68,6 +69,15 @@ describe('WhatCameBack', () => {
         expect(words).toContain(t('sessionWork.cameBack.checks.failed', { name: 'Every link opens' }));
         expect(words).toContain(t('sessionWork.cameBack.checks.skipped', { name: 'Print version' }));
         expect(checked.findByTestId('result:fact')).toBeNull();
+
+        // A check of the whole report looks and reads like one of a single result.
+        const { ResultChecks } = await import('./ResultChecks');
+        const check = { name: 'Links', outcome: 'failed' } as const;
+        const looks = (screen: typeof checked, testID: string) => { const { testID: _id, ...props } = screen.findHostByTestId(testID)!.props; return [props.accessibilityLabel ?? props['aria-label'], screen.findByTestId(testID)!.findAllByType(Icon).map(({ props: { name, color } }) => [name, color]), screen.getTextContent(screen.findByTestId(testID)!)]; };
+        const reported = looks(await row({ kind: 'check_outcome', ...check }), 'result');
+        const opened = looks(await renderScreen(<ResultChecks checks={{ by: { kind: 'person', accountId: 'nora' }, at: 1, items: [check] }} bodyVersion={1} serverId="home" />), 'artifact:check:0');
+        expect(reported).toEqual(opened);
+        expect(reported[0]).toBe(t('sessionWork.cameBack.checks.failed', { name: 'Links' }));
 
         const unchecked = await row({ ...reference, checks: [] });
         expect(unchecked.findByTestId('result:checks')).toBeNull();
