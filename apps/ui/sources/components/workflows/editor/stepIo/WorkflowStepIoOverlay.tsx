@@ -533,9 +533,40 @@ export function WorkflowStepIoOverlay(
       </View>
     </>
   );
+  // While a Run is debugged on a phone, the header is the way back and the re-run (lab `run-debug:step:phone`).
+  const phoneRerun = props.compact && cut !== null && props.debugRerun != null;
+  const testStepDisabled = testStepBusy || sourceUnresolved || lastResults.unavailable !== null;
+  const testStep = () => {
+    if (missingResults.length > 0) {
+      setMissingResultsAsked(true);
+      return;
+    }
+    // A recorded occurrence supplies its accepted inputs even when this editor cannot attach a replay seed.
+    const sourceInputs = retainedSource
+      ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
+      : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
+    const acceptedProject = selectedSeed ? selectedDetail?.acceptedContext.workspaceTarget?.project : undefined;
+    const sourceProject = retainedSource?.sourceProject
+      ?? (acceptedProject === undefined ? undefined : projectAcceptedWorkflowRunTarget(acceptedProject));
+    props.onTestStep?.({
+      fromOccurrencePath: occurrence,
+      mockOutputs: filterWorkflowTestStepMockOutputs({
+        draft: draftStore.get(),
+        fromOccurrencePath: occurrence,
+        pins: [...pins, ...lastResults.results],
+      }),
+      ...(resultReads === 'dynamic' ? {
+        resultSelection: { draft: draftStore.get(), runIds: recentRunIds, lifetime: props.runLifetime },
+        lastResults: previousSource?.lastResults,
+      } : neededResults.length === 0 ? {} : { lastResults: lastResults.results }),
+      ...(seed === undefined ? {} : { seed }),
+      ...(sourceInputs === undefined ? {} : { sourceInputs }),
+      ...(sourceProject === undefined ? {} : { sourceProject }),
+    });
+  };
   const headerActions = (
     <>
-      {stepPosition === null ? null : (
+      {stepPosition === null || phoneRerun ? null : (
         <View style={styles.stepNav}>
           <IconButton
             iconName="caret-left"
@@ -561,43 +592,20 @@ export function WorkflowStepIoOverlay(
         </View>
       )}
       {stepPosition === null || props.compact ? null : <View style={styles.headerDivider} />}
-      {canTestStep ? (
+      {!canTestStep ? null : phoneRerun ? (
+        // The re-run needs the room its words take: beside it the test keeps its glyph.
+        <IconButton icon={<StepIoTestGlyph />} accessibilityLabel={t('workflows.run.stepIo.testStep')} tooltip={t('workflows.run.stepIo.testStep')}
+          busy={testStepBusy} disabled={testStepDisabled} onPress={testStep} testID={`${id}-test-step`} />
+      ) : (
         <ToolbarButton
           icon={<StepIoTestGlyph />}
           label={t('workflows.run.stepIo.testStep')}
           busy={testStepBusy}
-          disabled={testStepBusy || sourceUnresolved || lastResults.unavailable !== null}
-          onPress={() => {
-            if (missingResults.length > 0) {
-              setMissingResultsAsked(true);
-              return;
-            }
-            // A recorded occurrence supplies its accepted inputs even when this editor cannot attach a replay seed.
-            const sourceInputs = retainedSource
-              ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
-              : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
-            const acceptedProject = selectedSeed ? selectedDetail?.acceptedContext.workspaceTarget?.project : undefined;
-            const sourceProject = retainedSource?.sourceProject
-              ?? (acceptedProject === undefined ? undefined : projectAcceptedWorkflowRunTarget(acceptedProject));
-            props.onTestStep?.({
-              fromOccurrencePath: occurrence,
-              mockOutputs: filterWorkflowTestStepMockOutputs({
-                draft: draftStore.get(),
-                fromOccurrencePath: occurrence,
-                pins: [...pins, ...lastResults.results],
-              }),
-              ...(resultReads === 'dynamic' ? {
-                resultSelection: { draft: draftStore.get(), runIds: recentRunIds, lifetime: props.runLifetime },
-                lastResults: previousSource?.lastResults,
-              } : neededResults.length === 0 ? {} : { lastResults: lastResults.results }),
-              ...(seed === undefined ? {} : { seed }),
-              ...(sourceInputs === undefined ? {} : { sourceInputs }),
-              ...(sourceProject === undefined ? {} : { sourceProject }),
-            });
-          }}
+          disabled={testStepDisabled}
+          onPress={testStep}
           testID={`${id}-test-step`}
         />
-      ) : null}
+      )}
       {cut === null || props.debugRerun == null ? null : <WorkflowDebugRerunButton rerun={props.debugRerun} testID={`${id}-debug-rerun`} />}
       <WorkflowBlockActionsMenu blockLabel={label} actions={blockActions} testID={`${id}-actions`} />
     </>

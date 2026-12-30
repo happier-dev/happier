@@ -363,6 +363,19 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(text).toContain(describeWorkflowInvocationLifecycle('failed', { blockKind: 'step' }).label);
   });
 
+  it('says why the agent stopped, as the Run page does', async () => {
+    mockFactRef.current = {
+      id: 'inv-stop', contentRevision: 2, lifecycle: 'failed',
+      createdAt: '2026-12-09T10:00:00.000Z', updatedAt: '2026-12-09T10:01:25.100Z',
+      opened: { index: { contentRevision: 2 }, progress: { blockKind: 'step', reason: { code: 'some_new_code', runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', code: 'some_new_code', occurredAt: 100,
+      } } } },
+    };
+    const text = (await renderPane()).getTextContent();
+    expect(text).toContain('errors.agentStoppedWithError');
+    expect(text).not.toContain('some_new_code');
+  });
+
   it('names the inspected Run once when the Run choice is shown', async () => {
     const { Text } = await import('@/components/ui/text/Text');
     mockFactRef.current = {

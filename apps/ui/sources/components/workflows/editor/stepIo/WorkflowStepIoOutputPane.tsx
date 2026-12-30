@@ -7,6 +7,7 @@ import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/w
 import { resolveWorkflowDecisionModeResultContractV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { findWorkflowBlock, getWorkflowDraftBlockIndex, setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -223,7 +224,8 @@ export function WorkflowStepIoOutputPane(
   const specificReason = describeWorkflowResultContractFailure(reason?.code) ?? run.actionInputFailure ?? null;
   const knownReason = specificReason ?? (reason
     ? describeWorkflowSavedContentAuthorshipProblem(reason.code, reason.failureCause, 'step')?.message
-      ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message ?? null : null);
+      ?? describeKnownWorkflowRunFailure(reason.code, reason.message)?.message
+      ?? presentSessionRuntimeIssue(reason.runtimeIssueV1, { sessionRestart: 'unavailable' }).summary : null);
   // An occurrence that ended other than by finishing (failed, stopped, skipped, superseded) is said through its
   // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'

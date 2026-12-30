@@ -422,6 +422,25 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     expect(number()).toBe(3);
   });
 
+  it('gives a phone header to the re-run while a Run is debugged, without the step count', async () => {
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
+    const blockId = twoStepDefinition.blocks[0]!.id;
+    const render = (compact: boolean) => renderScreen(<WorkflowStepIoOverlay
+      draftStore={draftStore} blockId={blockId} initialTab="step" onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable compact={compact}
+      anchorRef={{ current: null }} renderStepTab={() => null} settings={null} runId={null} runChoices={[]} onSelectRun={vi.fn()}
+      runDefinition={null} runHistory={emptyHistory} runLifetime={null} canSeedRun={false} pinScope={null} onClose={vi.fn()} onOpenBlock={vi.fn()}
+      onTestStep={vi.fn()} debugCut={{ sourceAttemptId: 'attempt-1', fromOccurrencePath: { blockId, scope: [] } }}
+      debugRerun={{ stepNumber: '1', pending: false, onPress: vi.fn() }} testIDPrefix="wf" />);
+    const wide = await render(false);
+    expect(wide.findByTestId('wf-step-io-position')).not.toBeNull();
+    await wide.unmount();
+    const phone = await render(true);
+    expect(phone.findByTestId('wf-step-io-position')).toBeNull();
+    expect(phone.findByTestId('wf-step-io-debug-rerun')).not.toBeNull();
+    expect(phone.findByTestId('wf-step-io-test-step')?.props.accessibilityLabel).toBe('workflows.run.stepIo.testStep');
+    expect(phone.getTextContent()).not.toContain('workflows.run.stepIo.testStep');
+  });
+
   it('opens under the tool band and heads the step with its mark, its kind and its place among the numbered steps', async () => {
     const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const onOpenBlock = vi.fn();
