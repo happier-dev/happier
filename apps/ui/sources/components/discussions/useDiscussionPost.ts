@@ -34,7 +34,6 @@ export function useDiscussionPost(input: Readonly<{
     const [localId, setLocalId] = React.useState<string | null>(null);
     const [notice, setNotice] = React.useState<Readonly<{ repository: DiscussionRepository; draftKey: string; localId: string }> | null>(null);
     const dismissDefaultResponderNotice = React.useCallback(() => setNotice(null), []);
-    const clearingLocalId = React.useRef<string | null>(null);
     // One Discussion can hold several drafts (one per guest comment); a post belongs to the draft it came from.
     const draftKey = canonicalSessionDraftAddressV2(draftAddress);
     const latestSubmission = React.useRef<string | null>(null);
@@ -69,22 +68,11 @@ export function useDiscussionPost(input: Readonly<{
     const onObservedSuccessRef = React.useRef(input.onObservedSuccess);
     onObservedSuccessRef.current = input.onObservedSuccess;
     React.useEffect(() => {
-        if (!activePostLocalId || mutation?.status !== 'observed_success' || !messages.some(item => item.localId === activePostLocalId)
-            || clearingLocalId.current === activePostLocalId) return;
-        clearingLocalId.current = activePostLocalId;
-        void (async () => {
-            try {
-                await draft.clearAfterObservedSuccess(mutation.draftSubmission);
-                repository.acknowledgeObservedSuccess(activePostLocalId);
-                setLocalId(null);
-                onObservedSuccessRef.current?.();
-            } catch {
-                // Retain the accepted mutation so remount can retry draft contraction without resending.
-            } finally {
-                if (clearingLocalId.current === activePostLocalId) clearingLocalId.current = null;
-            }
-        })();
-    }, [activePostLocalId, draft, draftKey, messages, mutation, repository]);
+        if (!activePostLocalId || mutation?.status !== 'observed_success'
+            || !repository.acknowledgeObservedSuccess(activePostLocalId)) return;
+        setLocalId(null);
+        onObservedSuccessRef.current?.();
+    }, [activePostLocalId, mutation?.status, repository]);
     const dismissRefusal = React.useCallback(() => {
         if (mutation?.status !== 'failed') return;
         draft.releaseSubmittedAttempt();

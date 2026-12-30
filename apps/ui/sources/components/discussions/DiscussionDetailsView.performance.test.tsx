@@ -1133,8 +1133,10 @@ it('settles only the uploaded files when an unconfirmed Discussion send is retri
     const reopened = await renderScreen(view);
     try {
         await vi.waitFor(() => expect(attachments(reopened)).toHaveLength(2));
-        await act(async () => { await repository.retry(mutation()!.localId); });
-        await vi.waitFor(() => expect(mutation()).toMatchObject({ status: 'observed_success' }));
+        const localId = mutation()!.localId;
+        await act(async () => { await repository.retry(localId); });
+        expect(repository.readOwnPost(discussionId, localId)?.id).toBe('uploaded-message');
+        expect(mutation()).toBeUndefined();
         expect(attempts).toHaveLength(2);
         expect(attempts[1]).toEqual(attempts[0]);
         expect(attachments(reopened)).toEqual([expect.objectContaining({ label: 'next-draft.txt' })]);

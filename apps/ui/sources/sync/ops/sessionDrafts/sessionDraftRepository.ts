@@ -3702,7 +3702,9 @@ export class SessionDraftRepository {
                 return false;
             }
             if (local.baseRevision === 'absent') {
-                if (local.deleteWhenEmpty) this.deleteReplica(scope, address);
+                // An older read can return before the first save acknowledges. Keep the pending
+                // clear so that acknowledgement cannot bring back the document that save carried.
+                if (local.deleteWhenEmpty && !local.unansweredFieldIds?.length) this.deleteReplica(scope, address);
                 return local.pendingFieldMutations.length > 0 && !local.deleteWhenEmpty;
             }
             // Access-filtered absence says nothing about the saved base. Rebase pending

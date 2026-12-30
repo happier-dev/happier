@@ -19,7 +19,7 @@ import {
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { createDiscussionClient, DiscussionClientFailure, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import { DISCUSSION_HOME_REQUEST_INTERRUPTED } from '@/sync/api/discussions/discussionHttp';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionCreateInputV1 } from '@happier-dev/protocol/discussions/actions';
@@ -715,7 +715,8 @@ export function createDiscussionRepository(options: Readonly<{
         if (submission) void (async () => {
             if (!clearObservedDiscussionDraft({ ...submission, localId })) return;
             const { scope, address } = submission;
-            await saveSessionDraftsForSend({ scope });
+            // Even if the first local write fails, hand the pending clear to the draft outbox.
+            await saveSessionDraftsForSend({ scope }).catch(() => undefined);
             await flushSessionDraft({ scope, address });
         })().catch(() => undefined);
         updateMutation(localId, { ...retained, status: 'observed_success' });
@@ -1666,6 +1667,20 @@ export function createDiscussionRepository(options: Readonly<{
         const operationEpoch = captureOperation(intent.discussionId);
         if (intent.reviewedAudience !== undefined) retainReconnectAttempt(intent, false);
         recordMutation(intent, 'sending');
+        const { scope, address } = intent.draftSubmission;
+        const attempt = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt;
+        if (attempt?.kind === 'post' && attempt.localId === intent.localId) {
+            // Recover by post identity if Home accepts after this page closes.
+            const persistenceFailure = await saveSessionDraftsForSend({ scope }).then(() => null, (error: unknown) =>
+                projectActionFailureCauseV1(error, 'discussion.draft_persist'));
+            if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            if (snapshot.mutations[intent.localId]?.status !== 'sending') return { kind: 'checking' };
+            if (persistenceFailure) {
+                const failure = { kind: 'failed', errorCode: 'session_draft_unavailable', failureCause: persistenceFailure } as const;
+                recordMutation(intent, 'failed', { errorCode: failure.errorCode, failureCause: failure.failureCause, recovery: 'retry' });
+                return failure;
+            }
+        }
         const context = readMutationKeyContext(intent.discussionId);
         // The link is read when sending, so a retry follows what the link allows now.
         const { settleAttachments: _settleAttachments, reviewedAudience, onDefaultResponderUnavailable, ...input } = intent;
