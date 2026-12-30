@@ -503,7 +503,8 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                         expect.soft(refused.statusCode).toBe(403);
                         expect.soft(refused.json()).toMatchObject({ error: 'credential_scope_denied',
                             details: { reason: 'environment_not_granted' } });
-                        expect.soft(result).toMatchObject(homeRefusal(refused.json()));
+                        expect.soft(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+                            details: { actionId: DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, reason: 'environment_not_granted' } });
                         // One request reaches the Environment owner even when the child is out of scope.
                         expect.soft(listAttempts.splice(0)).toEqual([[foreign.id]]);
                         expect(collectorMints).toBe(0);
