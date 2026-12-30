@@ -64,6 +64,7 @@ import {
 
 import { readHostedDeploymentVersionOccurrenceKind } from './deploymentVersionCloseOccurrence';
 import { automationRunItemSelect } from "./automationPersistenceSelect";
+import { isCanonicalScheduleKind } from "./automationSchedulingService";
 import {
     automationActionTriggerConfigurationSelect,
     type AutomationActionTriggerColumns,
@@ -1537,7 +1538,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
     // Run now identifies the saved Automation. Its schedules supply a zone when they agree.
     const manualScheduleZones = new Map<string, string | null>();
     for (const { automationId, scheduleKind, timezone } of savedSchedules) {
-        if (scheduleKind === null) continue;
+        if (!isCanonicalScheduleKind(scheduleKind)) continue;
         const zone = resolveAutomationScheduleOccurrenceTimezone(scheduleKind, timezone);
         const previous = manualScheduleZones.get(automationId);
         manualScheduleZones.set(automationId, previous === undefined || previous === zone ? zone : null);
