@@ -14,7 +14,7 @@ import type { AcpPermissionCallContext, AcpPermissionCausalAuthority } from '@/a
 import type { ExecutionRunPermissionInteractionMode, ExecutionRunPermissionInteractionRequestKind } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import { resolveHappierActionInvocation, resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import type { PermissionMode } from '@/api/types';
-import { MCP_WATCH_TOOL_NAME } from '@/mcp/resources/watchSubscriptions';
+import { MCP_WATCH_TOOL_NAME } from '@/mcp/resources/watchToolName';
 import { isManagedMcpTransportTool, isMcpToolOutsideCatalog, resolveMcpToolIdentity, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 
 import { applyAllowedToolsToAllowlist } from '../applyPermissionAllowlistUpdates';

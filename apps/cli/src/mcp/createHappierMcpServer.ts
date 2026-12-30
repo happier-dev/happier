@@ -54,7 +54,8 @@ import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } fr
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { SESSION_MCP_ACCOUNT_CAPABILITY, SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_GUEST_TURN_CAPABILITY } from '@/mcp/runtime/sessionMcpLocalContext';
 import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { createMcpWatchObservation, MCP_WATCH_TOOL_NAME, type McpWatchSession } from '@/mcp/resources/watchSubscriptions';
+import { createMcpWatchObservation, type McpWatchSession } from '@/mcp/resources/watchSubscriptions';
+import { MCP_WATCH_TOOL_NAME } from '@/mcp/resources/watchToolName';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import {

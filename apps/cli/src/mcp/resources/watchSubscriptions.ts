@@ -6,6 +6,8 @@ import type { createActionToolExecutorBridge } from '@/agent/tools/happierTools/
 import { registerMcpSubscriptionSource } from '@/mcp/sdk/protocolBoundary';
 import { toMcpToolInputSchema } from '@/mcp/server/toolSchemas';
 
+import { MCP_WATCH_TOOL_NAME } from './watchToolName';
+
 export type McpWatchOptions = Readonly<{
   server: McpServer;
   execute: ReturnType<typeof createActionToolExecutorBridge>['executeActionByToolName'];
@@ -16,7 +18,6 @@ export type McpWatchOptions = Readonly<{
   supportsSubscriptions?: boolean;
   subscribeToolsChanged?: (listener: () => Promise<void>) => () => void;
 }>;
-export const MCP_WATCH_TOOL_NAME = 'watch';
 const PREFIX = 'happier://watch/';
 type Snapshot = Readonly<{ target: WaitActionInputV1['target']; condition: WaitActionInputV1['condition']; snapshot: unknown }>;
 type Observation = Readonly<{ controller: AbortController; baseline: Promise<Snapshot>; done: Promise<void> }>;
