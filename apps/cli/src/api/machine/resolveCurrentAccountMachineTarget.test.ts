@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 const boundaries = vi.hoisted(() => ({ axiosGet: vi.fn(), axiosPost: vi.fn() }));
 
@@ -10,10 +11,6 @@ vi.mock('@/api/clientCompatibility/cliClientCompatibility', () => ({
   buildCurrentAccountStoredContentCompatibilityHttpHeaders: () => ({
     'X-Happier-Account-Content': 'current',
   }),
-}));
-vi.mock('@/api/client/serverHttpBaseUrl', () => ({
-  normalizeServerHttpBaseUrl: (serverUrl: string) => serverUrl.replace(/\/+$/, ''),
-  resolveServerHttpBaseUrl: () => 'https://api.example.test',
 }));
 
 import { listCurrentAccountAdministrationMachines, listCurrentAccountMachines, resolveCurrentAccountMachineTarget } from './resolveCurrentAccountMachineTarget';
@@ -36,7 +33,10 @@ function currentMachine(id: string, host?: string) {
   };
 }
 
+let releaseHome: () => void;
+afterEach(() => releaseHome());
 beforeEach(() => {
+  releaseHome = publishServerHttpRuntimeOrigin('https://api.example.test', 'https');
   boundaries.axiosGet.mockReset();
   boundaries.axiosPost.mockReset();
 });

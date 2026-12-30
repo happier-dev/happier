@@ -1,5 +1,6 @@
 import axios from 'axios';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishServerHttpRuntimeOrigin } from './serverHttpBaseUrl';
 
 import {
   ConnectedAccountAttemptTransactionApiError,
@@ -15,9 +16,6 @@ vi.mock('axios', async importOriginal => {
     delete: vi.fn(),
   }) };
 });
-vi.mock('./serverHttpBaseUrl', () => ({
-  resolveServerHttpBaseUrl: () => 'https://server.example',
-}));
 vi.mock('./connectedServicesServerApiTimeout', () => ({
   resolveConnectedServicesServerApiTimeoutMs: () => 1_000,
 }));
@@ -25,7 +23,10 @@ vi.mock('./connectedServicesServerApiTimeout', () => ({
 describe('Connected Account attempt transaction API', () => {
   const scope = { machineId: 'machine-1', service: { pluginId: 'plugin', localId: 'service' },
     modeId: 'oauth', intent: 'connect' as const, phase: 'starting' as const, createdAtMs: 1 };
+  let releaseHome: () => void;
+  afterEach(() => releaseHome());
   beforeEach(() => {
+    releaseHome = publishServerHttpRuntimeOrigin('https://server.example', 'https');
     vi.mocked(axios.get).mockReset();
     vi.mocked(axios.patch).mockReset();
     vi.mocked(axios.post).mockReset();

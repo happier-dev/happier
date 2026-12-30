@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { publishServerHttpRuntimeOrigin } from "./serverHttpBaseUrl";
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from "@/api/clientCompatibility/cliClientCompatibility";
 import { runTracedExternalActionStage } from "@/daemon/externalActions/externalActionPhase";
@@ -32,9 +33,6 @@ import {
 
 const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
-vi.mock("./serverHttpBaseUrl", () => ({
-    resolveServerHttpBaseUrl: () => "https://server.example",
-}));
 vi.mock("./connectedServicesServerApiTimeout", () => ({
     resolveConnectedServicesServerApiTimeoutMs: () => 1_000,
 }));
@@ -143,7 +141,9 @@ describe("qualified Connected Account V4 API", () => {
             await expect(request).rejects.toMatchObject({ code: 'connected_account_v4_contract_violation' });
         });
     let originalAdapter: typeof axios.defaults.adapter;
+    let releaseHome: () => void;
     beforeEach(() => {
+        releaseHome = publishServerHttpRuntimeOrigin("https://server.example", "https");
         getResponse.mockReset();
         patchResponse.mockReset();
         postResponse.mockReset();
@@ -181,6 +181,7 @@ describe("qualified Connected Account V4 API", () => {
         };
     });
     afterEach(() => {
+        releaseHome();
         axios.defaults.adapter = originalAdapter;
     });
 

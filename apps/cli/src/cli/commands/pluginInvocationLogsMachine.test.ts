@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 import {
   createRpcCallError,
@@ -14,9 +15,6 @@ const boundaries = vi.hoisted(() => ({
   resolveCurrentAccountMachineTarget: vi.fn(),
 }));
 
-vi.mock('@/api/client/serverHttpBaseUrl', () => ({
-  resolveServerHttpBaseUrl: () => 'https://api.example.test',
-}));
 
 vi.mock('@/api/machine/resolveCurrentAccountMachineTarget', () => ({
   resolveCurrentAccountMachineTarget: boundaries.resolveCurrentAccountMachineTarget,
@@ -47,7 +45,10 @@ const target = {
   machineLabel: 'build-host',
 } as const;
 
+let releaseHome: () => void;
+afterEach(() => releaseHome());
 beforeEach(() => {
+  releaseHome = publishServerHttpRuntimeOrigin('https://api.example.test', 'https');
   boundaries.readStoredCredentials.mockReset();
   boundaries.fetchServerFeaturesSnapshot.mockReset();
   boundaries.callMachineRpc.mockReset();
