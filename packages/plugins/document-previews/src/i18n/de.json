@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Jemand hat diese Datei geändert.",
   "plugins.documentPreviews.typing.changedBy": "{name} hat diese Datei geändert.",
   "plugins.documentPreviews.typing.kept": "Was du eingegeben hast, ist noch da.",
+  "plugins.documentPreviews.typing.notKept": "Was du zuletzt eingegeben hast, geht beim Schließen dieser Seite verloren.",
   "plugins.documentPreviews.typing.whichOne": "{name}: Was stimmt?",
   "plugins.documentPreviews.typing.whichMany": "{count} Stellen, an denen du etwas eingegeben hast: Was stimmt?",
   "plugins.documentPreviews.typing.youTyped": "Das hast du eingegeben",

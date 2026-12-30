@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Qualcuno ha modificato questo file.",
   "plugins.documentPreviews.typing.changedBy": "{name} ha modificato questo file.",
   "plugins.documentPreviews.typing.kept": "Ciò che hai scritto è conservato.",
+  "plugins.documentPreviews.typing.notKept": "L'ultima cosa che hai scritto andrà persa quando chiudi questa pagina.",
   "plugins.documentPreviews.typing.whichOne": "{name}: qual è quello giusto?",
   "plugins.documentPreviews.typing.whichMany": "Hai scritto in {count} punti: che cosa è giusto?",
   "plugins.documentPreviews.typing.youTyped": "Hai scritto questo",

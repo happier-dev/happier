@@ -168,6 +168,30 @@ it.each([undefined, 'Sam'])('publishes the Office typing journey and reopens the
     expect(reopened.element<HTMLInputElement>('office-typing-field')?.value).toBe('24');
 });
 
+it('says so where somebody types when the device has no room for the newest words, also after a refused save', async () => {
+    const lost = 'What you typed last is lost when you close this page.';
+    const file = fileFixture();
+    let room = true;
+    const page = await file.open({ deviceState: async () => room ? { status: 'ready', value: null } : { status: 'unavailable', reason: 'storage_unavailable' } });
+    await page.press('office-edit');
+    await file.select();
+    await page.type('19');
+    await act(async () => { await new Promise(done => setTimeout(done, 500)); });
+    expect(page.element('office-page')?.textContent).not.toContain(lost);
+
+    room = false;
+    await page.type('190');
+    await vi.waitFor(() => expect(page.element('office-typing-hint')?.textContent).toBe(lost));
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'unavailable' });
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(page.element('office-typing-refused')?.textContent).toContain(lost));
+    expect(page.element('office-typing-refused')?.textContent).not.toContain('What you typed is kept.');
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'changed' });
+    await page.press('office-typing-try-again');
+    await vi.waitFor(() => expect(page.element('office-typing-changed')?.textContent).toContain(lost));
+});
+
 it("opens the pointed place for typing from a phone's bar", async () => {
     const file = fileFixture();
     const page = await file.open({ setHead: async () => {}, onHeadPress: async () => ({ dispose() {} }) });

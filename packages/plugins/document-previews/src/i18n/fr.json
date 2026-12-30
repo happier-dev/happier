@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Quelqu’un a modifié ce fichier.",
   "plugins.documentPreviews.typing.changedBy": "{name} a modifié ce fichier.",
   "plugins.documentPreviews.typing.kept": "Ce que vous avez saisi est conservé.",
+  "plugins.documentPreviews.typing.notKept": "Votre dernière saisie sera perdue à la fermeture de cette page.",
   "plugins.documentPreviews.typing.whichOne": "{name} : quelle est la bonne valeur ?",
   "plugins.documentPreviews.typing.whichMany": "Vous avez saisi à {count} endroits : que faut-il garder ?",
   "plugins.documentPreviews.typing.youTyped": "Ce que vous avez saisi",

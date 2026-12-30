@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Algú ha canviat aquest fitxer.",
   "plugins.documentPreviews.typing.changedBy": "{name} ha canviat aquest fitxer.",
   "plugins.documentPreviews.typing.kept": "El que has escrit es conserva.",
+  "plugins.documentPreviews.typing.notKept": "El que has escrit darrerament es perdrà quan tanquis aquesta pàgina.",
   "plugins.documentPreviews.typing.whichOne": "{name}: quin és el correcte?",
   "plugins.documentPreviews.typing.whichMany": "Has escrit en {count} llocs: què és correcte?",
   "plugins.documentPreviews.typing.youTyped": "El que has escrit",

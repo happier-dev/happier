@@ -122,6 +122,7 @@ function useHint(state: OfficeTypingState, narrow: boolean): { text: ReactNode; 
     if (!editable.ok) return { text: copy(why[editable.reason]) };
     const broken = state.following.filter(item => item.broken);
     if (broken.length > 0) return { text: copy(broken.some(item => item.total) ? 'typing.breaksTotal' : 'typing.breaks'), need: true };
+    if (state.onlyHere && state.drafts.length > 0) return { text: copy('typing.notKept'), need: true };
     const total = state.following.find(item => item.total);
     if (!total) return null;
     const [before, after] = copy('typing.totalBecomes', { value: '\n' }).split('\n');
@@ -134,7 +135,7 @@ export function OfficeTypingNotice({ state }: Readonly<{ state: OfficeTypingStat
     if (state?.phase.kind !== 'changed') return null;
     return <p className="office-typing-notice" data-testid="office-typing-changed" role="status">
         <OfficeGlyph name="people" size={17} color="var(--o-need)" />
-        <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {state.onlyHere ? null : copy('typing.kept')}</span>
+        <span><b>{state.phase.by ? copy('typing.changedBy', { name: state.phase.by }) : copy('typing.changed')}</b> {copy(state.onlyHere ? 'typing.notKept' : 'typing.kept')}</span>
     </p>;
 }
 
@@ -166,7 +167,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     }
     if (phase.kind === 'refused') {
         const waiting = phase.result.status === 'refused' && phase.result.approvalArtifactId !== undefined;
-        return <Card kind="refused" small={state.onlyHere ? undefined : copy('typing.kept')}
+        return <Card kind="refused" small={copy(state.onlyHere ? 'typing.notKept' : 'typing.kept')}
             line={copy(waiting ? 'typing.waiting' : phase.result.status === 'unavailable' ? 'typing.unreachable' : 'typing.notSaved')}>
             {state.noCopy ? null : saveCopy}
             {waiting ? null : <Button testID="office-typing-try-again" title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />}

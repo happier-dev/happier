@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Кто-то изменил этот файл.",
   "plugins.documentPreviews.typing.changedBy": "Файл изменён: {name}.",
   "plugins.documentPreviews.typing.kept": "Введённое вами не потеряно.",
+  "plugins.documentPreviews.typing.notKept": "Последнее введённое пропадёт, когда вы закроете эту страницу.",
   "plugins.documentPreviews.typing.whichOne": "{name}: что верно?",
   "plugins.documentPreviews.typing.whichMany": "Мест, где вы вводили текст: {count}. Что верно?",
   "plugins.documentPreviews.typing.youTyped": "Вы ввели это",

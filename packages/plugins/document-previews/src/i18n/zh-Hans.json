@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "有人更改了此文件。",
   "plugins.documentPreviews.typing.changedBy": "{name} 更改了此文件。",
   "plugins.documentPreviews.typing.kept": "你输入的内容已保留。",
+  "plugins.documentPreviews.typing.notKept": "关闭此页面后，你最后输入的内容将会丢失。",
   "plugins.documentPreviews.typing.whichOne": "{name}：哪个正确？",
   "plugins.documentPreviews.typing.whichMany": "你输入了 {count} 处：哪个正确？",
   "plugins.documentPreviews.typing.youTyped": "你输入的内容",

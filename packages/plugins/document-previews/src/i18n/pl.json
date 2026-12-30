@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Ktoś zmienił ten plik.",
   "plugins.documentPreviews.typing.changedBy": "Plik zmieniony przez: {name}.",
   "plugins.documentPreviews.typing.kept": "Wpisany tekst został zachowany.",
+  "plugins.documentPreviews.typing.notKept": "Ostatnio wpisany tekst przepadnie po zamknięciu tej strony.",
   "plugins.documentPreviews.typing.whichOne": "{name}: co jest poprawne?",
   "plugins.documentPreviews.typing.whichMany": "Miejsca z Twoim tekstem: {count}. Co jest poprawne?",
   "plugins.documentPreviews.typing.youTyped": "Twój tekst",

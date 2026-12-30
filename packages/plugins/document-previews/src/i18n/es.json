@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Alguien cambió este archivo.",
   "plugins.documentPreviews.typing.changedBy": "{name} cambió este archivo.",
   "plugins.documentPreviews.typing.kept": "Lo que escribiste se conserva.",
+  "plugins.documentPreviews.typing.notKept": "Lo último que escribiste se perderá al cerrar esta página.",
   "plugins.documentPreviews.typing.whichOne": "{name}: ¿cuál es el correcto?",
   "plugins.documentPreviews.typing.whichMany": "Escribiste en {count} sitios: ¿qué es lo correcto?",
   "plugins.documentPreviews.typing.youTyped": "Lo que escribiste",

@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "ほかの人がこのファイルを変更しました。",
   "plugins.documentPreviews.typing.changedBy": "{name}さんがこのファイルを変更しました。",
   "plugins.documentPreviews.typing.kept": "入力した内容は残っています。",
+  "plugins.documentPreviews.typing.notKept": "最後に入力した内容は、このページを閉じると失われます。",
   "plugins.documentPreviews.typing.whichOne": "{name}：どちらが正しいですか？",
   "plugins.documentPreviews.typing.whichMany": "入力した {count} か所：どちらが正しいですか？",
   "plugins.documentPreviews.typing.youTyped": "あなたが入力した内容",

@@ -103,6 +103,7 @@
   "plugins.documentPreviews.typing.changed": "Alguém alterou este arquivo.",
   "plugins.documentPreviews.typing.changedBy": "{name} alterou este arquivo.",
   "plugins.documentPreviews.typing.kept": "O que você digitou foi mantido.",
+  "plugins.documentPreviews.typing.notKept": "O que você digitou por último será perdido ao fechar esta página.",
   "plugins.documentPreviews.typing.whichOne": "{name}: qual está certo?",
   "plugins.documentPreviews.typing.whichMany": "Você digitou em {count} lugares: o que está certo?",
   "plugins.documentPreviews.typing.youTyped": "O que você digitou",
