@@ -1261,8 +1261,6 @@ export function TriageEditTaskScope(props: Readonly<{
     && triageDetailKindHasTabsV1(kind?.detailTabs);
   const write = useTriageTaskCommit(props.onApplied, { entryRef: props.row.entryRef,
     sourceInstanceId: selected?.sourceInstanceId ?? '' }, props.linkedSessionIds);
-  /** The yes that landed: the page says "You accepted it.", so the write needs no line of its own. */
-  const [acceptedWrite, setAcceptedWrite] = React.useState<typeof write.result>(null);
   const [accessWarning, setAccessWarning] = React.useState<{
     result: typeof write.result;
     message: string;
@@ -1518,7 +1516,9 @@ export function TriageEditTaskScope(props: Readonly<{
     disabled={disabled} presentation="pills" leading={status} trailing={trailing}
     accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
   const noticeAtBlockers = saidAtBlockers && blockers !== null;
-  const writeSaid = acceptedWrite !== null && write.result === acceptedWrite ? null : write.result;
+  // A Happier Task has no other source: its new status, field or "You accepted it." already says that it is saved.
+  const linkOpen = write.sessionLink === 'failed' || write.sessionLink === 'unknown';
+  const writeSaid = happierTask && write.result?.kind === 'applied' && !linkOpen ? null : write.result;
   const showAccessWarning = accessWarning !== null && accessWarning.result === write.result;
   const notice = <>
     {write.createdTaskNotAsked === null ? null : <Stack gap="small">
@@ -1526,7 +1526,7 @@ export function TriageEditTaskScope(props: Readonly<{
         'The task is saved, but {name} couldn’t be given access, so they weren’t asked.', { name: write.createdTaskNotAsked })} />
       <TaskWriteFailureDetails result={write.createdTaskShareFailure} />
     </Stack>}
-    {write.createdTaskNotAsked !== null && write.sessionLink !== 'failed' && write.sessionLink !== 'unknown' ? null :
+    {write.createdTaskNotAsked !== null && !linkOpen ? null :
       <TaskWriteNotice result={writeSaid} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure}
         checking={write.checking} onCheckAgain={write.checkAgain}
         context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress, transitionObserved: transitionRead !== null }}
@@ -1534,7 +1534,7 @@ export function TriageEditTaskScope(props: Readonly<{
     {showAccessWarning
       ? <Banner tone="warning" title={accessWarning.message} testID="triage-task-access-refused" /> : null}
   </>;
-  const hasNotice = showAccessWarning || writeSaid !== null;
+  const hasNotice = showAccessWarning || write.createdTaskNotAsked !== null || writeSaid !== null;
   const controls = editing || (workflow.form === null && !readFailed && (!hasNotice || noticeAtBlockers)) ? null : <Stack gap="medium">
     {workflow.form}
     {valuesNotice}
@@ -1599,11 +1599,10 @@ export function TriageEditTaskScope(props: Readonly<{
   const hasReviewStep = acceptance === undefined || acceptance.asked === true || acceptance.mergeOnly === true || acceptance.by !== undefined;
   const completeTransition = readyForReview && hasReviewStep ? transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0) : undefined;
-  const onAccepted = (result: NonNullable<typeof acceptedWrite>) => { setAcceptedWrite(result); props.onAccepted?.(); };
   const completeController = completeTransition === undefined ? null
     : acceptance?.asked !== true ? workflow.control(completeTransition,
-      // Inside a job this step is an Accept too; on its own the Task is only ticked off, and the write says so itself.
-      result => { if (props.parentNamed) onAccepted(result); }) : {
+      // Inside a job this step is an Accept too; on its own the Task is only ticked off, and its status says so.
+      () => { if (props.parentNamed) props.onAccepted?.(); }) : {
       // The yes is for the edition on screen, so it names it; the same transition write carries it.
       prepare: () => {
         setChangedSincePress(false);
@@ -1615,7 +1614,7 @@ export function TriageEditTaskScope(props: Readonly<{
       },
       onSettled: (execution: PluginUiActionControlExecution) => {
         const result = write.settle(execution) ?? null;
-        if (result?.kind === 'applied') onAccepted(result);
+        if (result?.kind === 'applied') props.onAccepted?.();
         if (!isTaskVersionConflict(result)) return;
         // Nothing was accepted: show what is there now, and let the person say yes to that.
         setChangedSincePress(true);

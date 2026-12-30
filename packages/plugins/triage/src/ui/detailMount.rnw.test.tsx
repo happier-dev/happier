@@ -5427,6 +5427,8 @@ it('still says who did a Task and leads to that chat after it was marked as done
         await expect(page.findByRole('button', { name: 'Open Pi work' })).resolves.toBeDefined();
         await expect(page.queryByRole('button', { name: 'Start a Session' })).resolves.toBeUndefined();
         expect(document.querySelector('[data-testid="triage-session-card-session"]')).not.toBeNull();
+        // The status says it; a Happier Task has no other source it could have been saved at.
+        expect(document.body.textContent).not.toContain('Saved at the source');
     } finally { await graph.kit.dispose(); }
 });
 
