@@ -460,6 +460,11 @@ export {
   type ActionSurfaceSettingsState,
 } from './actionSurfaceAvailability.js';
 
+export {
+  readPullRequestDeploymentEvidenceV1,
+  type PullRequestDeploymentEvidenceInputV1,
+  type PullRequestDeploymentEvidenceV1,
+} from './executor/taskLinkedEvidence.js';
 export { resolveActionSessionListAccessFailure } from './executor/sessionListAccess.js';
 export {
   classifyApprovalExecutionOriginCurrentness,

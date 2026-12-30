@@ -1065,7 +1065,7 @@ describe('Internal Task Action revisions', () => {
     } })).resolves.toMatchObject({ status: 'applied' });
     handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
     handoff.deployment = { ...deployTo, deploymentId: 'deploy-b', state: 'succeeded', sha: deploymentSha };
-    handoff.readCommitRange = async ({ sessionId, baseOid, headOid }) =>
+    handoff.compareCommit = async ({ sessionId, baseOid, headOid }) =>
       sessionId === handoff.attempt.sessionId && baseOid === handoff.sha && headOid === deploymentSha ? 'forward' : undefined;
 
     await expect(handoff.transition(2, 'completed', { kind: 'deployment', deploymentId: 'deploy-b', comparison: 'clean' }))
@@ -1145,8 +1145,8 @@ function linkedTaskFixture(blockedBy?: string[]) {
   const evidence = {
     pr: { ...prRef, state: 'open', headBranch: 'worker/fix' } as { url: string; state: 'open' | 'merged'; headBranch: string; headSha?: string; mergeCommitSha?: string },
     prAvailable: true,
-    readCommitRange: async (_input: { sessionId: string; baseOid: string; headOid: string }):
-      Promise<'forward' | 'diverged' | undefined> => undefined,
+    compareCommit: async ({ baseOid, headOid }: { sessionId: string; baseOid: string; headOid: string }):
+      Promise<'equal' | 'forward' | 'diverged' | undefined> => baseOid === headOid ? 'equal' : undefined,
     deployment: null as null | {
       deploymentId: string;
       environmentId: string;
@@ -1181,7 +1181,7 @@ function linkedTaskFixture(blockedBy?: string[]) {
     attempt, prRef, sha: '9'.repeat(40), current: () => ({ version, todo }),
     transition(expectedVersion: number, state: string | undefined, claim: unknown, claimant = attempt) {
       const linkedEvidence = { readPullRequest: async ({ sessionId }: { sessionId: string }) => evidence.prAvailable && sessionId === attempt.sessionId ? evidence.pr : null,
-        readDeployment, readCommitRange: evidence.readCommitRange };
+        readDeployment, compareCommit: evidence.compareCommit };
       const invocation = { scope: { serverId: 'home', accountId: 'account' }, port,
         requireCurrent() {}, createId: () => 'task', claimant, linkedEvidence };
       return executeInternalTaskAction({ ...invocation, actionId: 'tasks.internal.transition', input: { taskId: 'task', expectedVersion, state, claim } });

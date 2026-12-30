@@ -20,6 +20,10 @@ import { z } from 'zod';
 import nacl from 'tweetnacl';
 
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { readPullRequestDeploymentEvidenceV1 } from '@happier-dev/protocol/actions';
+import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { PLUGIN_MANIFEST as githubManifest } from '../../../../packages/plugins/scm-github/src/manifest';
 import { ActionDefinitionIdV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -83,6 +87,12 @@ import { readEnvironmentSecretBindingPreparationForHost, readEnvironmentSecretLa
 import { createOwnServerDeploymentRuntimeForHost, type OwnServerSecretLaunchAdmissionRequest } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { mutateQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
+import { refreshActiveAccountSettingsFromServer } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -2563,7 +2573,9 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const isPreparationCallerCurrent: NonNullable<Parameters<typeof createS0DeploymentDaemonIngress>[0]['isSessionCallerCurrent']> =
                 async ({ caller, signal }) => !signal?.aborted && preparationSessionId === caller.sessionId;
             let machineServices: ReturnType<typeof createMachineServicesRuntime> | undefined;
+            let readInstalledIsolation: NonNullable<Parameters<typeof createS0DeploymentDaemonIngress>[0]['readAgentIsolation']> = () => undefined;
             const daemon = await createS0DeploymentDaemonIngress({ home, createDeploymentActionDeps, nativeBoundary: enrollment.native,
+                readAgentIsolation: () => readInstalledIsolation(),
                 resolveDeploymentRequesterIdentity: sourceRequesterForHome(home),
                 isSessionCallerCurrent: isPreparationCallerCurrent,
                 resolveRequesterSessionBootstrap: async (sessionId, attribution) => {
@@ -2577,14 +2589,27 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     return custody ? { ...custody, release: async () => {} } : null;
                 },
                 projectManagedServices: mounted.registry.projectManagedServices,
-                configureRpc: (_rpc, { readMetadata, captureMetadataPort }) => {
+                configureRpc: (rpc, { readMetadata, captureMetadataPort, readIsolation }) => {
+                    readInstalledIsolation = () => readIsolation() ?? undefined;
                     const runtime = createMachineServicesRuntime({
                         target: { serverId: home.serverId, machineId: home.machineId },
                         readMetadata, captureMetadataPort,
                     });
                     machineServices = runtime;
                     cleanup.push(() => runtime.dispose());
-                    return [];
+                    const filesystem = createFilesystemEffectAdmission({
+                        readAgentIsolation: readInstalledIsolation,
+                        resolveHomeServerIdentityId: async () => home.serverId,
+                        resolveHostIdentity: async () => ({ machineId: home.machineId, installationId: home.installationId,
+                            custodianAccountId: home.accountId }),
+                    });
+                    registerScmHandlers(rpc, repositoryPath, {
+                        machineId: home.machineId,
+                        selectWorkspaceSource: filesystem.selectWorkspaceSource,
+                        admitWorkspaceSource: filesystem.rpc,
+                        resolveRequester: filesystem.resolveRpcRequester,
+                    });
+                    return [RPC_METHODS.SCM_PULL_REQUEST_GET, RPC_METHODS.SCM_LOG_LIST];
                 },
                 machineServiceAction: request => {
                     if (!machineServices) throw new Error('Expected the installed Machine services runtime');
@@ -3194,10 +3219,74 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 changeNativeHealth: (service, health) => s0Docker.changeNativeHealth(service, health),
                 investigate: investigateHealthNotice });
             // P40/P41: restore/deploy B → rollback retained A; never rewrite A.
+            const prTitle = 'Add staging release';
+            const prHead = git('commit-tree', 'HEAD^{tree}', '-p', commitA, '-m', prTitle);
+            git('commit', '--quiet', '--allow-empty', '-m', `Squash merge: ${prTitle}`);
+            const prMergeCommit = git('rev-parse', 'HEAD');
             const s0ImagesB: typeof s0ImagesA = [await s0Docker.registerImage('web', 'B', webImageData), s0ImagesA[1]];
             await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesB, true));
             git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'B');
             const commitB = git('rev-parse', 'HEAD');
+            const descriptor = githubManifest.contributes.connectedAccountDescriptors?.[0];
+            const hosting = githubManifest.contributes.scmHostingProviders?.[0];
+            if (!descriptor || !hosting) throw new Error('Expected the bundled GitHub contributions');
+            const authentication = deriveScmHostingProviderConnectedAccountPurposeAuthorization({ pluginId: githubManifest.id, definition: hosting });
+            if (!authentication) throw new Error('Expected the SCM authentication purpose');
+            const forgeAccount = { service: { pluginId: githubManifest.id, localId: descriptor.id }, accountId: randomUUID() };
+            const forgeToken = `github-deployment-evidence-${randomUUID()}`;
+            await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+                const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: home.baseUrl });
+                if (storage.mode !== 'e2ee' || !storage.material) throw new Error('Expected Account credential material');
+                await mutateQualifiedConnectedAccountCredentialV4({ token: home.token, mutation: {
+                    ref: forgeAccount,
+                    authenticationModeId: PluginConnectedAccountAuthenticationV2Schema.parse(descriptor.authentication).defaultModeId,
+                    expectedCredentialRevision: null,
+                    content: sealQualifiedConnectedAccountContentEnvelope({ writePolicy: storage.admittedWritePolicy,
+                        kind: 'credential', accountMode: 'e2ee', material: storage.material,
+                        payload: { v: 1, values: { token: forgeToken } },
+                        randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }),
+                    metadata: { displayName: 'Deployment evidence GitHub', scopes: [],
+                        providerIdentity: { accountId: 's0', email: null, organizationId: null } },
+                } });
+                await refreshActiveAccountSettingsFromServer({ credentials });
+                await connectedAccounts.store.update(current => ({ ...current, bindings: [...current.bindings,
+                    { purpose: authentication.purpose, target: { kind: 'account', account: forgeAccount } }],
+                }));
+            });
+            const prUrl = 'https://github.com/s0/app/pull/17';
+            const nativeFetch = globalThis.fetch;
+            const fetchForge = async (request: RequestInfo | URL, init?: RequestInit) => {
+                const url = new URL(request instanceof Request ? request.url : String(request));
+                if (url.origin !== 'https://api.github.com') return nativeFetch(request, init);
+                const method = init?.method ?? 'GET';
+                const headers = new Headers(init?.headers ?? (request instanceof Request ? request.headers : undefined));
+                expect(headers.get('authorization') === `Bearer ${forgeToken}`).toBe(true);
+                if (method === 'GET' && url.pathname === '/repos/s0/app/pulls/17') {
+                    return Response.json({ number: 17, title: prTitle, html_url: prUrl, state: 'closed',
+                        merged: true, merge_commit_sha: prMergeCommit,
+                        base: { ref: 'main', sha: commitA }, head: { ref: 'staging-release', sha: prHead },
+                    });
+                }
+                throw new Error(`Unexpected deployment evidence forge request: ${method} ${url.pathname}`);
+            };
+            const scmExecutor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
+                serverId: home.serverId, serverIdentityId: home.serverId, serverApiUrl: home.baseUrl });
+            const readPullRequestDeployment = async () => {
+                const forgeTransport = stubUndiciFetch(fetchForge);
+                const globalFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(fetchForge);
+                try {
+                    return await readPullRequestDeploymentEvidenceV1((id, args, sourceSessionId) => {
+                        const context = { authority: 'present_user' as const, serverId: home.serverId, actionRequestId: randomUUID() };
+                        if (!sourceSessionId) return executor.execute(id, args, { ...context, surface: 'cli' });
+                        return scmExecutor.execute(id, args, { ...context, surface: 'cli',
+                            defaultSessionId: sourceSessionId, externalActionTarget: { kind: 'session', sessionId: sourceSessionId } });
+                    }, { serverId: home.serverId, environmentId: environment.environmentId, projectSourceId: source.source.id,
+                        sessionId: preparationSession.id, prRef: { url: prUrl } });
+                } finally {
+                    globalFetch.mockRestore();
+                    forgeTransport.mockReset();
+                }
+            };
             const readEnvironment = async () => {
                 const result = await invoke('deployments.environments.get', { serverId: home.serverId,
                     environmentId: environment.environmentId });
@@ -3252,6 +3341,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!receiptB.ok) throw new Error(`Deployment B admission refused: ${receiptB.error}`);
             const deployedReceiptB = await readReceipt(receiptB.deploymentId);
             expect(deployedReceiptB.content.sourceIntent).toMatchObject({ sha: commitB });
+            await expect(readPullRequestDeployment()).resolves.toMatchObject({ kind: 'deployed', receipt: { id: receiptB.deploymentId },
+                commitSha: commitB, comparedCommitSha: prMergeCommit, relation: 'later', comparedCommitKind: 'merge' });
             const facts = 'domainUrlFacts' in deployedReceiptB.content ? deployedReceiptB.content.domainUrlFacts : undefined;
             expect(facts?.domains.find(domain => domain.domainId === journeyDomainId)?.url).toBe(liveUrl);
             expect((await s0Docker.readRuntimeEnvironment('web')).S0_DOMAIN_URL).toBe(liveUrl);
@@ -3293,6 +3384,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             expect(final.environment.id).toBe(environment.environmentId);
             expect(final.environment.projectSourceId).toBe(source.source.id);
             expect(final.target.activeDeploymentId).toBe(rollback.deploymentId);
+            await expect(readPullRequestDeployment()).resolves.toMatchObject({ kind: 'not_deployed' });
             assertP42RuntimeSecretHop({ environmentId: environment.environmentId, serviceId: `${environment.environmentId}/web`,
                 ref: p42Ref, resourceRevision: 1, expectedValue: p42Secret,
                 initial: p42Initial, unattendedRedeploy: p42Unattended, rollback: await observeP42Runtime(restored),

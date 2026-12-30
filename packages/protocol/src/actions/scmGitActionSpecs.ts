@@ -675,7 +675,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: 'scm.log.list' },
-    surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmLogListRequestSchema,
     outputSchema: scm.ScmLogListResponseSchema,
@@ -1384,7 +1384,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
       sdkMethod: 'scm.pullRequest.get',
     },
     surfaces: {
-      ui: false,
+      ui: true,
       voice: true,
       agent: true,
       mcp: true,

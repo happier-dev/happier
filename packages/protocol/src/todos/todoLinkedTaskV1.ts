@@ -8,7 +8,7 @@ export type TodoLinkedEvidenceReaderV1 = Readonly<{
     Pick<ScmPullRequestSummary, 'url' | 'state' | 'headBranch' | 'headSha' | 'mergeCommitSha'> | null>;
   readDeployment(input: Readonly<{ serverId: string; environmentId: string; deploymentId: string }>): Promise<
     Readonly<{ deploymentId: string; environmentId: string; projectSourceId: string; state: 'succeeded' | 'failed'; sha: string }> | null>;
-  readCommitRange(input: Readonly<{ sessionId: string; baseOid: string; headOid: string }>): Promise<'forward' | 'diverged' | undefined>;
+  compareCommit(input: Readonly<{ sessionId: string; baseOid: string; headOid: string }>): Promise<'equal' | 'forward' | 'diverged' | undefined>;
 }>;
 type LinkedMutation = Extract<TodoClaimMutationV1, { kind: 'merge' | 'deployment' | 'accept' }>;
 type TaskHandoff = NonNullable<TodoItemV1['handoff']>;
@@ -104,9 +104,10 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
     if (pr.url !== handoff.prRef.url) return { ok: false as const, reason: 'task_pr_mismatch' };
     if (pr.state !== 'merged' || !pr.mergeCommitSha) return { ok: false as const, reason: 'task_pr_not_merged' };
     const pinnedHead = handoff.prRef.headSha;
-    if (pinnedHead && pinnedHead !== pr.headSha && (!pr.headSha || await evidence?.readCommitRange({
-      sessionId, baseOid: pinnedHead, headOid: pr.headSha,
-    }) !== 'forward')) return { ok: false as const, reason: 'task_pr_mismatch' };
+    if (pinnedHead) {
+      const relation = pr.headSha ? await evidence?.compareCommit({ sessionId, baseOid: pinnedHead, headOid: pr.headSha }) : undefined;
+      if (relation !== 'equal' && relation !== 'forward') return { ok: false as const, reason: 'task_pr_mismatch' };
+    }
     mergeCommitSha = pr.mergeCommitSha;
   }
   if (claim.kind === 'merge') return { ok: true as const, todo: withHandoff(todo, { ...handoff, mergeCommitSha }, now) };
@@ -120,9 +121,10 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
     || deployment.projectSourceId !== handoff.deployTo.projectSourceId) {
     return { ok: false as const, reason: 'task_deployment_mismatch' };
   }
-  if (deployment.sha !== mergeCommitSha && await evidence?.readCommitRange({
+  const relation = await evidence?.compareCommit({
     sessionId: handoff.attempt.sessionId, baseOid: mergeCommitSha, headOid: deployment.sha,
-  }) !== 'forward') {
+  });
+  if (relation !== 'equal' && relation !== 'forward') {
     return { ok: false as const, reason: 'task_deployment_mismatch' };
   }
   const deploymentOutcome = deployment.state === 'succeeded' && claim.comparison !== 'regression' ? 'clean' : 'regression';
