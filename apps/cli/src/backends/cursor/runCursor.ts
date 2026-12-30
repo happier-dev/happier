@@ -1,5 +1,4 @@
 import { createCursorAcpRuntime } from '@/backends/cursor/acp/runtime';
-import { buildCursorRuntimeEnv } from '@/backends/cursor/utils/cursorRuntimeEnv';
 import type { PermissionMode } from '@/api/types';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import { formatProviderPromptErrorMessage } from '@/agent/runtime/formatProviderPromptErrorMessage';
@@ -14,9 +13,6 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
   cursorAgentFallbackEnabled?: boolean;
   cursorApiEndpoint?: string;
 }): Promise<void> {
-  const runtimeEnv = buildCursorRuntimeEnv(opts);
-  const hasRuntimeEnv = Object.keys(runtimeEnv).length > 0;
-
   await runStandardAcpProvider(opts, {
     flavor: 'cursor',
     backendDisplayName: 'Cursor',
@@ -40,7 +36,12 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
       onThinkingChange: setThinking,
       memoryRecallGuidanceEnabled,
       getPermissionMode,
-      env: hasRuntimeEnv ? { ...processEnv, ...runtimeEnv } : processEnv,
+      env: processEnv,
+      cursorSettings: {
+        cursorBinaryPath: opts.cursorBinaryPath,
+        cursorAgentFallbackEnabled: opts.cursorAgentFallbackEnabled,
+        cursorApiEndpoint: opts.cursorApiEndpoint,
+      },
       startupOverrides,
       providerInputConsumer,
     }),

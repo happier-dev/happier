@@ -61,6 +61,10 @@ Happier's permission modes map onto real `cursor-agent` flags rather than being 
 
 See [Permissions](/sessions/permissions) for what those modes mean across agents.
 
+In 0.2 development builds, you can also choose Cursor for background reviews,
+plans, and delegated work. Happier trusts the selected workspace when launching
+Cursor in the background. Read-only runs use Cursor's Ask mode.
+
 ## Limits
 
 Cursor's own capabilities decide most of these, and the [agent capability tables](/agents/capabilities) carry the authoritative, generated version. The ones worth knowing before you start:
@@ -69,8 +73,7 @@ Cursor's own capabilities decide most of these, and the [agent capability tables
 - **Resume is experimental.** Happier stores the Cursor session identity and can ask to resume after the provider process restarts, but it checks at runtime whether the installed CLI actually supports it rather than assuming.
 - **No session browsing, forking or rollback through Cursor.** Happier cannot list your existing Cursor sessions, fork one natively, or roll a conversation back. Where Happier offers those actions, the Cursor routes are shown as unavailable with the reason, rather than silently doing something else. Happier's own [replay fork](/sessions/session-forking) is a separate mechanism and is not affected by this.
 - **Tool calls run over the shell bridge**, and that path is experimental for Cursor.
-- **One session per machine at a time.** Cursor's local control is exclusive, and Happier cannot attach to a `cursor-agent` process you started yourself.
-- **No plan mode.** Cursor exposes a single session mode.
+- **Happier starts its own Cursor process.** It cannot attach to a `cursor-agent` process you started yourself.
 
 ## Advanced
 

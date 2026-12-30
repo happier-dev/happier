@@ -68,8 +68,11 @@ function writeCursorConfigStubAgent(params: {
     }
 
     function record(params) {
-      calls.push(params);
-      writeFileSync(callsPath, JSON.stringify({ calls }, null, 2), 'utf8');
+      if (params !== undefined) calls.push(params);
+      writeFileSync(callsPath, JSON.stringify({ calls, argv: process.argv.slice(2), env: {
+        fallback: process.env.HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED,
+        existing: process.env.CURSOR_TEST_EXISTING,
+      } }, null, 2), 'utf8');
     }
 
     process.stdin.on('data', (chunk) => {
@@ -94,6 +97,7 @@ function writeCursorConfigStubAgent(params: {
           continue;
         }
         if (method === 'session/new') {
+          record();
           ok(id, { sessionId: 'cursor-config-stub-session', configOptions });
           continue;
         }
@@ -128,6 +132,43 @@ function writeCursorConfigStubAgent(params: {
 }
 
 describe('createCursorAcpRuntime', () => {
+  it.each([
+    { fallback: undefined, ambient: '0', expected: '0' },
+    { fallback: true, ambient: '0', expected: '1' },
+    { fallback: false, ambient: '1', expected: '0' },
+  ])('passes the effective fallback $expected to the launched Cursor for setting $fallback', async ({ fallback, ambient, expected }) => {
+    await withTempDir('happier-cursor-runtime-env-', async (dir) => {
+      const callsPath = join(dir, 'calls.json');
+      const cursorPath = writeCursorConfigStubAgent({ dir, callsPath });
+      const launch = {
+        env: {
+          HAPPIER_CURSOR_PATH: cursorPath,
+          HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: ambient,
+          CURSOR_TEST_EXISTING: 'from-session',
+        },
+        cursorSettings: { cursorAgentFallbackEnabled: fallback, cursorApiEndpoint: 'https://cursor.example.test' },
+      };
+      const runtime = createCursorAcpRuntime({
+        ...launch,
+        directory: dir,
+        machineId: 'machine-1',
+        session: createApiSessionClientFixture(),
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {},
+        providerInputConsumer: createSessionProviderInputConsumerFixture(),
+      });
+      try {
+        await runtime.startOrLoad({ resumeId: null });
+        expect(JSON.parse(readFileSync(callsPath, 'utf8'))).toMatchObject({
+          argv: ['-e', 'https://cursor.example.test', 'acp'],
+          env: { fallback: expected, existing: 'from-session' },
+        });
+      } finally { await runtime.reset(); }
+    });
+  });
+
   it('announces a projected model switch only after Cursor reports the selection', async () => {
     await withTempDir('happier-cursor-runtime-model-readback-', async (dir) => {
       const cursorPath = writeCursorConfigStubAgent({ dir, callsPath: join(dir, 'calls.json'), emptyModelResponse: true });
