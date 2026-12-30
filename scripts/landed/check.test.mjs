@@ -595,15 +595,34 @@ test('keeps the failed generated landing visible at the same revision', async t 
   assert.match(recovered, /generated\*\*: green/u);
   assert.doesNotMatch(recovered, /standing still|delivery refused/u);
 
+  // The same for the state that others build from, although the files themselves landed.
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    export function writeGenerated() {
+      writeFileSync('made.json', readFileSync('source.txt'));
+      return { changed: ['made.json'], failed: [] };
+    }`);
+  const newSource = text => {
+    write('source.txt', text);
+    push('fix: change the source again');
+    writeFileSync(join(worker, 'repo/made.json'), git('-C', join(worker, 'repo'), 'show', 'HEAD:made.json'));
+    git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  };
+  writeFileSync(hook, '#!/bin/sh\nif [ "$1" = refs/p03/generated-current ]; then echo "state refused" >&2; exit 1; fi\n', { mode: 0o755 });
+  newSource('second\n');
+  assert.match(await round(), /standing still[^\n]*state refused/u);
+  assert.equal(git('show', 'origin/v0.3:made.json'), 'second\n');
+  rmSync(hook);
+  assert.match(await round(), /standing still[^\n]*state refused/u, 'a round without new source keeps it');
+  newSource('third\n');
+  assert.doesNotMatch(await round(), /standing still|state refused/u);
+
   // A generator that fails is named with its message. After a quarter of an hour the line asks the coordinator.
   const note = join(out, 'NOW.md');
   writeFileSync(note, '# Now\n');
   writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
     export const writeGenerated = () => ({ changed: [], failed: [{ name: 'plugins.ts', writes: ['made.json'], reason: "Error: Plugin 'notes' changed 'list'" }] });`);
-  write('source.txt', 'newer source\n');
-  push('fix: change the source again');
-  writeFileSync(join(worker, 'repo/made.json'), 'old\n');
-  git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  newSource('newer source\n');
   await round();
   assert.match(readFileSync(note, 'utf8'), /generated files: standing still[^\n]*plugins\.ts: Error: Plugin 'notes' changed 'list'/u);
   const stateFile = join(out, 'landed-state.json');

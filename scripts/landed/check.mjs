@@ -1160,7 +1160,8 @@ async function follow(folder) {
       let still = run.code !== 0 && state[name].stopped;
       if (run.code === 0 && patches) {
         landing = await land(patches, state[name].sha, folder, lands, state[name].missing).catch(error => `generated files NOT landed: ${error.message}`);
-        if (/not landed/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
+        // A state that could not be delivered stays open like files that did not land: an unchanged source makes nothing again.
+        if (/not landed|stays: (?!not every)/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
         else {
           state[name].landed = state[name].sha;
           delete state[name].notLanded;
