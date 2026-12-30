@@ -3255,6 +3255,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         nextItem: "下一項",
         stoppedResumeToAnswer: '已停止 — 恢復後即可回覆',
         messageWaitingResume: '訊息等待中 — 恢復後即可送達',
+        messageMaybeNotArrived: '可能有訊息未送達',
         readySessionAccessibilityLabel: ({ session }: { session: string }) => `待檢視：${session}`,
         // Inbox screen
         emptyTitle: '都處理完了',
@@ -17617,6 +17618,9 @@ settingsSession: {
             checkouts: '簽出',
             sessions: '工作階段',
             localChanges: '本機變更',
+            sinceYouWereHere: '自你上次來過',
+            nothingSinceYouWereHere: '這裡沒有等你處理的事',
+            sinceYouWereHerePartly: '有些內容無法讀取',
         },
         dashboard: {
             label: "儀表板",

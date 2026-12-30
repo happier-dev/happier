@@ -3175,6 +3175,7 @@ export const pt: TranslationStructure = {
     nextItem: "Próximo item",
     stoppedResumeToAnswer: 'Parada — retome para responder',
     messageWaitingResume: 'Mensagem em espera — retome para entregar',
+    messageMaybeNotArrived: 'Uma mensagem pode não ter chegado',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Pronta para revisão: ${session}`,
     // Inbox screen
     emptyTitle: "Tudo em dia",
@@ -22136,6 +22137,9 @@ settingsSession: {
         checkouts: "Checkouts",
         sessions: "Sessões",
         localChanges: "Alterações locais",
+        sinceYouWereHere: "Desde a última visita",
+        nothingSinceYouWereHere: "Nada à sua espera aqui",
+        sinceYouWereHerePartly: "Nem tudo pôde ser lido",
     },
     dashboard: {
         label: "Painéis",

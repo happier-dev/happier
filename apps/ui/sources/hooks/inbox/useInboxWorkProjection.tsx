@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import { useStore } from 'zustand';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
@@ -160,9 +159,11 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const workflowRunOnceDeliveries = React.useMemo(() => new Map(executionRuns.workflowFollows.map(follow =>
         [follow.source.runId, follow.onceDeliveries ?? []] as const)), [executionRuns.workflowFollows]);
     const workflowRunIds = React.useMemo(() => [...new Set([
-        ...workflowAttention.runIds, ...[...workflowRunOnceDeliveries.keys()].filter(id => !occurrenceRunIds.has(id)),
-    ])], [workflowAttention.runIds, workflowRunOnceDeliveries, occurrenceRunIds]);
+        ...workflowAttention.runIds, ...workflowRunIdsWithApproval, ...[...workflowRunOnceDeliveries.keys()].filter(id => !occurrenceRunIds.has(id)),
+    ])], [workflowAttention.runIds, workflowRunIdsWithApproval, workflowRunOnceDeliveries, occurrenceRunIds]);
     const loadedWorkflowRuns = useWorkflowRunRows(workflowRunIds);
+    const approvalWorkflowRuns = React.useMemo(() => loadedWorkflowRuns.filter(row => workflowRunIdsWithApproval.has(row.id)),
+        [loadedWorkflowRuns, workflowRunIdsWithApproval]);
     const workflowRuns = React.useMemo(() => {
         const attentionRunIdSet = new Set(workflowAttention.runIds);
         return loadedWorkflowRuns.filter(row => attentionRunIdSet.has(row.id)
@@ -360,9 +361,9 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     }, [workGroups, membershipLoading, membershipComplete, failedRunRead, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
     return React.useMemo(() => ({ order, source, overview, openApprovalEntries, artifactSource, profileScope,
         pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
-        automationRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
+        automationRuns, approvalWorkflowRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
     [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
-        workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, attentionStandings,
+        workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, approvalWorkflowRuns, attentionStandings,
         sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
 }
 
@@ -410,15 +411,18 @@ function ProjectionPublisher({ store, waitForInitialResourceCoverage, readPendin
     return null;
 }
 
-const selectProjection = (projection: InboxWorkProjection | null) => projection;
 const selectMembership = (projection: InboxWorkProjection | null) => projection?.membership ?? null;
 const subscribeNothing = () => () => {};
 const readNothing = () => null;
 
 export function useInboxWorkProjection() {
-    const store = React.useContext(ProjectionContext);
-    if (!store) throw new Error('useInboxWorkProjection requires InboxWorkProjectionBoundary');
-    return useStore(store, selectProjection);
+    return useInboxWorkProjectionWhen(true);
+}
+
+export function useInboxWorkProjectionWhen(enabled: boolean) {
+    const store = enabled ? React.use(ProjectionContext) : null;
+    if (enabled && !store) throw new Error('useInboxWorkProjection requires InboxWorkProjectionBoundary');
+    return React.useSyncExternalStore(store?.subscribe ?? subscribeNothing, store?.getState ?? readNothing, readNothing);
 }
 
 /** Key-scoped work membership: unrelated row, friend or notice presentation never wakes this reader. */

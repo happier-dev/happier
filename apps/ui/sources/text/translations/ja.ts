@@ -3121,6 +3121,7 @@ export const ja: TranslationStructure = {
     nextItem: "次の項目",
     stoppedResumeToAnswer: '停止中 — 再開して回答',
     messageWaitingResume: 'メッセージ待機中 — 再開して配信',
+    messageMaybeNotArrived: '届いていないメッセージがあるかもしれません',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `確認の準備完了: ${session}`,
     // Inbox screen
     emptyTitle: "すべて完了です",
@@ -21956,6 +21957,9 @@ settingsSession: {
         checkouts: "チェックアウト",
         sessions: "セッション",
         localChanges: "ローカルの変更",
+        sinceYouWereHere: "前回ここを見てから",
+        nothingSinceYouWereHere: "ここであなたを待っているものはありません",
+        sinceYouWereHerePartly: "一部を読み込めませんでした",
     },
     dashboard: {
         label: "ダッシュボード",

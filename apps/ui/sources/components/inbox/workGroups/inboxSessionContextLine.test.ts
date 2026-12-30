@@ -128,7 +128,7 @@ describe('Inbox session row line', () => {
     expect(buildInboxSessionContextLine(build(closed), { showHome: true })?.startsWith(t('inbox.messageWaitingResume'))).toBe(true);
     const failed = { ...closed, pendingBlockedCount: 1, viewer: createSessionViewerFixture({ attention: {
       needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }) };
-    expect(buildInboxSessionReasonLine(build(failed))).toBe(t('session.pendingMessages.deliveryBlockedReasons.unknown'));
+    expect(buildInboxSessionReasonLine(build(failed))).toBe(t('inbox.messageMaybeNotArrived'));
     expect(build(failed).workStatus.word).not.toBe(t('inbox.messageWaitingResume'));
     expect(buildInboxSessionContextLine(build(failed), { showHome: true }) ?? '').not.toContain(t('inbox.messageWaitingResume'));
   });

@@ -23559,6 +23559,7 @@ const widgetAddTranslations = { 'zh-Hans': {
             project_scripts: '运行此项目定义的脚本。',
             project_sessions: '正在此项目中工作的会话。',
             project_changes: '在此更改但尚未提交的文件。',
+            project_since_you_were_here: '此项目中等你处理的事、没有成功的事，以及返回的结果。',
             project_readiness: '此项目已设置的内容，以及还缺少什么。',
             project_automations: '为此项目自动运行的内容。',
             usage_score: '每个智能体在一周中的忙碌时段。',

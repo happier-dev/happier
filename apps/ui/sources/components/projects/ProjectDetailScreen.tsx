@@ -16,7 +16,7 @@ import { projectPageActionsKey } from './shell/ProjectShellHeader';
 import { ProjectPageCatalogProvider } from './navigation/useProjectPageCatalog';
 import { ProjectPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/ProjectCockpitTabBar';
 import { usePublishDetailPageMenuActions } from '@/components/navigation/mobile/chrome/pageMenuActions';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ProjectPageSelection } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
@@ -57,6 +57,7 @@ import { resolveWorkspaceRefDisplayName } from './resolveWorkspaceRefDisplayName
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveSessionTerminalDockLocation } from '@/components/sessions/terminal/useSessionTerminalAvailability';
+import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { toggleEmbeddedTerminalInDockLocation } from '@/components/sessions/terminal/embeddedTerminalDocking';
 
 const PROJECT_BUILTIN_DESTINATION_IDS = RIGHT_SIDEBAR_BUILTIN_TABS
@@ -130,13 +131,20 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
     const openProjectInfo = React.useCallback(() => {
         pane.openDetailsTab(createProjectInfoDetailsTab(), { intent: 'pinned' });
     }, [pane]);
+    const router = useRouter();
+    const resultsServerId = workspaceRef?.serverId;
+    const resultsWorkspaceRefId = workspaceRef?.id;
+    const openAllResults = React.useCallback(() => {
+        if (resultsServerId && resultsWorkspaceRefId) router.push(allResultsRoute({ serverId: resultsServerId, workspaceRefId: resultsWorkspaceRefId }));
+    }, [resultsServerId, resultsWorkspaceRefId, router]);
     // An attached workspace adds Forget after the shipped rows (lab project-more): the retire Action, never Delete.
     const forgetWorkspaceAction = useForgetAttachedWorkspaceAction(workspaceRef);
     const projectMenuActions = React.useMemo(() => [
         { id: 'availableOn', title: t('workspaceSync.availableOn'), testID: 'project-shell-header.availableOn', category: 'project', onSelect: openProjectInfo },
+        { id: 'allResults', title: t('sessionWork.allResults.title'), testID: 'project-shell-header.allResults', category: 'project', onSelect: openAllResults },
         { id: 'terminal', title: t('settings.terminal'), category: 'project', onSelect: openProjectTerminal },
         ...(forgetWorkspaceAction ? [forgetWorkspaceAction] : []),
-    ], [forgetWorkspaceAction, openProjectInfo, openProjectTerminal]);
+    ], [forgetWorkspaceAction, openAllResults, openProjectInfo, openProjectTerminal]);
     // A phone draws no Project header: the same list goes to the phone bar's More while this page is the one shown.
     const projectPageFocused = useIsFocused();
     useCurrentUiContextLocalCommands(React.useMemo(() => projectPageFocused && props.isFocused !== false ? [{

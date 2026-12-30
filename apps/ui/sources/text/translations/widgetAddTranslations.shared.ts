@@ -186,6 +186,7 @@ export const widgetAddTranslationsEnglish = { en: {
             project_scripts: 'Run the scripts this Project defines.',
             project_sessions: 'Sessions working in this Project.',
             project_changes: 'Files changed here but not committed yet.',
+            project_since_you_were_here: 'What waits for you in this Project, what didn’t work, and what came back.',
             project_readiness: 'What is set up for this Project, and what is still missing.',
             project_automations: 'What runs by itself for this Project.',
             usage_score: 'When each agent was busy during the week.',

@@ -245,7 +245,7 @@ describe('Voice brief from the mounted Inbox', () => {
             remaining: { needs_you: 0, failed: 0, ready: 0 },
             items: expect.arrayContaining([expect.objectContaining({
                 category: 'needs_you', title: 'Queued follow-up 1',
-                reason: t('session.pendingMessages.deliveryBlockedReasons.unknown'),
+                reason: t('inbox.messageMaybeNotArrived'),
             })]),
         });
         const homeBrief = buildBrief({ inbox: { ...inbox, needsYouShelf: { count: 0, items: [], incomplete: false } }, settings });
@@ -633,7 +633,7 @@ describe('Voice brief from the mounted Inbox', () => {
         }), nowMs: 1_000 });
         const sessionPresentation = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([candidate]) });
         const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation }, settings: {} });
-        expect(brief.items[0]?.subtitle).toBe(t('session.pendingMessages.deliveryBlockedReasons.unknown'));
+        expect(brief.items[0]?.subtitle).toBe(t('inbox.messageMaybeNotArrived'));
         expect(brief.items[0]?.hasRequestControls).toBe(false);
     });
 

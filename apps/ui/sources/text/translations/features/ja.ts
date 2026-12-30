@@ -23619,6 +23619,7 @@ const widgetAddTranslations = { ja: {
             project_scripts: 'このプロジェクトで定義されたスクリプトを実行します。',
             project_sessions: 'このプロジェクトで作業しているセッション。',
             project_changes: 'ここで変更され、まだコミットされていないファイル。',
+            project_since_you_were_here: 'このプロジェクトであなたを待っているもの、うまくいかなかったもの、戻ってきたもの。',
             project_readiness: 'このプロジェクトで設定済みのものと、まだ足りないもの。',
             project_automations: 'このプロジェクトで自動的に実行されるもの。',
             usage_score: '各エージェントが週のいつ稼働していたか。',

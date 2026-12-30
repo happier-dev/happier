@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { t } from '@/text';
 import { WhatCameBack } from './WhatCameBack';
 
@@ -27,5 +28,22 @@ describe('WhatCameBack', () => {
         await pressTestInstanceAsync(screen.findHostByTestId('result'));
         expect(screen.getTextContent()).not.toContain(t('common.unavailable'));
         expect(onOpen).toHaveBeenCalledTimes(2);
+    });
+
+    it('tells results of one name apart by the conversation they came back to and their age', async () => {
+        const page = { kind: 'artifact', artifactId: 'page', title: 'Weekend itinerary', mime: 'text/html' } as const;
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.setState({ sessionListRowsByServerId: { home: Object.fromEntries(['Weekend plans', 'Weekend work'].map((name, index) =>
+            [`lead-${index}`, buildSessionListRenderableFromSession(createSessionFixture({
+                id: `lead-${index}`, serverId: 'home', metadata: { path: '/repo', host: 'dev', name },
+            }))])) } });
+        const screen = await renderScreen(<WhatCameBack items={[0, 1].map(index => ({
+            key: `result-${index}`, testID: `result-${index}`, reference: page, onOpen: () => true,
+            cameBack: { at: Date.now() - 3_600_000, to: { serverId: 'home', sessionId: `lead-${index}` } },
+        }))} />);
+
+        const facts = [0, 1].map(index => screen.getTextContent(screen.findByTestId(`result-${index}:fact`)!));
+        expect(facts[0]).toContain('Weekend plans');
+        expect(facts[1]).toContain('Weekend work');
     });
 });

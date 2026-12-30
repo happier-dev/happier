@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
+import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -14,6 +16,8 @@ export type WhatCameBackItem = Readonly<{
     key: string;
     testID: string;
     reference: WorkerDeliverableReferenceV1;
+    /** When it came back, and to which conversation where several can be meant: they tell results of one name apart. */
+    cameBack?: Readonly<{ at: number; to?: Readonly<{ serverId: string; sessionId: string | null }> }>;
     /** Opens it where it lives. False or a failure: it could not be opened. Absent: this place can't open anything. */
     onOpen?: () => Promise<boolean> | boolean;
 }>;
@@ -30,7 +34,9 @@ export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{ i
     const checks = props.items.filter(item => item.reference.kind === 'check_outcome');
     const results = props.items.filter(item => item.reference.kind !== 'check_outcome');
     return <ResultSheet testID={props.testID}>
-        {results.map((item, index) => <ReturnedResultRow key={item.key} item={item} divided={index > 0} />)}
+        {results.map((item, index) => item.cameBack
+            ? <DatedResultRow key={item.key} item={item} cameBack={item.cameBack} divided={index > 0} />
+            : <ReturnedResultRow key={item.key} item={item} divided={index > 0} />)}
         {checks.length ? <View style={[styles.checks, results.length ? styles.divided : null]}>
             {checks.map(item => <CheckLine key={item.key} item={item} />)}
         </View> : null}
@@ -51,7 +57,17 @@ function CheckLine({ item }: Readonly<{ item: WhatCameBackItem }>) {
     </View>;
 }
 
-function ReturnedResultRow({ item, divided }: Readonly<{ item: WhatCameBackItem; divided: boolean }>) {
+function DatedResultRow({ item, cameBack, divided }: Readonly<{
+    item: WhatCameBackItem;
+    cameBack: NonNullable<WhatCameBackItem['cameBack']>;
+    divided: boolean;
+}>) {
+    const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
+    const age = useWorkRelativeTime(cameBack.at);
+    return <ReturnedResultRow item={item} divided={divided} origin={joinHappierFacts(conversation, age)} />;
+}
+
+function ReturnedResultRow({ item, divided, origin }: Readonly<{ item: WhatCameBackItem; divided: boolean; origin?: string | null }>) {
     const [unavailable, setUnavailable] = React.useState(false);
     const { reference, onOpen } = item;
     const { icon, title, fact, open, problem } = presentReturnedResult(reference);
@@ -61,7 +77,7 @@ function ReturnedResultRow({ item, divided }: Readonly<{ item: WhatCameBackItem;
         if (!opened) setUnavailable(true);
     } : undefined;
     return <ResultRow testID={item.testID} icon={icon} title={title} divided={divided} problem={Boolean(problem)}
-        fact={unavailable ? t('common.unavailable') : problem ?? fact} open={press && open ? { label: open, onPress: press } : undefined} />;
+        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
 }
 
 /** The bordered sheet rows of results stand on. */

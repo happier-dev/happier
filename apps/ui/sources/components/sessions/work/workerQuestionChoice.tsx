@@ -3,6 +3,8 @@ import { create } from 'zustand';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
+import { isAnswerable } from '@/components/work/status/waitingWorkOrder';
+
 import type { WorkItem } from './workProjection';
 
 /** Where a waiting helper's request is held: its own Session, or this Session under the Run that raised it. */
@@ -11,7 +13,7 @@ export type WorkerQuestionTarget = SessionAddress & Readonly<{ runId?: string }>
 /** A question or permission the person can answer above the message field; blocked work has nothing to answer there. */
 export function readWorkerQuestionTarget(item: WorkItem, lead: SessionAddress | null): WorkerQuestionTarget | null {
     if (!lead || item.status.bucket !== 'needs_you') return null;
-    if (item.status.attentionType !== 'decision' && item.status.attentionType !== 'approval') return null;
+    if (!isAnswerable(item.status)) return null;
     if (item.open.kind === 'session') return { serverId: lead.serverId, sessionId: item.open.sessionId };
     if (item.kind === 'background_run' && item.open.kind === 'agent_activity' && item.open.runId) {
         return { ...lead, runId: item.open.runId };

@@ -46,6 +46,7 @@ export function projectOverviewWidgetAreas(
 
 /** The phone reading order's semantic priority (lab `p-overview` HOMEp); anything else is "custom". */
 const PHONE_PRIORITY: Readonly<Record<string, number>> = {
+  project_since_you_were_here: -1,
   project_sessions: 0,
   project_changes: 1,
   project_scripts: 2,

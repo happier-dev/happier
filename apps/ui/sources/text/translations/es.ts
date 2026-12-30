@@ -3141,6 +3141,7 @@ export const es: TranslationStructure = {
     nextItem: "Siguiente elemento",
     stoppedResumeToAnswer: 'Detenida — reanuda para responder',
     messageWaitingResume: 'Mensaje en espera — reanuda para entregarlo',
+    messageMaybeNotArrived: 'Puede que un mensaje no haya llegado',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Lista para revisar: ${session}`,
     // Inbox screen
     emptyTitle: "Estás al día",
@@ -22036,6 +22037,9 @@ settingsSession: {
       checkouts: "Copias de trabajo",
       sessions: "Sesiones",
       localChanges: "Cambios locales",
+      sinceYouWereHere: "Desde tu última visita",
+      nothingSinceYouWereHere: "Aquí no te espera nada",
+      sinceYouWereHerePartly: "No se pudo leer todo",
     },
     dashboard: {
         label: "Paneles",

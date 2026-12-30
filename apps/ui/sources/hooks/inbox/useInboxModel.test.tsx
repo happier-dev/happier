@@ -1847,6 +1847,99 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('reads Project Overview attention once while shown, keeps questions on a Run failure, and retries that source', async () => {
+        const { useProjectSinceYouWereHere } = await import('@/components/projects/overview/sinceYouWereHere/useProjectSinceYouWereHere');
+        const { InboxWorkProjectionBoundary } = await import('./useInboxWorkProjection');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const serverId = appliedSnapshot().serverId;
+        const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef] });
+        const now = Date.now();
+        const sessions = ['/repo', '/other'].map((path, i) => createSessionFixture({
+            id: `project-request-${i}`, serverId, encryptionMode: 'plain', active: true,
+            ownerAccountId: 'account-a', createdAt: now, updatedAt: now, activeAt: now,
+            metadata: { path, machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' },
+            pendingPermissionRequestCount: 1, pendingRequestObservedAt: now,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
+            agentState: { controlledByUser: false,
+                requests: { [`permission-${i}`]: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: now } } },
+        }));
+        // Newer than the question, but only the question waits for the person's answer.
+        const stuck = createSessionFixture({
+            id: 'project-stuck', serverId, encryptionMode: 'plain', active: true,
+            ownerAccountId: 'account-a', createdAt: now + 1, updatedAt: now + 1, activeAt: now + 1,
+            metadata: { path: '/repo', machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' }, pendingBlockedCount: 1,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }),
+        });
+        const listed = [stuck, ...sessions];
+        for (const session of listed) pendingCensusSessions.set(session.id, session);
+        storage.setState({
+            ordinarySessionListMembershipByServerId: { [serverId]: listed.map(({ id }) => id) },
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries(listed.map(session => [session.id,
+                buildSessionListRenderableFromSession({ ...session, agentState: null })])) },
+        });
+        const run = (id: string, finishedAt: string) => createWorkflowRunSummaryFixture({
+            id, ownerAccountId: 'account-a', origin: { kind: 'direct', originSessionId: sessions[0]!.id },
+            state: 'failed', attentionRequired: true, failureUnseen: true, finishedAt,
+        });
+        const fails = createDeferred<WorkflowRunListPage>();
+        const isFullAttention = ({ filter }: { filter?: Record<string, unknown> }) =>
+            filter?.attention === 'required' && filter.projection !== 'membership';
+        const readCount = () => listRuns.mock.calls.filter(([request]) => isFullAttention(request)).length;
+        const successfulPage = page([run('older-failure', '2026-01-02T03:04:05.000Z'),
+            run('latest-failure', '2026-01-02T04:04:05.000Z')]);
+        listRuns.mockImplementation(async request => {
+            if (isFullAttention(request)) return readCount() === 1 ? fails.promise : successfulPage;
+            return { ...page([]), ...(request.filter?.projection === 'membership' ? { projection: 'membership' as const } : {}) };
+        });
+        let result: ReturnType<typeof useProjectSinceYouWereHere> | undefined;
+        function Project({ enabled }: Readonly<{ enabled: boolean }>) {
+            result = useProjectSinceYouWereHere({ workspaceRef, enabled });
+            return null;
+        }
+        const view = (enabled: boolean) => <InboxWorkProjectionBoundary enabled={enabled}>
+            <Project enabled={enabled} />
+        </InboxWorkProjectionBoundary>;
+        const screen = await renderScreen(view(false));
+        try {
+            expect(result).toMatchObject({ loading: false, needsYou: [], didntWork: [], failedSources: [] });
+            expect(listRuns).toHaveBeenCalledTimes(0);
+            expect(pendingCensusBatches).toEqual([]);
+            await screen.update(view(true));
+            await vi.waitFor(() => expect(result?.needsYou[0]).toMatchObject({
+                kind: 'session', entry: { pendingPermissions: [{ id: 'permission-0' }] },
+            }));
+            expect(pendingCensusBatches).toEqual([[sessions[0]!.id]]);
+            await vi.waitFor(() => expect(readCount()).toBe(1));
+            await act(async () => fails.reject(new Error('Workflow Home unavailable')));
+            await vi.waitFor(() => expect(result?.failedSources).toContain('workflowRuns'));
+            expect(result?.needsYou.map(row => 'kind' in row && row.key)).toEqual([
+                expect.stringContaining('project-request-0'), expect.stringContaining('project-stuck'),
+            ]);
+            await act(async () => result?.retry());
+            await vi.waitFor(() => expect(result?.didntWork).toMatchObject([
+                { kind: 'workflow_run', runId: 'latest-failure' }, { kind: 'workflow_run', runId: 'older-failure' },
+            ]));
+            expect(result?.failedSources).not.toContain('workflowRuns');
+            expect(readCount()).toBe(2);
+            expect(pendingCensusBatches).toEqual([[sessions[0]!.id]]);
+            await screen.update(view(false));
+            expect(result).toMatchObject({ loading: false, needsYou: [], didntWork: [], failedSources: [] });
+            expect(readCount()).toBe(2);
+            const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+            await screen.update(<ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
+            await vi.waitFor(() => expect(screen.findByTestId('since.needsYou')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('since.didntWork')).not.toBeNull());
+            const order = ['inbox.run.latest-failure', 'inbox.run.older-failure'].map(id => screen.findByTestId(id));
+            expect(order.every(Boolean)).toBe(true);
+            expect(screen.findByTestId('since.cameBack')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('reads all newly visible Inbox permission details in one Session batch and withdraws on hide', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = captureActiveServerAccountScopeLifetime()!.scope.serverId;

@@ -2964,6 +2964,7 @@ export const fr: TranslationStructure = {
     nextItem: "Élément suivant",
     stoppedResumeToAnswer: 'Arrêtée — reprendre pour répondre',
     messageWaitingResume: 'Message en attente — reprendre pour le remettre',
+    messageMaybeNotArrived: 'Un message n’est peut-être pas arrivé',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Prêt à vérifier : ${session}`,
     // Inbox screen
     emptyTitle: "Tu es à jour",
@@ -21918,6 +21919,9 @@ settingsSession: {
       checkouts: "Copies de travail",
       sessions: "Sessions",
       localChanges: "Modifications locales",
+      sinceYouWereHere: "Depuis votre passage",
+      nothingSinceYouWereHere: "Rien ne vous attend ici",
+      sinceYouWereHerePartly: "Tout n’a pas pu être lu",
     },
     dashboard: {
         label: "Tableaux de bord",

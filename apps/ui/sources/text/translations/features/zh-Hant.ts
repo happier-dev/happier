@@ -23580,6 +23580,7 @@ const widgetAddTranslations = { 'zh-Hant': {
             project_scripts: '執行此專案定義的指令碼。',
             project_sessions: '正在此專案中工作的工作階段。',
             project_changes: '在此變更但尚未提交的檔案。',
+            project_since_you_were_here: '此專案中等你處理的事、沒有成功的事，以及返回的結果。',
             project_readiness: '此專案已設定的內容，以及還缺少什麼。',
             project_automations: '為此專案自動執行的內容。',
             usage_score: '每個代理在一週中的忙碌時段。',

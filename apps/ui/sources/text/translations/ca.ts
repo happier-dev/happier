@@ -2977,6 +2977,7 @@ export const ca: TranslationStructure = {
         nextItem: "Element següent",
         stoppedResumeToAnswer: 'Aturada — reprèn-la per respondre',
         messageWaitingResume: 'Missatge en espera — reprèn-la per lliurar-lo',
+        messageMaybeNotArrived: 'Potser un missatge no ha arribat',
         readySessionAccessibilityLabel: ({ session }: { session: string }) => `A punt per revisar: ${session}`,
         // Inbox screen
         emptyTitle: 'Tot al dia',
@@ -20913,6 +20914,9 @@ La meva pregunta: `,
           checkouts: "Checkouts",
           sessions: "Sessions",
           localChanges: "Canvis locals",
+          sinceYouWereHere: "Des de la teva última visita",
+          nothingSinceYouWereHere: "Aquí no t’espera res",
+          sinceYouWereHerePartly: "No s’ha pogut llegir tot",
         },
         dashboard: {
             label: "Taulers",

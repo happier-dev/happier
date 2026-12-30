@@ -63,6 +63,22 @@ describe('Session Overview groups', () => {
         expect(groups.ongoing.map(item => item.key)).toEqual(['session:working', 'session:offline']);
     });
 
+    it('puts what the person can answer before what else waits, newest first in each', () => {
+        const asks = { hasPendingUserActionRequests: true, pendingRequestObservedAt: now };
+        const stuck = { pendingBlockedCount: 1, viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' },
+        }) };
+        const groups = overview({ reportSessions: [
+            { ...report('older-message', 'lead', stuck), atMs: 700 },
+            { ...report('newer-message', 'lead', stuck), atMs: 900 },
+            { ...report('older-question', 'lead', asks), atMs: 100 },
+            { ...report('newer-question', 'lead', asks), atMs: 200 },
+        ] });
+        expect(groups.needsYou.map(item => item.key)).toEqual([
+            'session:newer-question', 'session:older-question', 'session:newer-message', 'session:older-message',
+        ]);
+    });
+
     it('ranks real outcomes by settlement time and keeps a command approval under a failed Workflow', () => {
         const store = createActionOperationStore();
         const command = (operationId: string): ActionOperationSnapshotV1 => ({

@@ -2957,6 +2957,7 @@ export const it: TranslationStructure = {
     nextItem: "Elemento successivo",
     stoppedResumeToAnswer: 'Interrotta — riprendi per rispondere',
     messageWaitingResume: 'Messaggio in attesa — riprendi per consegnarlo',
+    messageMaybeNotArrived: 'Un messaggio potrebbe non essere arrivato',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Pronta per la revisione: ${session}`,
     // Inbox screen
     emptyTitle: "Sei aggiornato",
@@ -22041,6 +22042,9 @@ settingsSession: {
         checkouts: "Checkout",
         sessions: "Sessioni",
         localChanges: "Modifiche locali",
+        sinceYouWereHere: "Da quando sei stato qui",
+        nothingSinceYouWereHere: "Qui non ti aspetta nulla",
+        sinceYouWereHerePartly: "Non è stato possibile leggere tutto",
     },
     dashboard: {
         label: "Dashboard",

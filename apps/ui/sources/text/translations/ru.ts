@@ -2976,6 +2976,7 @@ export const ru: TranslationStructure = {
     nextItem: "Следующий элемент",
     stoppedResumeToAnswer: 'Остановлена — возобновите, чтобы ответить',
     messageWaitingResume: 'Сообщение ждёт — возобновите, чтобы доставить',
+    messageMaybeNotArrived: 'Сообщение могло не дойти',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Готово к проверке: ${session}`,
     // Inbox screen
     emptyTitle: "Вы в курсе всего",
@@ -21985,6 +21986,9 @@ settingsSession: {
         checkouts: "Рабочие копии",
         sessions: "Сессии",
         localChanges: "Локальные изменения",
+        sinceYouWereHere: "С вашего последнего визита",
+        nothingSinceYouWereHere: "Здесь вас ничего не ждёт",
+        sinceYouWereHerePartly: "Не всё удалось прочитать",
     },
     dashboard: {
         label: "Дашборды",

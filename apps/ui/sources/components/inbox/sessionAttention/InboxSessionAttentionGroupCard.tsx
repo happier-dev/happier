@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { happierPageRowDividerWidth, useHappierPageSection, HAPPIER_WORK_PAGE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { happierPageRowDividerWidth, useHappierPageSection, HAPPIER_WORK_PAGE_ROW_METRICS, HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from 'expo-router';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -48,6 +48,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     identityDisplay: SessionListIdentityDisplay;
     connected: boolean;
     contextLine?: string | null;
+    /** The surface is this Session's own place (a Project's Overview), so its computer isn't named again. */
+    placeInHeader?: boolean;
     permissionRequests: readonly PendingPermissionRequest[];
     userActionRequests: readonly PendingPermissionRequest[];
     showDivider?: boolean;
@@ -67,6 +69,8 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
     const resumeAbort = React.useRef<AbortController | null>(null);
     // On the Inbox page the card is one of the sheet's rows: it draws the sheet's own full-width hairline.
     const pageSection = useHappierPageSection();
+    // On a page's sheet or a Project's card the request is part of its row (lab `phone-P4`), not a card inside a card.
+    const requestChrome = pageSection || props.placeInHeader ? 'inline' : undefined;
     const isRecordingVisible = useSessionRecordingVisibility();
     const recordingVisible = isRecordingVisible({ sessionId: session.id, serverId: props.serverId });
     const statusOnly = !recordingVisible || isInboxSessionStatusOnly(session, props.serverId);
@@ -145,7 +149,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                 identityDisplay={props.identityDisplay}
                 connected={props.connected}
                 sessionTitle={readInboxSessionTitle(session, props.serverId)}
-                machineLabel={statusOnly ? null : machineLabel}
+                machineLabel={statusOnly || props.placeInHeader ? null : machineLabel}
                 pathLabel={recordingVisible ? props.contextLine ?? null : null}
                 onOpenSession={props.onSelect ?? openSession}
                 selected={props.selected}
@@ -154,7 +158,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
 
             {/* A card whose requests cannot be shown yet is its header row alone, with no empty band under it. */}
             {stoppedWithPendingRequests || (!statusOnly && (props.permissionRequests.length > 0 || props.userActionRequests.length > 0)) ? (
-            <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : null, selecting ? styles.resting : null]}>
+            <View testID="inbox.session_attention.requests" style={[styles.items, pageSection ? styles.pageSheetItems : props.placeInHeader ? styles.paneRowItems : null, selecting ? styles.resting : null]}>
                 {stoppedWithPendingRequests ? (
                     <View testID="inbox.session_attention.stopped" style={styles.stoppedRow}>
                         <Text style={styles.stoppedText}>{t('inbox.stoppedResumeToAnswer')}</Text>
@@ -180,8 +184,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                         metadata={ownerMetadata}
                         canApprovePermissions={transcriptInteraction.canApprovePermissions}
                         disabledReason={transcriptInteraction.permissionDisabledReason}
-                        // In a page sheet the request is part of its row (lab `phone-P4`), not a card inside a card.
-                        chrome={pageSection ? 'inline' : undefined}
+                        chrome={requestChrome}
                     />
                 ))}
 
@@ -201,8 +204,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                         metadata={ownerMetadata}
                         canApprovePermissions={transcriptInteraction.canApprovePermissions}
                         disabledReason={transcriptInteraction.permissionDisabledReason}
-                        // In a page sheet the request is part of its row (lab `phone-P4`), not a card inside a card.
-                        chrome={pageSection ? 'inline' : undefined}
+                        chrome={requestChrome}
                         inRow={pageSection !== null}
                     />
                 ))}
@@ -233,6 +235,8 @@ const styles = StyleSheet.create((theme) => ({
         // The inline prompt closes with its own inset; a second one would leave a band under the decision.
         paddingBottom: 0,
     },
+    // The same on a compact row, on the row's own edges: a phone needs the width for the answer's buttons.
+    paneRowItems: { paddingHorizontal: Math.max(0, HAPPIER_WORK_PANE_METRICS.rowInsetPx - theme.space.s12), paddingBottom: 0 },
     // On the row's text column, as an inline prompt's own words are.
     quickQuestion: { paddingLeft: theme.space.s12, paddingRight: theme.space.s12, paddingBottom: theme.space.s16 },
     stoppedRow: { gap: theme.space.s8, minHeight: 44 },

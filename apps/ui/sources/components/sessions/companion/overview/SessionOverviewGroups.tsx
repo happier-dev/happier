@@ -132,6 +132,7 @@ function CameBackGroup({ address, demanded, testID }: Readonly<{ address: Sessio
         key: row.key,
         testID: `${testID}:${row.key}`,
         reference: readReturnedArtifactReference(row.artifact),
+        cameBack: { at: row.returned.at },
         onOpen: () => {
             router.push(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
             return true;

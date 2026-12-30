@@ -2732,6 +2732,7 @@ export const de: TranslationStructure = {
         nextItem: "Nächster Eintrag",
         stoppedResumeToAnswer: 'Gestoppt — zum Antworten fortsetzen',
         messageWaitingResume: 'Nachricht wartet — zum Zustellen fortsetzen',
+        messageMaybeNotArrived: 'Eine Nachricht ist vielleicht nicht angekommen',
         readySessionAccessibilityLabel: ({ session }: { session: string }) => `Bereit zur Überprüfung: ${session}`,
         // Inbox screen
         emptyTitle: "Du bist auf dem neuesten Stand",
@@ -22134,6 +22135,9 @@ settingsSession: {
             checkouts: "Checkouts",
             sessions: "Sessions",
             localChanges: "Lokale Änderungen",
+            sinceYouWereHere: "Seit du hier warst",
+            nothingSinceYouWereHere: "Hier wartet nichts auf dich",
+            sinceYouWereHerePartly: "Nicht alles konnte gelesen werden",
             add: "Widget hinzufügen",
             addTo: ({ dashboard, area }: { dashboard: string; area: string }) => `Zu ${dashboard} hinzufügen · ${area}`,
             mainArea: "Hauptbereich",

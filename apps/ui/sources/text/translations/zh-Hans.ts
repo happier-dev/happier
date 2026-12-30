@@ -2955,6 +2955,7 @@ export const zhHans: TranslationStructure = {
     nextItem: "下一项",
     stoppedResumeToAnswer: '已停止 — 恢复后即可答复',
     messageWaitingResume: '消息等待中 — 恢复后即可送达',
+    messageMaybeNotArrived: '可能有消息未送达',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `待审阅：${session}`,
     // Inbox screen
     emptyTitle: "已全部处理完",
@@ -21667,6 +21668,9 @@ settingsSession: {
         checkouts: "检出",
         sessions: "会话",
         localChanges: "本地更改",
+        sinceYouWereHere: "自你上次来过",
+        nothingSinceYouWereHere: "这里没有等你处理的事",
+        sinceYouWereHerePartly: "有些内容无法读取",
     },
     dashboard: {
         label: "仪表板",

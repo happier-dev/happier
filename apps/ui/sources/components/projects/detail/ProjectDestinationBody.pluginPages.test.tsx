@@ -17,6 +17,7 @@ import { projectLastActiveRootPathState, projectLastActiveWorktreeIdState } from
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
+import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 
 const viewport = vi.hoisted(() => ({ width: 1440 }));
@@ -109,6 +110,11 @@ it('keeps the addressed checkout in the Project header, Overview, and both detac
     const availableOn = menuActions?.find(action => action.id === 'availableOn');
     expect(availableOn).toBeDefined();
     await act(async () => { availableOn?.onSelect(); });
+    // Every result of this Project is one press away, whether or not Overview shows a widget that lists some.
+    const push = vi.spyOn(navigation, 'push').mockImplementation(() => {});
+    await act(async () => { menuActions?.find(action => action.id === 'allResults')?.onSelect(); });
+    expect(push.mock.calls.map(([href]) => href)).toEqual([allResultsRoute({ workspaceRefId: checkout.id, serverId })]);
+    push.mockRestore();
     const address = { kind: 'paneTab' as const, serverId, accountId: 'other-account', layoutId: 'layout', scopeId };
     // The Project shows another checkout; its Changes and Stash keep it in their own window.
     const { persistProjectSelectionUiState } = await import('@/sync/domains/state/projectSelectionUiState');

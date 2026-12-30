@@ -19,9 +19,9 @@ import { USAGE_CREW_STYLE } from './usageBreakdownTitleV1.js';
 export { USAGE_BREAKDOWN_DIMENSION_HEADING, readUsageBreakdownsInstanceTitleV1 } from './usageBreakdownTitleV1.js';
 
 export { SESSION_COMPANION_BUILTIN_ITEM_IDS };
-export const PROJECT_BUILTIN_WIDGET_IDS_V1 = ['project_about', 'project_code', 'project_readme', 'project_checkouts', 'project_scripts', 'project_sessions', 'project_changes', 'project_readiness', 'project_automations'] as const;
+export const PROJECT_BUILTIN_WIDGET_IDS_V1 = ['project_since_you_were_here', 'project_about', 'project_code', 'project_readme', 'project_checkouts', 'project_scripts', 'project_sessions', 'project_changes', 'project_readiness', 'project_automations'] as const;
 /** Project widgets that read the logical Project itself (its surface target), not one bound checkout. */
-export const PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 = ['project_readiness', 'project_automations'] as const;
+export const PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 = ['project_readiness', 'project_automations', 'project_since_you_were_here'] as const;
 export type ProjectSurfaceBuiltinWidgetIdV1 = (typeof PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1)[number];
 export function isProjectSurfaceBuiltinWidgetIdV1(id: string): id is ProjectSurfaceBuiltinWidgetIdV1 {
     return (PROJECT_SURFACE_BUILTIN_WIDGET_IDS_V1 as readonly string[]).includes(id);
@@ -111,6 +111,8 @@ export type BuiltinPublicPresentationV1 = z.infer<typeof BuiltinPublicPresentati
  */
 export function projectOverviewDefaultPlacementsV1(): WidgetLayoutWidgetV1[] {
     return [
+        { kind: 'widget', area: 'main', instance: { v: 1, id: 'since_you_were_here',
+            definition: { kind: 'builtin', id: 'project_since_you_were_here' }, bindings: {} } },
         { kind: 'widget', area: 'aside', instance: { v: 1, id: 'readiness',
             definition: { kind: 'builtin', id: 'project_readiness' }, bindings: {} } },
         ...[
@@ -126,6 +128,7 @@ export function projectOverviewDefaultPlacementsV1(): WidgetLayoutWidgetV1[] {
 
 const localServicesMetadata = { title: 'Local services', titleKey: 'widgetGlances.localServicesTitle', icon: 'hard-drives' } as const;
 const nativeMetadata = {
+    project_since_you_were_here: { title: 'Since you were here', titleKey: 'projects.widgets.sinceYouWereHere', icon: 'list-checks' },
     project_readiness: { title: 'Readiness', titleKey: 'projects.readiness.title', icon: 'list-checks' },
     session_summary: { title: 'Session summary', titleKey: 'sessionBoard.companion.summary.title', icon: 'stack' },
     agent_plan: { title: 'Agent plan', titleKey: 'sessionCompanion.plan.title', icon: 'list-checks' },

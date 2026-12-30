@@ -1186,7 +1186,7 @@ describe('mounted Voice Brief request', () => {
         expect(JSON.parse(context![1]!)).toMatchObject({
             counts: { needs_you: 1 },
             items: [expect.objectContaining({ category: 'needs_you', title: 'Review queued deployment',
-                reason: t('session.pendingMessages.deliveryBlockedReasons.unknown') })],
+                reason: t('inbox.messageMaybeNotArrived') })],
         });
         expect(speech.spoken).toEqual([t('voiceMoments.briefMe')]);
         vi.mocked(router.push).mockReset();

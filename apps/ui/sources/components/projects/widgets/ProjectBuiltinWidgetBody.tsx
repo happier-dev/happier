@@ -4,6 +4,7 @@ import type { BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidgetIdV1 } from '@happie
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { ProjectReadinessWidgetBody } from './ProjectReadinessWidgetBody';
 import { ProjectAutomationsWidgetBody } from './ProjectAutomationsWidgetBody';
+import { ProjectSinceYouWereHereWidgetBody } from './ProjectSinceYouWereHereWidgetBody';
 import type { WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -67,9 +68,16 @@ type Props = Readonly<{ id: Exclude<BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidg
 
 /** Native Project bodies consume only the generic binder's admitted exact checkout, or the Project surface itself. */
 export function ProjectBuiltinWidgetBody(props: Props | Readonly<{ id: ProjectSurfaceBuiltinWidgetIdV1; target: ProjectSurfaceTargetV1; serverId: string; testID: string }>): React.ReactElement {
-    if ('target' in props) return props.id === 'project_readiness'
-        ? <ProjectReadinessWidgetBody target={props.target} serverId={props.serverId} testID={props.testID} />
-        : <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
+    if ('target' in props) {
+        switch (props.id) {
+            case 'project_readiness':
+                return <ProjectReadinessWidgetBody target={props.target} serverId={props.serverId} testID={props.testID} />;
+            case 'project_automations':
+                return <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
+            case 'project_since_you_were_here':
+                return <ProjectSinceYouWereHereWidgetBody target={props.target} serverId={props.serverId} testID={props.testID} />;
+        }
+    }
     if (props.id === 'project_about') return <AboutBody {...props} />;
     if (props.id === 'project_code') return <CodeBody {...props} />;
     if (props.id === 'project_readme') return <ReadmeBody {...props} />;

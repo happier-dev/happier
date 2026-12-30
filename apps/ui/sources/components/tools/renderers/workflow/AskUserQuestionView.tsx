@@ -411,8 +411,11 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         alignItems: 'center',
+        justifyContent: 'flex-end',
         gap: theme.space.s12,
         marginLeft: 'auto',
+        // A card narrower than its buttons wraps them; without this the last one is cut off.
+        maxWidth: '100%',
     },
     submitButtonTrailing: {
         marginLeft: 'auto',

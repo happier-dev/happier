@@ -2975,6 +2975,7 @@ export const pl: TranslationStructure = {
     nextItem: "Następny element",
     stoppedResumeToAnswer: 'Zatrzymana — wznów, aby odpowiedzieć',
     messageWaitingResume: 'Wiadomość czeka — wznów, aby ją dostarczyć',
+    messageMaybeNotArrived: 'Wiadomość mogła nie dotrzeć',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Gotowe do przejrzenia: ${session}`,
     // Inbox screen
     emptyTitle: "Wszystko jest na bieżąco",
@@ -21855,6 +21856,9 @@ settingsSession: {
       checkouts: "Checkouty",
       sessions: "Sesje",
       localChanges: "Lokalne zmiany",
+      sinceYouWereHere: "Od Twojej ostatniej wizyty",
+      nothingSinceYouWereHere: "Nic tu na Ciebie nie czeka",
+      sinceYouWereHerePartly: "Nie wszystko udało się odczytać",
     },
     dashboard: {
         label: "Pulpity",

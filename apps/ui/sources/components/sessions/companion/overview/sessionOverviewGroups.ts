@@ -1,6 +1,7 @@
 import { useMemo, useRef } from 'react';
 
 import { isWorkStatusFailure, isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
+import { compareNewestFirst, isAnswerable, orderNeedsYou } from '@/components/work/status/waitingWorkOrder';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
@@ -46,13 +47,10 @@ export function projectSessionOverviewGroups({ projection }: Readonly<{ projecti
         for (const item of items) visit(item);
     }
     // Undated outcomes follow dated ones. Equal dates retain projection order.
-    didntWork.sort((left, right) => {
-        const first = left.outcomeAtMs ?? left.atMs ?? -Infinity;
-        const second = right.outcomeAtMs ?? right.atMs ?? -Infinity;
-        return first === second ? 0 : second - first;
-    });
+    didntWork.sort((left, right) => compareNewestFirst(left.outcomeAtMs ?? left.atMs, right.outcomeAtMs ?? right.atMs));
     return {
-        needsYou: needsYou.length ? needsYou : EMPTY_ITEMS,
+        needsYou: needsYou.length
+            ? orderNeedsYou(needsYou.map(item => ({ row: item, answerable: isAnswerable(item.status), at: item.atMs }))) : EMPTY_ITEMS,
         didntWork: didntWork.length ? didntWork : EMPTY_ITEMS,
         ongoing: ongoing.length ? ongoing : EMPTY_ITEMS,
     };

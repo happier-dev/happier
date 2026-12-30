@@ -23696,6 +23696,7 @@ const widgetAddTranslations = { ca: {
             project_scripts: 'Executa els scripts que defineix aquest projecte.',
             project_sessions: 'Sessions que treballen en aquest projecte.',
             project_changes: 'Fitxers modificats aquí que encara no tenen commit.',
+            project_since_you_were_here: 'Què t’espera en aquest projecte, què no ha funcionat i què ha tornat.',
             project_readiness: 'Què està configurat en aquest projecte i què falta encara.',
             project_automations: 'El que s’executa tot sol en aquest projecte.',
             usage_score: 'Quan ha estat ocupat cada agent durant la setmana.',

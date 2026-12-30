@@ -19,6 +19,7 @@ import { describeWorkflowRunState, isTerminalWorkflowRunState } from '@/componen
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
@@ -43,12 +44,19 @@ import type { InboxItem } from '../inboxItems';
 
 import type { InboxItemFocus } from '../inboxItemFocus';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
-import { buildInboxSessionContextLine, readInboxSessionNeed } from './inboxSessionContextLine';
+import { buildInboxSessionContextLine, buildInboxSessionReasonLine, readInboxSessionNeed } from './inboxSessionContextLine';
 import { buildInboxWorkflowReasonFacts, readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
 import { isWorkflowRunNamedBySource, WorkflowRunSourceName } from '@/components/workflows/presentation/WorkflowRunSourceName';
 import { useOpenResource } from '@/utils/url/openResource';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { type SessionListPresentationSource, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+
+/** When a row that asks began to wait; any other row shows when its Session last did something. */
+export function readInboxSessionRowTime(entry: InboxSessionAttentionEntry): number {
+    const { candidate } = entry;
+    const askedAt = requiresInboxPromptCard(entry) ? readInboxSessionTopRequest(entry)?.createdAt : null;
+    return askedAt ?? candidate.meaningfulActivityAt ?? resolveSessionListRenderableMeaningfulActivityAt(candidate.session);
+}
 
 export function requiresInboxPromptCard(entry: InboxSessionAttentionEntry): boolean {
     return entry.candidate.personalAttention.reasons.some(
@@ -177,6 +185,8 @@ type RowProps = Readonly<{
     showDivider?: boolean;
     /** The group header already names this row's kind ("Workflow runs"). */
     kindInHeader?: boolean;
+    /** The surface is this Session's own place (a Project's Overview): the line says why, not where. */
+    placeInHeader?: boolean;
     /** What plugins say about this Session (a watched PR) and their declared controls, under its line. */
     pluginSessionRows?: readonly InboxPluginSessionRow[];
     invokePluginSessionControl?: InboxPluginSessionControlInvoker;
@@ -257,7 +267,8 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                         identityDisplay={props.identityDisplay}
                         connected={connected}
                         // The request is the need; the line says whom the session reports to, else where it runs.
-                        contextLine={buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, showNeed: false,
+                        placeInHeader={props.placeInHeader}
+                        contextLine={props.placeInHeader ? props.reportsToTitle ?? null : buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, showNeed: false,
                             // A request's card is about what it asks now; an older update would only mislead.
                             worker: props.reportsToTitle === undefined ? undefined : { leadTitle: props.reportsToTitle } }) ?? null}
                         permissionRequests={entry.pendingPermissions}
@@ -280,14 +291,15 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                     facts={[
                         item.foldedUnderRunId ? t('inbox.work.rows.step') : null,
                         // A failed wake says why in the wake owner's words instead of where the session runs.
-                        wake.sentence ?? buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, worker: readRowWorker(props),
+                        wake.sentence ?? (props.placeInHeader ? joinHappierFacts(buildInboxSessionReasonLine(candidate), props.reportsToTitle) || undefined : buildInboxSessionContextLine(candidate, { showHome: props.spansHomes, worker: readRowWorker(props),
                             // The state column already says this word ("Unread"); the line does not repeat it.
-                            showNeed: !statusColumn || readInboxSessionNeed(candidate)?.toLowerCase() !== status.word.toLowerCase() }),
+                            showNeed: !statusColumn || readInboxSessionNeed(candidate)?.toLowerCase() !== status.word.toLowerCase() })),
                     ]}
                     time={time}
                     status={status}
                     narrow={!statusColumn}
-                    mark={failed
+                    // Under "Didn’t work" the heading says it failed and the line says why; the row keeps its Agent's mark.
+                    mark={failed && !props.placeInHeader
                         ? <WorkStatusRowMark status={status} testIDSuffix={`inbox.session.${candidate.sessionId}`} />
                         : props.identityDisplay !== 'none' ? (
                             <SessionListIdentity
@@ -296,8 +308,8 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                                 display={props.identityDisplay}
                                 serverId={serverId}
                                 color={theme.colors.text.primary}
-                                avatarSize={SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize}
-                                agentLogoSize={SESSION_LIST_ROW_IDENTITY_METRICS.compact.agentLogoSize}
+                                avatarSize={SESSION_LIST_ROW_IDENTITY_METRICS[page ? 'compact' : 'minimal'].slotSize}
+                                agentLogoSize={SESSION_LIST_ROW_IDENTITY_METRICS[page ? 'compact' : 'minimal'].agentLogoSize}
                                 connected={connected}
                                 testID={`inbox.session.${candidate.sessionId}.identity`}
                             />

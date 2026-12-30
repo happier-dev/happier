@@ -1800,6 +1800,7 @@ const enInbox = {
   openSession: ({ session }: { session: string }) => `Open session: ${session}`,
   stoppedResumeToAnswer: 'Stopped — resume to answer',
   messageWaitingResume: 'Message waiting — resume to deliver',
+  messageMaybeNotArrived: 'A message may not have arrived',
   readySessionAccessibilityLabel: ({ session }: { session: string }) =>
     `Ready for review: ${session}`,
   // Inbox screen
@@ -24440,6 +24441,9 @@ const enProjects = {
       sessionsEmpty: "No sessions in this project yet.",
       sessionsMore: "Show more sessions",
       localChanges: "Local changes",
+      sinceYouWereHere: "Since you were here",
+      nothingSinceYouWereHere: "Nothing waits for you here",
+      sinceYouWereHerePartly: "Not everything could be read",
       scriptsEmpty: "No scripts found",
       scriptsPartial: "Some script definitions could not be inspected",
       scriptsUnavailable: "Couldn’t read scripts",

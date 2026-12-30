@@ -23193,6 +23193,7 @@ const widgetAddTranslations = { de: {
             project_scripts: 'Starte die Skripte, die dieses Projekt festlegt.',
             project_sessions: 'Sessions, die in diesem Projekt arbeiten.',
             project_changes: 'Dateien, die hier geändert, aber noch nicht committet sind.',
+            project_since_you_were_here: 'Was in diesem Projekt auf dich wartet, was nicht geklappt hat und was zurückgekommen ist.',
             project_readiness: 'Was für dieses Projekt eingerichtet ist und was noch fehlt.',
             project_automations: 'Was für dieses Projekt von selbst läuft.',
             usage_score: 'Wann jeder Agent im Laufe der Woche beschäftigt war.',
