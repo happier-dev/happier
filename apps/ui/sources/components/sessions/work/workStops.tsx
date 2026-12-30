@@ -154,6 +154,7 @@ const NO_STOPS: WorkStops = {
     stoppedHelpers: [], goOnOutcomes: new Map(), goOn: async () => [],
 };
 const WorkStopsContext = React.createContext<WorkStops>(NO_STOPS);
+const WorkStandstillContext = React.createContext<WorkStandstill | null>(null);
 const executeAction = createFrontDoorActionExecute();
 const RESUME_SETTINGS = ['backendEnabledByTargetKey'] as const;
 
@@ -479,9 +480,15 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                 && rows.get(target.key)?.status.state === 'stopped' ? (
                     <StoppedHelperResumeFacts key={target.key} itemKey={target.key} sessionId={target.sessionId} serverId={lead.serverId} onFacts={onResumeFacts} />
                 ) : null) : null}
-            {props.children}
+            <WorkStandstillContext.Provider value={standstill}>
+                {props.children}
+            </WorkStandstillContext.Provider>
         </WorkStopsContext.Provider>
     );
+}
+
+export function useWorkStandstill(): WorkStandstill | null {
+    return React.useContext(WorkStandstillContext);
 }
 
 export function useWorkStops(): WorkStops {

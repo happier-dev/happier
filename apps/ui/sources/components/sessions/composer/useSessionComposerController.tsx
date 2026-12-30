@@ -301,7 +301,7 @@ import { executeSessionComposerResolution } from "@/sync/domains/input/slashComm
 import { SessionWorkAgentsLine } from "@/components/sessions/work/SessionWorkAgentsLine";
 import { describeWorkAgents } from "@/components/sessions/work/workAgentsLine";
 import { WorkStandstillNote } from "@/components/sessions/work/WorkStandstillNote";
-import { useWorkStops } from "@/components/sessions/work/workStops";
+import { useWorkStandstill } from "@/components/sessions/work/workStops";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { resolveSessionActivityStatusBadgePresentation, shouldRetainSessionActivityStatusBadge, summarizeSessionManagedWorkflowRuns } from "@/components/sessions/workState/sessionActivityPresentation";
 import { SessionWorkerQuestion } from "@/components/sessions/work/SessionWorkerQuestion";
@@ -2125,7 +2125,7 @@ export function useSessionComposerController({
     const openSessionWork = useOpenSessionAgents({ target: { sessionId, serverId: sessionRouteServerId },
         pane: embedded ? undefined : pane ?? undefined });
     const workProjection = sessionWorkSources?.projection;
-    const standstill = useWorkStops().standstill;
+    const standstill = useWorkStandstill();
     const everyoneStopped = standstill !== null;
     const workAgentsLine = React.useMemo(() => workProjection && !embedded ? describeWorkAgents({
         projection: workProjection, leadStatus: sessionWorkSources?.leadStatus,
