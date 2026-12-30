@@ -610,7 +610,7 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
                 stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
             const items = buildInboxItems({ order, workGroups, sessionPresentation, accountServerId: scope.serverId,
                 workflowServerId: null, notices: [] });
-            const model: InboxModel = { ...createInboxAttentionFixture(scope.serverId), order, source, items, sessionPresentation,
+            const model: InboxModel = { ...createInboxAttentionFixture(scope.serverId), order, source, items, ungroupedItems: items, sessionPresentation,
                 workGroups, hasContent: true, hasPrimaryAttention: true, showCaughtUp: false, spansHomes: false, isLoading: false,
                 openApprovals: [], openUsageNotices: [], friendRequests: [], actionOperationEntries: [], pendingReadKeys: new Set(),
                 targetBySessionAddress: new Map(), readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,

@@ -161,7 +161,7 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
     const { model, liveItemsIncomplete } = admitted.snapshot;
     // Incomplete Artifact coverage must not certify an empty Inbox as caught up.
     if (!model.hasContent && (!model.showCaughtUp || liveItemsIncomplete)) return { status: model.isLoading ? 'loading' : 'unavailable' };
-    const items = model.items.map(item => canonicalInboxItem(item, scope));
+    const items = model.ungroupedItems.map(item => canonicalInboxItem(item, scope));
     if (items.some(item => item === null)) return { status: 'unavailable' };
     if (model.workGroups.some(group => group.items.some(item => item.kind === 'workflow_run'))
         && (!model.workflowAttention.serverId

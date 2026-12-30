@@ -896,6 +896,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(stalled()).toContain(unplaced.id);
             expect(stalled()).not.toContain(loaded.id);
             expect(stalled()).not.toContain(withPermission.id);
+            expect(await readInbox()).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+                expect.objectContaining({ key: expect.stringMatching(/^stalled:/), focus: { kind: 'session', serverId, id: loaded.id } }),
+                expect.objectContaining({ view: 'needs_you', focus: { kind: 'session', serverId, id: withPermission.id } }),
+                expect.objectContaining({ key: expect.stringMatching(/^stalled:/), focus: { kind: 'session', serverId, id: unplaced.id } }),
+            ]) } });
             await act(async () => publishMachine(true));
             expect(model?.sharedCauses).toMatchObject([{ standing: 'repaired', repairedAtMs: at + 10 }]);
             expect(standings()).toEqual({ [first.id]: 'unknown', [loaded.id]: 'unknown', [withPermission.id]: 'needs_you' });
@@ -974,6 +979,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect(listed()).toEqual(expect.arrayContaining(['limited', 'signed-out-other', 'signed-out-lent', 'signed-out-lent-too', 'signed-out-own'])));
             expect(listed()).not.toContain('signed-out-alone');
             expect(listed()).not.toContain('signed-out-pool');
+            expect(await readInbox()).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+                expect.objectContaining({ type: 'update', focus: { kind: 'session', serverId, id: 'signed-out-alone' } }),
+                expect.objectContaining({ type: 'update', focus: { kind: 'session', serverId, id: 'signed-out-pool' } }),
+                expect.objectContaining({ type: 'update', focus: { kind: 'session', serverId, id: 'signed-out-other' } }),
+            ]) } });
 
             await publish('signed-out-alone', 'went-on', 'in_progress', 10);
             expect(standings()).toEqual([{ 'signed-out-alone': 'resumed', 'signed-out-pool': 'waiting' }]);

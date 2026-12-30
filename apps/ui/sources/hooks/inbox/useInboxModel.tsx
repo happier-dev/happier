@@ -131,6 +131,8 @@ export type InboxModel = Readonly<{
     dismissAccountNotice: (entry: AccountNoticeArtifact) => Promise<void>;
     setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
     items: readonly InboxItem[];
+    /** The individual items before the UI folds any of them into shared causes. */
+    ungroupedItems: readonly InboxItem[];
     sharedCauses: readonly InboxSharedCause[];
     /** Current canonical Activity facts, including Sessions that no longer need an answer. */
     sessionCandidates: readonly SessionActivityAttention[];
@@ -669,6 +671,7 @@ function useCreateInboxModel(
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
+        ungroupedItems: projectedItems,
         sharedCauses,
         order,
         sessionCandidates: overview.candidates,
@@ -735,6 +738,7 @@ function useCreateInboxModel(
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
+        projectedItems,
         sharedCauses,
         overview.candidates,
         discussionAttention,

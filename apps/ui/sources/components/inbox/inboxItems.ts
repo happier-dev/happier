@@ -165,7 +165,7 @@ export type InboxItem = Readonly<{
     pending?: PendingOccurrenceRank;
     read: boolean;
     remindAt?: number;
-    focus: InboxItemFocus;
+    focus: Exclude<InboxItemFocus, { kind: 'cause' }>;
     pageRoute: string;
     workStatus?: WorkStatusPresentation;
     phase?: 'attention' | 'live';
