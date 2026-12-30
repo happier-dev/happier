@@ -253,9 +253,7 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
             const source = candidate.presentationSource;
             const connected = getSessionStatus(candidate.session, nowMs, { presentationSource: source }).isConnected;
             const status = presentInboxSessionStatus(candidate.session, nowMs, source);
-            // A row that asks shows how long its request has waited, not when its Session last did something.
-            const askedAt = requiresInboxPromptCard(entry) ? readInboxSessionTopRequest(entry)?.createdAt : null;
-            const time = <InboxRelativeTime timestamp={askedAt ?? candidate.meaningfulActivityAt ?? resolveSessionListRenderableMeaningfulActivityAt(candidate.session)} />;
+            const time = <InboxRelativeTime timestamp={readInboxSessionRowTime(entry)} />;
             const menu = page ? <InboxSessionRowMenu session={candidate.session} presentationSource={source} settle={props.settle} setReminder={props.setReminder} /> : undefined;
             if (requiresInboxPromptCard(entry)) {
                 return (
