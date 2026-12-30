@@ -264,6 +264,25 @@ describe('PhoneDestinationsMenu', () => {
         expect(menuOf(screen).props.popoverAnchorAlign).toBe('end');
     });
 
+    // Lab first-open final-1212, third phone (owner 12-30): the open More is a sheet over the dimmed page, under half
+    // its height, and More is the one marked control of the bar.
+    it('opens over a dimmed page as the marked control, scrolling its own list', async () => {
+        const { TabBarSelectionPill } = await import('@/components/ui/navigation/TabBarSelectionPill');
+        const screen = await renderMenu();
+        const marked = (testID: string) => screen.findByTestId(testID)!.findAllByType(TabBarSelectionPill).length;
+        expect({ veil: screen.findByTestId('phone-more-veil'), more: marked('phone-launcher-button'), tab: marked('tabbar-tab-sessions') })
+            .toEqual({ veil: null, more: 0, tab: 1 });
+        await act(async () => { menuOf(screen).props.onOpenChange(true); });
+        expect(screen.findByTestId('phone-more-veil')).not.toBeNull();
+        expect({ more: marked('phone-launcher-button'), tab: marked('tabbar-tab-sessions') }).toEqual({ more: 1, tab: 0 });
+        // The open page is still announced as the selected tab: More only shows as open.
+        expect(screen.findHostByTestId('tabbar-tab-sessions')?.props['aria-selected']).toBe(true);
+        expect(menuOf(screen).props.maxHeightCap).toBeLessThan(900 / 2);
+        await act(async () => { menuOf(screen).props.onOpenChange(false); });
+        expect(screen.findByTestId('phone-more-veil')).toBeNull();
+        expect({ more: marked('phone-launcher-button'), tab: marked('tabbar-tab-sessions') }).toEqual({ more: 0, tab: 1 });
+    });
+
     it("leads with decision 15's More order and keeps plugin destinations under the hairline, then Customize", async () => {
         setCatalog({
             // `quiet` asks for no placement: contextual (owner Q3), so it waits in Customize, not here.
@@ -275,11 +294,11 @@ describe('PhoneDestinationsMenu', () => {
         const { onBar, ...sections } = groups(menu);
         expect(onBar?.every(id => id.startsWith('phone-launcher-main:'))).toBe(true);
         expect(sections).toEqual({
-            // Home leads More, then Search in its existing role, then decision 15's order: Sessions, External sessions,
+            // Home leads the one list, then Search in its existing role, then decision 15's order: Sessions, External sessions,
             // Reviews, Boards, Machines and Settings. A phone has no rail, so Machines is an ordinary row.
             // The rest follow in catalog order; every destination stays in More until the person places it on Bar.
-            home: ['phone-launcher-home'],
             more: [
+                'phone-launcher-home',
                 'sessions-search-all-button',
                 'compact-app-destination:sessionsLibrary',
                 'external-sessions-browse-button',
@@ -370,7 +389,7 @@ describe('PhoneDestinationsMenu', () => {
         setCatalog({ pages: [], navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { artifacts: 'pinned' } } } });
         const menu = await renderMenu();
         const sections = groups(menu);
-        expect(Object.keys(sections)).toEqual(['home', 'more', 'onBar', 'customize']);
+        expect(Object.keys(sections)).toEqual(['more', 'onBar', 'customize']);
         // The bar's own tabs lead Pinned (open only: they are the fixed tabs), then what the person pinned.
         expect(sections.onBar?.[0]).toBe('phone-launcher-main:sessions');
         expect(sections.onBar?.at(-1)).toBe('compact-app-destination:artifacts');

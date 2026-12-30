@@ -28,6 +28,7 @@ import { usePublishCockpitBarScrolls } from './cockpitBarScrollState';
 import { NAMED_TRACK_FADE_PX, resolveNamedTrackRevealX, useNamedTabFit, type NamedTabFit, type NamedTabMeasure } from './namedTabTrack';
 import { resolveCockpitTrackFadePx, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX, resolveCockpitTrackViewportWidth } from './cockpitTrackReveal';
 import { CockpitBarFoldedContext } from '../pageBarChromeFold';
+import { PhoneMoreOpenProvider, PhoneMoreVeil, useReportPhoneMoreOpen } from './phoneMoreSheet';
 import { t } from '@/text';
 import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import type { KeyboardCommandId } from '@/keyboard/types';
@@ -221,8 +222,11 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
         onMeasure: props.onNamesMeasure });
     const onNamesOverflow = props.onNamesOverflow;
     React.useEffect(() => { onNamesOverflow?.(names.fit.overflows); }, [names.fit.overflows, onNamesOverflow]);
+    // While More is open it is the marked control: the open tab rests, and is still announced as the selected one.
+    const [moreOpen, setMoreOpen] = React.useState(false);
     const renderTab = (tab: CockpitTabBarTabDefinition<TSurface>, fixedBesideTrack = false) => {
-        const active = tab.id === props.activeSurface;
+        const selected = tab.id === props.activeSurface;
+        const active = selected && !moreOpen;
         const surfaceState = resolveThemeSurfaceState('tab-bar', { disabled: tab.disabled, selected: active });
         const tintColor = active ? theme.colors.text.primary : restInk.color;
         const hold = props.onTabLongPress && !tab.disabled ? () => props.onTabLongPress?.(tab.id, anchors.get(tab.id) ?? null) : undefined;
@@ -253,7 +257,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                 accessibilityRole="tab"
                 accessibilityLabel={tab.accessibilityLabel ?? tab.label}
                 accessibilityHint={tab.unavailableReason}
-                selected={active}
+                selected={selected}
                 accessibilityActions={props.bandAccessibilityActions}
                 onAccessibilityAction={props.onBandAccessibilityAction
                     ? (event) => props.onBandAccessibilityAction?.(event.nativeEvent.actionName)
@@ -286,6 +290,8 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
     const trackTabs = names.fit.leadFixed ? props.tabs.slice(1) : props.tabs;
 
     return (
+        <PhoneMoreOpenProvider onOpenChange={setMoreOpen}>
+        {moreOpen ? <PhoneMoreVeil /> : null}
         <FloatingTabBarSurface testID={props.barTestId} bottomInset={props.bottomInset} opaqueBand={props.opaqueBand ?? true}
             trailingAccessory={props.trailingAccessory}>
             {/* The phone bar is the app's navigation landmark, as the rail is on a wide window: tabs and More inside it. */}
@@ -333,6 +339,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                     : props.trailing}
             </Animated.View>
         </FloatingTabBarSurface>
+        </PhoneMoreOpenProvider>
     );
 }
 
@@ -543,6 +550,9 @@ CockpitTabBarAction.displayName = 'CockpitTabBarAction';
 export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActionProps & Readonly<{ metrics: TabBarMetrics }>>((props, ref) => {
     const { theme } = useUnistyles();
     const { metrics } = props;
+    useReportPhoneMoreOpen(props.expanded === true);
+    // An open menu marks its button as the open tab is marked; only the open item is the current page.
+    const active = props.selected === true || props.expanded === true;
     return (
         <HappierPressable
             controlRef={(node) => {
@@ -568,12 +578,12 @@ export const CockpitTabBarActionView = React.forwardRef<View, CockpitTabBarActio
             expanded={props.expanded}
             {...(props.selected ? { current: 'page' as const } : {})}
         >
-            {props.selected ? <TabBarSelectionPill radius={metrics.activePillRadius} named={metrics.showLabels} /> : null}
+            {active ? <TabBarSelectionPill radius={metrics.activePillRadius} named={metrics.showLabels} /> : null}
             <View style={styles.iconContainer}>
-                <ChromeGlyph name={props.icon} size={metrics.iconSize} active={props.selected === true} />
+                <ChromeGlyph name={props.icon} size={metrics.iconSize} active={active} />
             </View>
             {metrics.showLabels ? (
-                <Text numberOfLines={1} style={[styles.label, props.selected ? styles.labelActive : styles.labelInactive]}>{props.visibleLabel ?? props.label}</Text>
+                <Text numberOfLines={1} style={[styles.label, active ? styles.labelActive : styles.labelInactive]}>{props.visibleLabel ?? props.label}</Text>
             ) : null}
         </HappierPressable>
     );

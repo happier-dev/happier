@@ -20,6 +20,7 @@ import { Modal } from '@/modal';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { CockpitTabBarAction, type CockpitTabBarTabDefinition } from './CockpitTabBar';
+import { usePhoneMoreSheetMaxHeightPx } from './phoneMoreSheet';
 import { sfSymbolForCockpitTabIcon } from './cockpitTabSymbols';
 import type { NamedTabMeasure } from './namedTabTrack';
 import { resolveDetailPhoneBarFit, resolveDetailPhonePlacement, type PhoneBarNames, type PhonePlacementItem } from './detailPhoneNavigationProjection';
@@ -288,6 +289,7 @@ export const DetailPhoneMoreMenu = React.memo(function DetailPhoneMoreMenu(props
 }>) {
     const { entries, open, testIDPrefix: prefix } = props;
     const pageActions = props.pageActions ?? NO_PAGE_ACTIONS;
+    const sheetMaxHeight = usePhoneMoreSheetMaxHeightPx();
     const pinnedTitle = t('phoneNav.bar.pinnedSection');
     const categoryTitles = React.useMemo(() => ({ pinned: pinnedTitle }), [pinnedTitle]);
     const { items, selectedId } = React.useMemo<{ items: readonly DropdownMenuItem[]; selectedId: string | null }>(() => {
@@ -344,5 +346,5 @@ export const DetailPhoneMoreMenu = React.memo(function DetailPhoneMoreMenu(props
         separateCategories={pageActions.length > 0}
         selectedId={selectedId}
         onSelect={handleMenuSelect}
-        matchTriggerWidth={false} placement="top" trigger={renderTrigger} />;
+        matchTriggerWidth={false} placement="top" maxHeightCap={sheetMaxHeight} trigger={renderTrigger} />;
 });

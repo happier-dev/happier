@@ -15,6 +15,7 @@ import { NavigationPlacementPinButton } from '@/components/ui/navigation/Navigat
 import { useNavigationSurfacePlacement } from '@/components/ui/navigation/useNavigationSurfacePlacement';
 import { resolveTabBarMetrics, type TabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
 import { CockpitTabBarActionView, type CockpitTabBarTabDefinition } from '@/components/navigation/mobile/chrome/bars/CockpitTabBar';
+import { usePhoneMoreSheetMaxHeightPx } from '@/components/navigation/mobile/chrome/bars/phoneMoreSheet';
 import { MainAppTabBar } from '@/components/navigation/mobile/chrome/bars/MainAppTabBar';
 import { resolveMainAppTabFacts, useMainAppTabKeys } from '@/components/navigation/mobile/chrome/bars/useMainAppTabDefinitions';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
@@ -111,6 +112,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     const { destinations, currentId, activate } = useColumnDestinations(undefined);
     const pluginPages = usePluginAppPagesMenu();
     const placement = useNavigationSurfacePlacement('phoneLauncher');
+    const sheetMaxHeight = usePhoneMoreSheetMaxHeightPx();
     const openHome = useOpenPhoneHome();
     const onHome = input.main?.activeId === PHONE_HOME_ROUTE;
     const [open, setOpen] = React.useState(false);
@@ -223,7 +225,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             };
         };
         return [
-            { id: PHONE_HOME_ROUTE, testID: 'phone-launcher-home', title: t('common.home'), category: 'home',
+            { id: PHONE_HOME_ROUTE, testID: 'phone-launcher-home', title: t('common.home'), category: 'more',
                 icon: <Icon name={HOME_ICON} />, checked: onHome },
             ...mainPlaced.overflow.map((entry) => mainItem(entry.key, false)),
             ...placed.overflow.map((entry) => entryItem(entry, false)),
@@ -307,6 +309,7 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
             popoverAnchorAlign="end"
             matchTriggerWidth={false}
             maxWidthCap={280}
+            maxHeightCap={sheetMaxHeight}
             popoverPortalWebTarget="body"
             popoverAccessibilityLabel={t('navigationPlacement.phoneLauncher')}
             trigger={({ open: expanded, toggle }) => input.native
