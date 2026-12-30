@@ -28,7 +28,7 @@ import { t } from '@/text';
 
 import { WorkflowAgentDetail } from '../../presentation/WorkflowAgentDetail';
 import { WorkflowLifecycleStatus } from '../../presentation/WorkflowLifecycleStatus';
-import { describeWorkflowInvocationAttempt } from '../../presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationAttempt, describeWorkflowInvocationLifecycle } from '../../presentation/workflowLifecyclePresentation';
 import { describeKnownWorkflowRunFailure, describeWorkflowResultContractFailure, describeWorkflowSavedContentAuthorshipProblem } from '../../presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '../../presentation/workflowUsagePresentation';
 import { serializeWorkflowReviewValue, WorkflowReviewValue } from '../../run/WorkflowReviewCard';
@@ -230,6 +230,8 @@ export function WorkflowStepIoOutputPane(
   // lifecycle, above any reason. A recorded code is a technical fact: the Run page's details keep it.
   const endedLifecycle = run.state === 'ready' && run.lifecycle !== undefined && run.lifecycle !== 'completed'
     ? run.lifecycle : null;
+  const shownReasonMessage = specificReason === null && reason?.message && reason.message !== knownReason ? reason.message : null;
+  const failedWithReason = endedLifecycle === 'failed' && (knownReason !== null || shownReasonMessage !== null);
   const pinned = findWorkflowPinnedOutput(props.pins, props.occurrencePath);
   const [reportOpen, setReportOpen] = React.useState(false);
   const shownValue: JsonValue | undefined =
@@ -332,17 +334,22 @@ export function WorkflowStepIoOutputPane(
         {/* A pinned output says so above it, with its way back. */}
         {pinned === null || pinControl === null ? null : <View style={styles.pinned}>{pinControl}</View>}
         {run.state === 'ready' && (run.reason !== undefined || endedLifecycle !== null) ? (
-          <View style={styles.failureCard} testID={`${testIDPrefix}-output-failure-diagnostics`}>
-            {endedLifecycle !== null ? (
+          <View style={[styles.failureCard, failedWithReason ? styles.failureNotice : null]} testID={`${testIDPrefix}-output-failure-diagnostics`}>
+            {/* The step's head already says "Failed"; the notice leads with why (lab `.wc-oerr`). */}
+            {failedWithReason ? <OutputFailureMark testID={`${testIDPrefix}-output-lifecycle`}
+                label={describeWorkflowInvocationLifecycle('failed', { blockKind: block?.kind ?? null }).label} />
+              : endedLifecycle !== null ? (
               <WorkflowLifecycleStatus lifecycle={endedLifecycle} blockKind={block?.kind ?? null}
                 testID={`${testIDPrefix}-output-lifecycle`} />
             ) : null}
-            {knownReason !== null ? (
-              <Text style={styles.failureMessage}>{knownReason}</Text>
-            ) : null}
-            {specificReason === null && reason?.message && reason.message !== knownReason ? (
-              <Text selectable style={styles.failureMessage}>{reason.message}</Text>
-            ) : null}
+            {knownReason === null && shownReasonMessage === null ? null : <View style={styles.failureText}>
+              {knownReason !== null ? (
+                <Text style={failedWithReason ? styles.failureTitle : styles.failureMessage}>{knownReason}</Text>
+              ) : null}
+              {shownReasonMessage !== null ? (
+                <Text selectable style={!failedWithReason ? styles.failureMessage : knownReason === null ? styles.failureTitle : styles.failureDetail}>{shownReasonMessage}</Text>
+              ) : null}
+            </View>}
           </View>
         ) : null}
         {saidByFailureCard ? null : <View style={styles.inset}>
@@ -425,6 +432,14 @@ function OutputMetric(props: Readonly<{ icon: IconName; label: string }>) {
 /** The column's name and up to this many choices share one line; more take the line below it. */
 const HEADING_TABS_MAX = 3;
 
+/** The failure's glyph; its state is a word for a screen reader. */
+function OutputFailureMark(props: Readonly<{ label: string; testID: string }>): React.ReactElement {
+  const { theme } = useUnistyles();
+  return <View accessible accessibilityRole="image" accessibilityLabel={props.label} testID={props.testID} style={styles.failureMark}>
+    <Icon name="warning" size={ICON_SIZE.sm} color={theme.colors.state.danger.foreground} />
+  </View>;
+}
+
 const styles = StyleSheet.create((theme) => ({
   pane: { flex: 1, minHeight: 0 },
   scroll: { flex: 1, minHeight: 0 },
@@ -462,6 +477,11 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
     alignItems: 'flex-start',
   },
+  failureNotice: { flexDirection: 'row', gap: theme.space.s10, backgroundColor: theme.colors.state.danger.background },
+  failureMark: { paddingTop: theme.space.s2 },
+  failureText: { flexShrink: 1, minWidth: 0, gap: theme.space.s2 },
+  failureTitle: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.state.danger.foreground },
+  failureDetail: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
   failureMessage: { ...Typography.variant('body'), color: theme.colors.text.primary },
   codeBlock: {
     ...Typography.variant('label', 'regular'),

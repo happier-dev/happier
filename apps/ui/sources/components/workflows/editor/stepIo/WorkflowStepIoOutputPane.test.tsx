@@ -266,7 +266,10 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(diagnostics).not.toBeNull();
     const text = screen.getTextContent();
     expect(text).not.toContain('tool_denied');
-    expect(text).toContain(describeWorkflowInvocationLifecycle('failed', { blockKind: 'step' }).label);
+    // The step's head says "Failed"; the notice leads with why and keeps the state for a screen reader.
+    const failed = describeWorkflowInvocationLifecycle('failed', { blockKind: 'step' }).label;
+    expect(text).not.toContain(failed);
+    expect(screen.findHostByTestId('test-output-lifecycle')?.props.accessibilityLabel).toBe(failed);
     expect(text.split('Action requires explicit approval').length - 1).toBe(1);
     expect(text).not.toContain('workflows.run.stepIo.noOutput');
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();

@@ -3528,10 +3528,12 @@ describe('WorkflowEditorHostScreen composition', () => {
         await edit('Written by the agent', 'session-agent');
         expect(offered()).toMatchObject({ sessionId: 'session-agent', state: 'applied' });
 
-        await act(async () => { expect(await offered()!.undo()).toBe('done'); });
+        const held = offered()!;
+        await act(async () => { expect(await held.undo()).toBe('done'); });
         expect(readBodyProps()!.draftStore.get()).toEqual(original);
         expect(offered()).toMatchObject({ sessionId: 'session-agent', state: 'undone' });
-        await act(async () => { expect(await offered()!.redo()).toBe('done'); });
+        // The notice's Redo still holds the offer from before its Undo.
+        await act(async () => { expect(await held.redo()).toBe('done'); });
         expect(readBodyProps()!.draftStore.get()!.blocks[0]).toMatchObject({ document: { text: 'Written by the agent' } });
         expect(readBodyProps()!.highlightedBlockIds).toEqual([blockId]);
 

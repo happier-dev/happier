@@ -17,6 +17,8 @@ export type WorkflowEditorAgentEdit = Readonly<{
     draftId: string;
     sessionId: string;
     state: CurrentUiContextAgentEdit['state'];
+    /** The revision the agent's edit made. It names that edit through its Undo and Redo. */
+    editRevision: number;
     /** The draft revision it left. Any later edit is newer, and the offer ends. */
     revision: number;
     changedBlockIds: readonly string[];
@@ -50,6 +52,7 @@ export function WorkflowEditorCurrentContext(props: Readonly<{
         ...(agentEdit === null ? {} : { agentEdit: {
             sessionId: agentEdit.sessionId,
             state: agentEdit.state,
+            icon: 'tree-structure' as const,
             title: agentEdit.changedBlockIds.length > 0
                 ? t('sideChat.agentEdit.stepsChanged', { count: agentEdit.changedBlockIds.length }) : t('workflows.editor.history.agent'),
             detail: t('sideChat.agentEdit.inYourDraft'),

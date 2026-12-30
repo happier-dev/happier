@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextAgentEdit, CurrentUiContextAgentEditOutcome, CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -90,10 +91,10 @@ function AgentEditStrip({ edit, compact }: Readonly<{ edit: CurrentUiContextAgen
         </View>;
     }
     return <View testID="side-chat-agent-edit" style={styles.strip} accessibilityRole="summary">
-        <Icon name="file-text" size={ICON_SIZE.sm} />
+        <Icon name={edit.icon ?? 'file-text'} size={ICON_SIZE.sm} />
         <View style={styles.text}>
             <Text variant="body" emphasis="semiBold" style={styles.title} numberOfLines={1}>{edit.title}</Text>
-            {unsettled || edit.detail ? <Text variant="meta" style={styles.detail} numberOfLines={2} accessibilityLiveRegion="polite">
+            {unsettled || edit.detail ? <Text variant="meta" style={[styles.detail, unsettled ? null : styles.quiet]} numberOfLines={unsettled ? 2 : 1} accessibilityLiveRegion="polite">
                 {unsettled ? outcomeText(unsettled) : edit.detail}
             </Text> : null}
         </View>
@@ -103,18 +104,22 @@ function AgentEditStrip({ edit, compact }: Readonly<{ edit: CurrentUiContextAgen
 }
 
 const styles = StyleSheet.create((theme) => ({
+    // On the composer card's edges, a card of its own (lab `.sca-undo`).
     strip: {
-        flexDirection: 'row', alignItems: 'center', gap: theme.space.s10,
-        paddingVertical: theme.space.s8, paddingHorizontal: theme.space.s12,
+        flexDirection: 'row', alignItems: 'center', gap: theme.space.s8,
+        marginHorizontal: COMPOSER_CONTENT_HORIZONTAL_INSET,
+        paddingVertical: theme.space.s8, paddingLeft: theme.space.s12, paddingRight: theme.space.s8,
         borderRadius: theme.borderRadius.lg, borderWidth: 1, borderColor: theme.colors.border.subtle,
-        backgroundColor: theme.colors.surface.elevated,
+        backgroundColor: theme.colors.surface.base,
     },
     settled: {
         flexDirection: 'row', alignItems: 'center', gap: theme.space.s8,
-        paddingVertical: theme.space.s6, paddingHorizontal: theme.space.s12,
+        marginHorizontal: COMPOSER_CONTENT_HORIZONTAL_INSET,
+        paddingVertical: theme.space.s6, paddingHorizontal: theme.space.s4,
     },
     bar: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1, minWidth: 0 },
     text: { flex: 1, minWidth: 0 },
     title: { color: theme.colors.text.primary },
     detail: { color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
+    quiet: { color: theme.colors.text.tertiary },
 }));
