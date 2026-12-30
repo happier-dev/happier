@@ -37,11 +37,33 @@ export const SAID = {
   brophion: { by: 'Brophion', on: 'App Store', at: '2026-11', href: APPLE('ru'), text: 'Best app ever, kudos to creators' },
   tinker: { by: '@SincySI', on: 'X', at: '2026-12', href: X('SincySI/status/2136396326975746252'), lang: 'zh', text: '最近发现一个非常值得折腾的开源项目：Happier。', en: 'Recently found an open source project that is really worth tinkering with: Happier.' },
   krzysztof: { by: 'Krzysztof Maciejewski', on: 'Google Play', at: '2026-12', href: PLAY, text: 'ideal for selfhost multi machine agent Development' },
+  theoAgain: { by: 'Theo', role: 'who makes T3 Code', on: 'X', at: '2026-12', href: X('theo/status/2134022098205200423'), text: 'There are lots of other incredible ADEs now! Bb, orca, and happier have all impressed me a lot […]' },
+  hq: { by: 'sergedc', worksOnIt: true, on: 'Reddit', at: '2026-10', href: 'https://www.reddit.com/r/hermesagent/comments/1x8cuxy/solo_founder_automating_a_small_business_with/phbkfxv/', text: 'I highly recommend you to check out happier. To run a company with multiple servers and development work and work on your own computer etc.... It is the perfect HQ.' },
+  best: { by: '@quanruzhuoxiu', on: 'X', at: '2026-03', href: X('quanruzhuoxiu/status/2031975628778717345'), lang: 'zh', text: '哈哈哈，还别说，happier 是基于 happy fork 开发的，目前体验下来是最佳的！', en: 'Haha, joking aside: happier is built as a fork of happy, and from what I’ve tried so far it’s the best!' },
+  heavy: { by: 'kiedistv', on: 'Reddit', at: '2026-11', href: 'https://www.reddit.com/r/ClaudeCode/comments/1x97csh/comment/19t189ggxjn0j/', text: 'I am a heavy user of happier […] It is awesome and I\'m yet to have issues with sub use.' },
+  treasure: { by: '@realfxw', on: 'X', at: '2026-12', href: X('realfxw/status/2129742695107264530'), lang: 'zh', text: '最近在 GitHub 上发现一个宝藏开源项目 Happier […] 堪称 AI 编程 Agent 的「全平台指挥中心」！', en: 'Recently found a gem of an open source project on GitHub: Happier […] You could call it the command centre for AI coding agents, on every platform!' },
+  tether: { by: '@49agents', role: 'who makes 49agents', on: 'X', at: '2026-08', href: X('49agents/status/2093448113876787609'), text: 'happier is the first thing i see that actually breaks the tether.' },
+  beyond: { by: 'HandiYin', on: 'GitHub', at: '2026-02', href: GITHUB('issues/57'), text: 'it’s been incredibly useful for supporting AI tools beyond Codex/Claude. Really impressive progress.' },
+  friction: { by: '@SmmQian', on: 'X', at: '2026-12', href: X('SmmQian/status/2129889566027059557'), lang: 'zh', text: '一处配置 MCP 所有机器通用加会话跨端接力 两处加起来就把多工具的摩擦磨平了', en: 'MCP set up once for all machines, and sessions you hand from one device to the next: together they smooth away the friction of using many tools.' },
+  onthego: { by: 'eusip', worksOnIt: true, on: 'GitHub', at: '2026-08', href: GITHUB('pull/158#issuecomment-5319453732'), text: 'It\'s a great project. I enjoy being able to monitor coding sessions on the go.' },
+  messaging: { by: 'ed1pl1', worksOnIt: true, on: 'GitHub', at: '2026-12', href: GITHUB('issues/1233'), text: 'Happier\'s existing cross-session messaging is already very useful.' },
+  clean: { by: '@SilentHacks0', on: 'X', at: '2026-12', href: X('SilentHacks0/status/2137969892934774943'), text: 'Your UI and site are clean, I dig it […]' },
+  approving: { by: '@Patata_HQ', on: 'X', at: '2026-12', href: X('Patata_HQ/status/2128570005298000124'), text: 'approving agent runs from phone feels handy' },
   minakoto: { by: 'minakoto00', on: 'GitHub', at: '2026-02', href: GITHUB('discussions/37#discussioncomment-15854685'), text: 'This is truly amazing, really hope this project gets more visibility. Excited about this.' },
   jacob: { by: 'Jacob-Lasky', worksOnIt: true, on: 'GitHub', at: '2026-10', href: GITHUB('pull/585#issuecomment-6234272148'), text: 'thanks for having such a clear and easy process to contribute! This is a great open source project and I\'m excited to keep using it :)' },
+  product: { by: 'Interfish', worksOnIt: true, on: 'GitHub', at: '2026-10', href: GITHUB('pull/740#issuecomment-6498849362'), text: 'Glad to contribute. Happier is a great product!' },
+  loveusing: { by: 'saketsawrav', worksOnIt: true, on: 'GitHub', at: '2026-06', href: GITHUB('pull/183#issuecomment-4757640168'), text: 'Thank you for the project, love using it.' },
+  terminalwork: { by: 'bk_oh2309', on: 'App Store', at: '2026-07', href: APPLE('us'), text: 'Great for terminal work' },
+  naveen: { by: 'Naveen N', on: 'Google Play', at: '2026-10', href: PLAY, text: 'Really a good project...!' },
+  thanks: { by: 'Mertixd', on: 'GitHub', at: '2026-12', href: GITHUB('discussions/1306'), text: 'Thanks for making Happier!' },
+  aplus: { by: 'Terry Wagner', on: 'Google Play', at: '2026-12', href: PLAY, text: 'A++' },
   oliver: { by: 'Oliver_021', on: 'App Store', at: '2026-10', href: APPLE('jp'), text: 'That is so great, unbelievable' },
   loveit: { by: 'hellocrazyinc-hue', on: 'GitHub', at: '2026-05', href: GITHUB('issues/174'), text: 'Love the app and updates! Great work team!' },
 };
+
+/** How many more people's words like these we found and don't quote: clear praise only, without the friendly "can't wait to try it", promotion, or anything
+ *  mixed. 131 of them were said on our Discord, where nobody wrote for a website: they are counted, never shown. Counted on 30 December 2026. */
+export const MORE = 138;
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const when = (at) => { const [year, month] = at.split('-'); return `${MONTHS[month - 1]} ${year}`; };
