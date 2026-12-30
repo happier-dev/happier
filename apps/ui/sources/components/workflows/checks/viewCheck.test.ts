@@ -7,7 +7,7 @@ import { WorkflowTriggerAddRequestV1Schema, type WorkflowTriggerSetV1 } from '@h
 import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
 import { AT_ONCE, buildCheckMessage, buildDiscussionListCheckWrite, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
-    renderCheckMessage, roundToStep, suggestCheckLimit, type ViewCheckValue } from './viewCheck';
+    renderCheckMessage, roundToStep, suggestCheckLimit, suggestCheckSide, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
 const start = Date.UTC(2026, 1, 23);
@@ -203,6 +203,13 @@ describe('a check of a saved Data View', () => {
 
     it('writes the number it read into the message', () => {
         expect(renderCheckMessage(value.message, 47)).toBe('47. You wanted to know below 50.');
+    });
+
+    it('starts above when the numbers rest on zero, which nothing could go below', () => {
+        expect(suggestCheckSide(readings([0, 0, 3, 0, 0]).series.periods)).toBe('above');
+        expect(suggestCheckSide(readings([0, -4, 3, -2, 0]).series.periods)).toBe('below');
+        expect(suggestCheckSide(readings([61, 59, 63]).series.periods)).toBe('below');
+        expect(suggestCheckSide([])).toBe('below');
     });
 
     it('starts at a round number the chart can show', () => {

@@ -6,6 +6,8 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { isWorkflowSeriesCondition, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { readStoredHostedViewTitle } from '@/components/workflows/library/workflowLibraryCollection';
 import type { TriggerSummarySource } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -93,7 +95,7 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                     : deadline !== undefined && deadline > now ? { kind: 'paused', until: deadline } as const : UNAVAILABLE;
             rows.push({
                 automationId: set.automationId, triggerId: trigger.id,
-                key: JSON.stringify([set.automationId, trigger.id]), name: set.name ?? null,
+                key: JSON.stringify([set.automationId, trigger.id]), name: readStoredHostedViewTitle(set.name) ?? null,
                 projectId: set.deploymentEnvironment?.projectSourceId ?? null,
                 sourceKind: destination.kind === 'data_view' ? 'data_view' : 'workflow_metric',
                 looker: destination.kind === 'data_view' || set.executionPlacement === 'cloud' ? 'home' : 'computer',
@@ -177,7 +179,14 @@ export function useMonitoringMetricChecks(lifetime: ServerAccountScopeLifetime |
         return () => { controller.abort(); retirement.dispose(); };
     }, [hasPrivate, lifetime, presented, sets]);
     const conditions = privateChecks && privateChecks.lifetime === lifetime ? privateChecks.conditions : undefined;
-    const rows = useMemo(() => projectMonitoringMetricChecks(sets, conditions), [sets, conditions]);
+    const named = useMemo(() => projectMonitoringMetricChecks(sets, conditions), [sets, conditions]);
+    // The Home keeps no name for a private check: here it is called like the View it reads.
+    const unnamedViews = useMemo(() => [...new Set(named.flatMap(row => row.name === null && row.destination.kind === 'data_view' ? [row.destination.artifactId] : []))], [named]);
+    const titles = useArtifactTitleProjections(lifetime?.scope ?? null, unnamedViews, presented, null, lifetime ?? undefined);
+    const rows = useMemo(() => unnamedViews.length === 0 ? named : named.map(row => {
+        const title = row.name === null && row.destination.kind === 'data_view' ? titles[unnamedViews.indexOf(row.destination.artifactId)] : null;
+        return title ? { ...row, name: title } : row;
+    }), [named, titles, unnamedViews]);
     // A private check is recognised only once its own details were read: until then the list isn't complete.
     const identifying = status === 'ready' && hasPrivate && conditions === undefined;
     return { rows, status: status === 'failed' ? 'unavailable' : identifying ? 'loading' : status, retry };

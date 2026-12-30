@@ -64,7 +64,8 @@ function readWorkflowLibraryDefinitionState(definition: WorkflowLibraryDefinitio
         ?? (definition.triggers.length > 0 && definition.triggers.every(trigger => trigger.enabled === false) ? 'off' : null);
 }
 
-function readStoredHostedViewTitle(name: string | undefined) {
+/** The name a set was given; the words an unnamed one is stored under are none. */
+export function readStoredHostedViewTitle(name: string | undefined) {
     return name === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 || name === WORKFLOW_TRIGGER_SET_STORAGE_NAME ? undefined : name;
 }
 

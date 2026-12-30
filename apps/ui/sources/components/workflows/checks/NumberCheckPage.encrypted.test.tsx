@@ -1,5 +1,5 @@
 import { WORKFLOW_TRIGGER_LIST_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
-import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -29,7 +29,7 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
     const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: AUTOMATION, revision: 1, triggerId: TRIGGER });
     const home = createWorkflowAutomationHttpBoundary();
     // Nothing the Home hands out says that this delivery is a check: only its kept looks do.
-    home.rows.set(AUTOMATION, AutomationDefinitionDetailSchema.parse({ ...definition, enabled: true, name: 'Signups', assignments: [],
+    home.rows.set(AUTOMATION, AutomationDefinitionDetailSchema.parse({ ...definition, enabled: true, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, assignments: [],
         hostedDataViewArtifactId: 'daily-signups-view', observationOnly: { kind: 'observationOnly', templateVersion: 1,
             brokerDelivery: { brokerId: 'broker', permission: { permissionId: '6aa2404e-74d6-423b-a1ec-c6418a4f391d', permissionDigest: 'A'.repeat(43) },
                 input: { sealedOperand: { keyId: 'key', ciphertext: 'sealed' } } } } }));
@@ -62,6 +62,9 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
             } },
         },
     });
+    // Only the person's own device knows what the View is called.
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    storage.getState().addArtifact({ id: 'daily-signups-view', isDecrypted: true, title: 'Signups per day', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
     const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
     const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
     const { WorkspaceRouteBody: Monitoring } = await import('@/app/(app)/monitoring/index');
@@ -73,6 +76,9 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
         expect(monitoring.findByTestId(rowId)).toBeNull();
         releaseLooks();
         await waitForHomeGovernance(() => expect(monitoring.findByTestId(rowId)).not.toBeNull());
+        const listed = monitoring.getTextContent();
+        expect(listed).toContain('Signups per day');
+        expect(listed).not.toContain(AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1);
         openBeforeRetirement = monitoring.root.findAll(node => node.props.testID === rowId && typeof node.props.onPress === 'function')[0]?.props.onPress;
         await monitoring.pressByTestIdAsync(rowId);
         const [href] = router.spies.push.mock.lastCall ?? [];
@@ -88,6 +94,7 @@ it('opens an encrypted Account’s check from Monitoring and says that the numbe
         expect(screen.findByTestId('number-check.chart')).toBeNull();
         expect(screen.findByTestId('number-check.results')).not.toBeNull();
         const text = screen.getTextContent();
+        expect(text).toContain('Signups per day');
         expect(text).toContain('Number not shown here');
         expect(screen.findByTestId('number-check.happened')).toBeNull();
         expect(screen.findByTestId('number-check.facts')).not.toBeNull();

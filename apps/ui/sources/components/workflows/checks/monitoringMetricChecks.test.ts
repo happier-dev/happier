@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { createWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
-import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { createWorkflowAutomationDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
@@ -106,6 +106,8 @@ it('keeps the Computer and the private Home check for the same View as distinct 
             destination: { kind: 'data_view', artifactId }, limits: { kind: 'available', value: [{ value: 50, direction: 'below' }] } },
     ]);
     expect(new Set(rows.map(row => row.key)).size).toBe(2);
+    // An encrypted Account's Home check is stored without a name: the stand-in words are not one.
+    expect(projectMonitoringMetricChecks([{ ...set, name: AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 }])).toMatchObject([{ name: null }]);
     expect(findMonitoringMetricCheck(rows, { automationId: 'signups', triggerId })).toBe(rows[1]);
     expect(findMonitoringMetricCheck(rows, { automationId: 'orders', triggerId })).toBeUndefined();
 

@@ -12,7 +12,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatCheckNumber } from './checkFormat';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
-import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, renderCheckMessage, suggestCheckLimit,
+import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
     type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 export type WindowCheckRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
@@ -61,7 +61,8 @@ export function useCheckEdit(props: Readonly<{
 }>) {
     const { artifactId, name, record, lifetime, accountLifetime, read, periods, canApprove } = props;
     const stored = record?.value ?? null;
-    const [side, setSide] = React.useState<CheckSide>(stored?.side ?? 'below');
+    const [chosenSide, setSide] = React.useState<CheckSide | undefined>(stored?.side);
+    const side = React.useMemo(() => chosenSide ?? suggestCheckSide(periods ?? []), [chosenSide, periods]);
     // undefined: nobody chose a limit yet, so the window suggests one from the numbers.
     const [chosenLimit, setLimit] = React.useState<number | null | undefined>(stored?.limit);
     const suggested = React.useMemo(() => periods ? suggestCheckLimit(periods, side) : null, [periods, side]);
@@ -105,7 +106,7 @@ export function useCheckEdit(props: Readonly<{
     const edit = React.useCallback(<Args extends readonly unknown[]>(set: (...args: Args) => void) => (...args: Args) => { setStatus(null); set(...args); }, []);
     const onSideChange = React.useMemo(() => edit(setSide), [edit]);
     const onCareChange = React.useMemo(() => edit(setCare), [edit]);
-    const onLimitChange = React.useMemo(() => edit((next: number | null) => setLimit(next)), [edit]);
+    const onLimitChange = React.useMemo(() => edit((next: number | null) => { setSide(side); setLimit(next); }), [edit, side]);
     const onSecondLimitChange = React.useMemo(() => edit((secondLimit: number) => setCare(current => ({ ...current, secondLimit }))), [edit]);
 
     const act = React.useCallback(async (kind: 'save' | 'stop' | 'undo', run: () => Promise<unknown>, fallback: string) => {

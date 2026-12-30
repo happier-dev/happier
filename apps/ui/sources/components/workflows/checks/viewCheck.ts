@@ -426,6 +426,11 @@ export function suggestCheckLimit(periods: readonly CheckPeriod[], side: CheckSi
     return roundToStep(side === 'below' ? Math.ceil(edge / step) * step : Math.floor(edge / step) * step, step);
 }
 
+/** Which side a new check starts on: below, unless the numbers rest on zero, which nothing could go below. */
+export function suggestCheckSide(periods: readonly CheckPeriod[]): CheckSide {
+    return suggestCheckLimit(periods, 'below') === 0 && periods.every(({ value }) => value >= 0) ? 'above' : 'below';
+}
+
 /** Where a second limit starts: a fifth of the chart further out than the first, for the person to pull. */
 export function suggestSecondLimit(periods: readonly CheckPeriod[], side: CheckSide, limit: number): number {
     const { min, max } = checkDomain(periods, limit);
