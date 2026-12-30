@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
@@ -20,6 +20,8 @@ function decodePayload(payload: unknown): string | null {
   return typeof payload === 'string' ? payload : null;
 }
 
+export type AntigravityTurnErrorRecord = { kind: 'recorded'; message: string } | { kind: 'unreadable' } | null;
+
 /**
  * The error agy recorded for the conversation's last turn, read-only from its own native store
  * (`<profile>/antigravity-cli/conversations/<id>.db`, table `steps`, observed on agy 1.5.x). It carries
@@ -32,23 +34,24 @@ export function readAntigravityTurnErrorRecord(
   profileDir: string,
   providerSessionId: string | null | undefined,
   onReadFailure: (reason: string) => void,
-): string | null {
+): AntigravityTurnErrorRecord {
   if (!providerSessionId || !isSafeAntigravityConversationId(providerSessionId)) return null;
   const path = join(profileDir, ANTIGRAVITY_APP_DATA_DIR, 'conversations', `${providerSessionId}.db`);
-  if (!existsSync(path)) return null;
   try {
+    if (!statSync(path, { throwIfNoEntry: false })) return null;
     const database = openSqliteDatabaseSync(path, { readOnly: true });
     try {
       const row = database.prepare(`SELECT step_type AS type, step_payload AS payload FROM steps
         WHERE idx > (SELECT coalesce(max(idx), -1) FROM steps WHERE step_type = ?) AND step_type IN (?, ?)
         ORDER BY idx DESC LIMIT 1`).get(USER_INPUT_STEP_TYPE, ERROR_STEP_TYPE, PLANNER_RESPONSE_STEP_TYPE) as
         { type?: unknown; payload?: unknown } | undefined;
-      return row?.type === ERROR_STEP_TYPE ? decodePayload(row.payload) : null;
+      const message = row?.type === ERROR_STEP_TYPE ? decodePayload(row.payload) : null;
+      return message ? { kind: 'recorded', message } : null;
     } finally {
       database.close();
     }
   } catch (error) {
     onReadFailure(error instanceof Error ? error.name : 'unknown');
-    return null;
+    return { kind: 'unreadable' };
   }
 }

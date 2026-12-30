@@ -71,8 +71,11 @@ async function openAll(
   };
   const context = {
     session: { services: { transcripts: { publishSessionEvent: async () => undefined } } },
-    services: { exec: { readEnvironment: (keys: readonly string[]) =>
-      Object.fromEntries(keys.flatMap(key => inherited[key] === undefined ? [] : [[key, inherited[key]]])) } },
+    services: {
+      exec: { readEnvironment: (keys: readonly string[]) =>
+        Object.fromEntries(keys.flatMap(key => inherited[key] === undefined ? [] : [[key, inherited[key]]])) },
+      logger: { warn() {} },
+    },
     protocols: { acp: {
       async open(request: { sessionId: string; launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) {
         record(request, options);
@@ -413,6 +416,21 @@ it('classifies the error agy recorded for the failed turn in the profile convers
     expect(fromChunk?.details).not.toHaveProperty('usageLimitEvidence');
     expect(updates?.projectOutputDiagnostic?.('', { ...turn, stopReason: 'refusal' }))
       .toMatchObject({ details: { usageLimit: expectedLimit } });
+  });
+});
+
+it('reports a generic terminal failure after partial output if the conversation store is unreadable', async () => {
+  await withConversationStore([], async (geminiHome) => {
+    await writeFile(join(geminiHome, 'antigravity-cli', 'conversations', 'native-session.db'), 'invalid sqlite database');
+    const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
+    const diagnostic = options.definition?.sessionUpdates?.projectOutputDiagnostic?.(TERMINATED_CHUNK, {
+      providerSessionId: 'native-session',
+      turnText: `Partial answer.${TERMINATED_CHUNK}`,
+    });
+    expect(diagnostic).toMatchObject({ code: 'acp_turn_failed', severity: 'error',
+      details: { failureCause: { failureReason: 'unclassified_provider_error' } } });
+    expect(diagnostic?.details).not.toHaveProperty('usageLimit');
+    expect(diagnostic?.details).not.toHaveProperty('turnFailureContinuation');
   });
 });
 

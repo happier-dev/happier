@@ -1,6 +1,7 @@
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildAgentProviderLimitDiagnostic, SESSION_OPEN_URL_ACTION_LABEL_KEYS, type AgentConnectedAccountRuntimeFailureClassificationV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AntigravityTurnErrorRecord } from './turnErrorRecord.js';
 
 type FailureReason = 'authentication_required' | 'usage_limit' | 'plan' | 'capacity';
 type Classification = Required<Pick<AgentConnectedAccountRuntimeFailureClassificationV1, 'kind' | 'limitCategory'> &
@@ -146,24 +147,27 @@ function modelAnsweredBeforeFailure(turnText: string | undefined, line: string):
 /**
  * Session diagnostic for agy's terminal failure chunk or a `refusal`. `readRecord` supplies the
  * error agy recorded for the turn, read only when there is a warning or refusal. A warning after
- * assistant prose needs that record or a refusal to distinguish it from quoted text. Before the model
+ * assistant prose needs that record or a refusal to distinguish it from quoted text. An unreadable
+ * store leaves a generic failure. Before the model
  * answers, a 404 means an unknown or unentitled model; after it answered in the same turn (`turnText`,
  * typically right after a mid-turn steer) it is a transient edge error that the host continues once
  * (`turnFailureContinuation`).
  */
 export function projectAntigravityNativeFailure(input: Readonly<{
-  text?: string; turnText?: string; refusal?: boolean; readRecord?: () => string | null; connectedServiceId?: string;
+  text?: string; turnText?: string; refusal?: boolean; readRecord?: () => AntigravityTurnErrorRecord; connectedServiceId?: string;
 }>): PluginDiagnosticData | null {
   const chunk = input.text ? NATIVE_FAILURE_RECORD.exec(input.text)?.[1] ?? null : null;
   const line = chunk && !NOTICE_RECORD.test(chunk.trim()) ? chunk : null;
   if (!line && !input.refusal) return null;
-  const record = input.readRecord?.() ?? null;
+  const evidence = input.readRecord?.();
+  const record = evidence?.kind === 'recorded' ? evidence.message : null;
   const answeredBeforeWarning = line !== null
     && (modelAnsweredBeforeFailure(input.turnText, line) || modelAnsweredBeforeFailure(input.text, line));
-  if (answeredBeforeWarning && !record && !input.refusal) return null;
-  const failure = matchFailure(line, record, input.refusal === true);
+  const ambiguousWarning = answeredBeforeWarning && !record && !input.refusal;
+  if (ambiguousWarning && evidence?.kind !== 'unreadable') return null;
+  const failure = ambiguousWarning ? null : matchFailure(line, record, input.refusal === true);
   if (!failure) {
-    const continuable = answeredBeforeWarning && NOT_FOUND_FAILURE.test(record ? `${line!}\n${record}` : line!);
+    const continuable = answeredBeforeWarning && !ambiguousWarning && NOT_FOUND_FAILURE.test(record ? `${line!}\n${record}` : line!);
     return { code: 'acp_turn_failed', severity: 'error' as const, message: line!, details: {
       ...(continuable ? { turnFailureContinuation: true } : {}),
       failureCause: { phase: 'turn' as const, failureReason: 'unclassified_provider_error', providerErrorMessage: line! },
