@@ -83,7 +83,7 @@ import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_PATH_V1 } from '@h
 import { createDiscussionAttachmentFileReader, prepareDiscussionAttachmentUpload, type DiscussionAttachmentSourceReader } from './discussionAttachmentUpload';
 import type { DiscussionAttachmentSourceV1 } from '@happier-dev/protocol/discussions/attachments';
 import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
-import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { bindDiscussionDraftReply } from './bindDiscussionDraftReply';
 import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, deriveDiscussionIdV1, readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { buildItemSharesKvKeyV1, createItemShareStoreV1, type ItemRecipientAdmissionV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -735,6 +735,8 @@ export function createDiscussionActionDeps(options: Readonly<{
               ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}), ...(toolCallId ? { toolCallId } : {}),
             }), publicationOptions));
           } catch (error) {
+            const failure = parseActionExecuteFailure(error);
+            if (failure) return failure;
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
             return publicationFailure(error);
           }

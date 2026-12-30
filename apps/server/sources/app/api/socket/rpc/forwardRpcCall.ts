@@ -455,9 +455,11 @@ async function executeRpcForwardCall(params: Readonly<{
             methodNotFound: methodRegistrationAbsent && presence === 'method-absent' && !params.callerLifetime,
         });
         if (sessionRunnerAbsent) params.onSessionRunnerAbsent?.();
-        const postUpdateSourceUnavailable = methodRegistrationAbsent && params.isTargetUnavailable && targetUnavailable
-            && resolveSocketRpcSessionAuthorization(params.method)?.actionId === SESSION_UPDATE_POST_ACTION_ID_V1;
-        return (postUpdateSourceUnavailable || sessionRunnerAbsent && presence === 'unknown')
+        const sessionAuthorization = resolveSocketRpcSessionAuthorization(params.method);
+        const sourceUnavailable = methodRegistrationAbsent && params.isTargetUnavailable && targetUnavailable
+            && (sessionAuthorization?.actionId === SESSION_UPDATE_POST_ACTION_ID_V1
+                || sessionAuthorization?.method === SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1);
+        return (sourceUnavailable || sessionRunnerAbsent && presence === 'unknown')
             ? { ok: false, ...buildSessionRunnerUnavailableRefusal() }
             : unavailable;
     }

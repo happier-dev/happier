@@ -87,8 +87,7 @@ import { resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedSe
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { classifyPendingActivationSpawnResult, type PendingSessionResumeAdmission, type PendingSessionResumePort } from '../sessions/activatePendingInactiveSession';
-import { DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
-import type { DiscussionAgentPublisherPrivateRequestV1 } from '@/discussions/discussionAgentPublisher';
+import { relayDiscussionAgentPublication } from '@/discussions/relayDiscussionAgentPublication';
 
 
 
@@ -13871,21 +13870,6 @@ export async function startDaemonSessionControlRuntime(
       ...requesterAccountOperationContext(client, requester, request.rpcContext?.signal),
     } } : request);
   };
-  const relayDiscussionAgentPublication = async (
-    credentials: typeof params.credentials, serverHttpBaseUrl: string,
-    publication: DiscussionAgentPublisherPrivateRequestV1, signal?: AbortSignal,
-  ) => await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
-    const sessionId = publication.request.sessionId;
-    try {
-      return DiscussionAgentPublisherResponseV1Schema.parse(await callSessionRpc({ token: credentials.token, sessionId,
-        method: `${sessionId}:${SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1}`,
-        request: publication, timeoutMs: null, ...(signal ? { signal } : {}),
-        ...deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, ...(signal ? { signal } : {}) }) }));
-    } catch (error) {
-      if (error instanceof SessionRpcTransportUnavailableError) return { v: 1 as const, ok: false as const, error: 'discussion_post_denied' as const };
-      throw error;
-    }
-  });
   const subscribeManagedMachineChanges: ApiMachineClient['onManagedMachinePolicyInvalidated'] = listener => {
     const apiMachine = params.getApiMachineForSessions();
     if (!apiMachine) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });

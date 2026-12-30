@@ -28,6 +28,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@ha
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -78,6 +79,7 @@ import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester'
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
 import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
+import { relayDiscussionAgentPublication as relayToSourceSession } from '@/discussions/relayDiscussionAgentPublication';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1, type AgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
@@ -395,7 +397,7 @@ async function runSession({ home, cleanups }: Home, input: Readonly<{ token: str
   if (received) calls.registerHandler('abort', async () => { received.push('abort'); return null; });
   serve?.(calls);
   runner.socket.on(SOCKET_RPC_EVENTS.REQUEST, (request: Parameters<typeof calls.handleRequest>[0], reply: (response: unknown) => void) => {
-    void calls.handleRequest(request).then(reply);
+    void calls.handleRequest(request, undefined, 'authenticated_home_socket').then(reply);
   });
   const registered = new Promise<void>(resolve => runner.socket.on(SOCKET_RPC_EVENTS.REGISTERED, () => resolve()));
   calls.onSocketConnect(runner.socket);
@@ -425,7 +427,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     key: Uint8Array;
     serve?: (calls: RpcHandlerManager) => void;
     beforeBootstrap?: (sessionId: string) => Promise<unknown>;
-  }>, retainWorkspace = false) {
+  }>, retainWorkspace = false, ownerMachine?: ApiMachineClient) {
   const { home, serverId, features, cleanups } = fixture;
   const accountId = guest?.accountId ?? home.accountId;
   // An encrypted guest's device seals the Session it starts: this computer opens neither its key's envelope nor the guest's own record of it.
@@ -470,7 +472,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   const isSessionCallerCurrent = async () => true;
   const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId: home.machineId, serverIdentityId: home.serverId });
   const relayDiscussionAgentPublication: Parameters<typeof createDaemonExternalActionExecution>[0]['relayDiscussionAgentPublication'] =
-    async (sessionCredentials, _serverHttpBaseUrl, request, signal) => DiscussionAgentPublisherResponseV1Schema.parse(
+    ownerMachine ? relayToSourceSession : async (sessionCredentials, _serverHttpBaseUrl, request, signal) => DiscussionAgentPublisherResponseV1Schema.parse(
       await callSessionRpc({ token: sessionCredentials.token, sessionId, method: `${sessionId}:${SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1}`,
         request, timeoutMs: null, mode: 'plain', ...(signal ? { signal } : {}) }));
   // The Session's process reported its folder and Agent to the computer it runs on.
@@ -486,7 +488,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
           ? { mode: 'e2ee', ctx: { encryptionKey: running.key, encryptionVariant: 'dataKey' } } : null,
     } : {}),
   }) : null;
-  const machine = installed?.machine ?? null;
+  const machine = ownerMachine ?? installed?.machine ?? null;
   const createExecutor = createDaemonExternalActionExecution({
     readHostedSessionMetadata,
     params: { machineId: home.machineId, serverId, serverBaseUrl: home.baseUrl, credentials: fixture.ownerCredentials,
@@ -1002,6 +1004,141 @@ it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'
   expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
   expect(await db.sessionPendingMessage.count({ where: { sessionId: otherId, localId: 'told' } })
     + await db.sessionMessage.count({ where: { sessionId: otherId, localId: 'told' } })).toBe(1);
+}, 180_000);
+
+it('posts the same second opinion when its computer returns before its source Session', async () => {
+  const fixture = await openHome();
+  const { home, serverId, ownerCredentials } = fixture;
+  const actionId = 'discussion.second_opinion.start';
+  await allowForAgent(home.accountId, { [actionId]: {} });
+  const { machine } = openInstalledMachine(fixture);
+  const source = await openSessionActions(fixture, undefined, undefined, false, machine);
+  const metadata = createTestMetadata({ machineId: home.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'yolo' });
+  const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+  if (!ownerMetadata.ok) throw new Error('Invalid source Session metadata');
+  await db.session.update({ where: { id: source.sessionId }, data: {
+    metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+    ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata)),
+  } });
+  const reviewerId = await createSession(home, { accountId: home.accountId, machineId: home.machineId, active: true });
+  const answer = await db.sessionMessage.create({ data: { sessionId: source.sessionId, seq: 1, messageRole: 'agent',
+    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Here is my answer.' } } } } });
+  const isSessionCallerCurrent = async () => true;
+  const previousHostId = source.socket.id;
+  const publications: unknown[] = [];
+  let started = false;
+  const spawnSource = async (request: Readonly<{ type: string; sessionId: string; spawnNonce: string }>) => {
+    expect(request).toMatchObject({ type: 'resume-session', sessionId: source.sessionId, spawnNonce: expect.any(String) });
+    expect(started).toBe(false);
+    started = true;
+    const replacement: Promise<Awaited<ReturnType<typeof runSession>>> = runSession(fixture, {
+      token: ownerCredentials.token, sessionId: source.sessionId, machineId: home.machineId,
+    }, undefined, calls => registerDiscussionAgentPublisher({
+      rpcHandlerManager: calls, serverId, serverUrl: home.baseUrl, machineId: home.machineId,
+      getServerIdentityId: () => home.serverId, readOwnerAccountCredentials: async () => ownerCredentials,
+      isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+        credentials: ownerCredentials, serverId, serverApiUrl: home.baseUrl, machineId: home.machineId, isSessionCallerCurrent,
+      }),
+      executeSourceAction: (id, input, context) =>
+        runWithServerHttpBaseUrl(home.baseUrl, () => source.createExecutor(ownerCredentials).execute(id, input, context)),
+      session: { sessionId: source.sessionId, postAgentDiscussionMessage: async publication => {
+        const socket = await replacement;
+        const result = DiscussionAgentPublisherResponseV1Schema.parse(await socket.timeout(10_000).emitWithAck(
+          DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema.parse({ ...publication, v: 1, sessionId: source.sessionId })));
+        publications.push(result);
+        return result;
+      } },
+    }));
+    const replacementHost = await replacement;
+    expect(replacementHost.id).toBeDefined();
+    expect(replacementHost.id).not.toBe(previousHostId);
+    return { type: 'success', sessionId: source.sessionId };
+  };
+  const { readOrdinaryRequesterSessionAccountCustodyForHost } =
+    await import('@/daemon/sessionEncryption/ordinaryRequesterSessionAccountCustody');
+  const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent, operationProtocolCapabilities: computerRuns,
+    configureRpc: rpc => {
+      rpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION, spawnSource);
+      return [RPC_METHODS.SPAWN_HAPPY_SESSION];
+    },
+    resolveRequesterSessionBootstrap: async (sessionId, attribution) => {
+      const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({
+        happyHomeDir: configuration.happyHomeDir, serverId: attribution.serverId, serverHttpBaseUrl: home.baseUrl,
+        sessionId, machineId: home.machineId, hostHomeServerIdentityId: home.serverId, sessionCustodianAccountId: home.accountId,
+        credentials: ownerCredentials, attribution, isCurrent: isSessionCallerCurrent,
+      });
+      return custody ? { ...custody, release: async () => {} } : null;
+    },
+    createExternalActionExecutor: ({ credentials, requester }) =>
+      source.createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) });
+  fixture.cleanups.push(() => daemon.close());
+  fixture.requestRoad.current = daemon.externalActionIngressOwner;
+  machine['socket'] = daemon.machineSocket;
+
+  const agent = await runAgent(fixture, source, home.accountId, daemon.machineSocket);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+  const retry = { creationLocalId: 'second-opinion', quoteLocalId: 'source-answer', questionLocalId: 'reviewer-question' };
+  const draft = { source: { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: source.sessionId }, messageId: answer.id } },
+    title: 'Second opinion', question: 'Could you check this answer?', publisherSessionId: source.sessionId,
+    reviewers: [{ selection: { kind: 'session', session: { serverId, sessionId: reviewerId } } }], retry };
+  const previewed = await agent.act(actionId, { ...draft, intent: 'preview' });
+  expect(previewed, JSON.stringify(previewed)).toMatchObject({ ok: true, result: { status: 'preview', sourceText: 'Here is my answer.' } });
+  const preview = DiscussionSecondOpinionStartResultV1Schema.parse(previewed.ok ? previewed.result : null);
+  if (preview.status !== 'preview') throw new Error('Second opinion preview was unavailable');
+  const asked = await agent.act(actionId, { ...draft, intent: 'ask', confirmedPreview: preview.preview });
+  expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+
+  const person: StoredCredentials = { token: home.token, encryption: null, credentialProvenance: 'stored_session' };
+  const { installVitestRnShim } = await import('../../../../ui/sources/dev/vitestRnShim');
+  installVitestRnShim();
+  const { createHomeGovernanceHarness } = await import('../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
+  const { loadSyncSingletonForTests } = await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+  const { setRuntimeFetch, resetRuntimeFetch } = await import('../../../../ui/sources/utils/system/runtimeFetch');
+  const { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } =
+    await import('../../../../ui/sources/sync/domains/server/serverProfiles');
+  const { TokenStorage } = await import('../../../../ui/sources/auth/storage/tokenStorage');
+  const homes = createHomeGovernanceHarness();
+  const credentials = { token: home.token };
+  const appServerId = await homes.addHome({ name: 'App', serverUrl: home.baseUrl, serverIdentityId: home.serverId,
+    accountId: home.accountId, accountEncryptionMode: 'plain', currentAccount: true, credentials, persistCredentials: false });
+  const nativeFetch = globalThis.fetch;
+  setRuntimeFetch((input, init) => new URL(input instanceof Request ? input.url : String(input)).origin === home.baseUrl
+    ? nativeFetch(input, init) : homes.request(input, init));
+  const tokenStorage = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
+  fixture.cleanups.push(async () => { tokenStorage.mockRestore(); resetRuntimeFetch(); await homes.reset(); });
+  expect(publishActiveServerRuntimeOrigin({ target: captureActiveServerRuntimeTarget(), leaseId: 'app', runtimeOrigin: home.baseUrl, carrier: 'https' })).toBe(true);
+  await loadSyncSingletonForTests();
+  const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+  const app = createDefaultActionExecutor();
+  const decide = () => app.execute('approval.request.decide', { artifactId, decision: 'approve' },
+    { surface: 'ui', authority: 'present_user', serverId: appServerId });
+  const { createCliApprovalsArtifactStore } = await import('@/session/actions/approvals/artifactStore');
+  const store = createCliApprovalsArtifactStore({ credentials: person, serverId, serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl });
+  const readApproval = () => runWithServerHttpBaseUrl(home.baseUrl, () => store.approvalsGet({ artifactId, serverId }));
+  const findDiscussion = () => db.discussion.findFirst({ where: { ownerAccountId: home.accountId, creationLocalId: retry.creationLocalId } });
+
+  source.socket.disconnect();
+  await db.session.update({ where: { id: source.sessionId }, data: { active: false } });
+  await daemon.disconnectMachineTransport();
+  const offline = await decide();
+  expect(offline, JSON.stringify(offline)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+    details: { reason: 'machine_offline' } });
+  expect(await readApproval()).toMatchObject({ status: 'open' });
+  expect(await findDiscussion()).toBeNull();
+
+  await daemon.reconnectMachineTransport();
+  const posted = await decide();
+  const settled = await readApproval();
+  const { status, execution } = settled ?? {};
+  expect(posted, JSON.stringify({ posted, status, execution })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  expect(settled).toMatchObject({ status: 'executed' });
+  expect(publications).toEqual([expect.objectContaining({ ok: true,
+    value: expect.objectContaining({ firstMessage: expect.objectContaining({ localId: retry.quoteLocalId }) }) })]);
+  const discussion = await findDiscussion();
+  expect(discussion).toMatchObject({ creationLocalId: retry.creationLocalId });
+  expect(await db.discussionMessage.findFirst({ where: { discussionId: discussion?.id, localId: retry.questionLocalId } })).not.toBeNull();
 }, 180_000);
 
 /** A Session a person's own device started here: the Home signed its start, and the device sealed its key to this computer. */
