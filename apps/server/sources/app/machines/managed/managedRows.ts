@@ -636,11 +636,13 @@ export async function lockManagedCreationResourceInTx(tx: Tx, id: string): Promi
 }
 
 /** Reuse publication's ordered locks; an expanded audience restarts the owning transaction. */
-async function fenceManagedMachinePublicationInTx<T extends Readonly<{ accountIds: readonly string[] }>>(
+async function fenceManagedMachinePublicationInTx<T extends ManagedPublicationAudience>(
     tx: Tx, read: () => Promise<T>, intent: AccountAdmissionIntent = 'content',
 ): Promise<T> {
     const captured = await read();
-    await acquireAccountChangePublicationLocksInTx(tx, captured.accountIds, { includeSingleAccount: true, intent });
+    await acquireAccountChangePublicationLocksInTx(tx, captured.accountIds, {
+        includeSingleAccount: true, intent: captured.accountFenceIntent ?? intent,
+    });
     const current = await read();
     const locked = new Set(captured.accountIds);
     if (current.accountIds.some(accountId => !locked.has(accountId))) {
@@ -659,7 +661,8 @@ async function fenceManagedMachinePublicationInTx<T extends Readonly<{ accountId
  */
 type ManagedPublicationTarget = Readonly<{ homeId: string; managedId: string; nextControllerMachineId?: string }>
     | Readonly<{ controllerMachineId?: string }>;
-type ReadManagedAdditionalPublicationAccounts = (tx: Tx, row: StoredManagedMachine) => Promise<readonly string[]>;
+type ManagedPublicationAudience = Readonly<{ accountIds: readonly string[]; accountFenceIntent?: 'exclusive' }>;
+type ReadManagedAdditionalPublicationAudience = (tx: Tx, row: StoredManagedMachine) => Promise<ManagedPublicationAudience>;
 
 /** Without a managing computer, changes go to the custodian. */
 function managedCustodianPublicationAccountIds(row: Pick<StoredManagedMachine, 'controllerMachineId' | 'custodianAccountId'>): string[] {
@@ -668,44 +671,53 @@ function managedCustodianPublicationAccountIds(row: Pick<StoredManagedMachine, '
 
 /** The same pure census serves managed endpoints and ordinary enrollment before Machine writes. */
 export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: ManagedPublicationTarget,
-    additionalMachineIds: readonly string[] = [], readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts): Promise<string[]> {
+    additionalMachineIds: readonly string[] = []): Promise<readonly string[]> {
+    return (await readManagedMachinePublicationInTx(tx, target, additionalMachineIds)).accountIds;
+}
+
+async function readManagedMachinePublicationInTx(tx: Tx, target: ManagedPublicationTarget,
+    additionalMachineIds: readonly string[], readAdditionalAudienceInTx?: ReadManagedAdditionalPublicationAudience): Promise<ManagedPublicationAudience> {
     let machineIds: string[];
     let rowAccountIds: readonly string[] = [];
-    let additionalAccountIds: readonly string[] = [];
+    let additionalAudience: ManagedPublicationAudience | undefined;
     if (!('managedId' in target)) machineIds = target.controllerMachineId ? [target.controllerMachineId] : [];
     else {
         const row = await readManagedMachineInTx(tx, target);
         rowAccountIds = [readManagedEnrollmentAccountId(row), ...managedCustodianPublicationAccountIds(row)];
         machineIds = [row.controllerMachineId, row.enrolledMachineId, target.nextControllerMachineId]
             .filter((id): id is string => typeof id === 'string');
-        if (readAdditionalAccountIdsInTx) additionalAccountIds = await readAdditionalAccountIdsInTx(tx, row);
+        additionalAudience = await readAdditionalAudienceInTx?.(tx, row);
     }
     const uniqueMachineIds = [...new Set([...machineIds, ...additionalMachineIds])];
     const audiences = uniqueMachineIds.length > 0
         ? await resolveCurrentMachinesRecipientAccountIdsInTx(tx, uniqueMachineIds)
         : new Map<string, string[]>();
-    return [...new Set([
-        ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
-        ...rowAccountIds,
-        ...additionalAccountIds,
-    ])];
+    return {
+        accountIds: [...new Set([
+            ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
+            ...rowAccountIds,
+            ...(additionalAudience?.accountIds ?? []),
+        ])],
+        accountFenceIntent: additionalAudience?.accountFenceIntent,
+    };
 }
 
 export async function acquireManagedMachinePublicationAccountsInTx(tx: Tx, target: ManagedPublicationTarget,
     admission?: Readonly<{ intent?: AccountAdmissionIntent; additionalAccountIds?: readonly string[]; additionalMachineIds?: readonly string[];
-        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts }>,
+        readAdditionalAudienceInTx?: ReadManagedAdditionalPublicationAudience }>,
 ): Promise<void> {
-    await fenceManagedMachinePublicationInTx(tx, async () => ({ accountIds: [
-        ...await readManagedMachinePublicationAudienceInTx(tx, target, admission?.additionalMachineIds, admission?.readAdditionalAccountIdsInTx),
-        ...admission?.additionalAccountIds ?? [],
-    ] }), admission?.intent);
+    await fenceManagedMachinePublicationInTx(tx, async () => {
+        const audience = await readManagedMachinePublicationInTx(tx, target, admission?.additionalMachineIds ?? [],
+            admission?.readAdditionalAudienceInTx);
+        return { ...audience, accountIds: [...audience.accountIds, ...(admission?.additionalAccountIds ?? [])] };
+    }, admission?.intent);
 }
 
 export async function inManagedMachinePublicationTx<T>(
     target: ManagedPublicationTarget,
     write: (tx: Tx) => Promise<T>,
     admission?: Readonly<{ intent: AccountAdmissionIntent; additionalAccountIds?: readonly string[]; transactionClass?: string;
-        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts; isolationLevel?: 'Serializable' }>,
+        readAdditionalAudienceInTx?: ReadManagedAdditionalPublicationAudience; isolationLevel?: 'Serializable' }>,
 ): Promise<ResolvedTransactionResult<T>> {
     return inTx(async tx => {
         await acquireManagedMachinePublicationAccountsInTx(tx, target, admission);

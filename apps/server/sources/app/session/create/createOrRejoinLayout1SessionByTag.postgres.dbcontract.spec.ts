@@ -22,9 +22,15 @@ import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement"
 import { AutomationTriggerIdSchema, type SessionInitialTriggerAdmissionV1 } from "@happier-dev/protocol";
 import { replaceAutomationAssignmentsTx } from "@/app/automations/automationAssignmentService";
 import { AutomationDefinitionCreateRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
+    encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions/executor/workflowTriggerAccountHost";
+import { deriveArtifactStoredKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from "@happier-dev/protocol/workflows/workflowDefinitionV1";
 import { decodeBase64 } from "privacy-kit";
 import { createAutomation } from "@/app/automations/automationCrudService";
+import { setArtifactAccessGrantInTx } from "@/app/artifacts/artifactAccessService";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import nacl from "tweetnacl";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
@@ -236,6 +242,74 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                     causeSessionLifecycleEvent: { in: ["sessionArchived", "userActionRequired", "parentTurnCompleted"] } },
                 select: { triggerId: true } });
                 expect(siblingRuns.map(run => run.triggerId).sort()).toEqual(launch === "unplaced" ? [] : ids.slice(4).sort());
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("starts a prepared Session with a shared Workflow without sharing the Session", async () => {
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", sessionStartServerId);
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        try {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            const reader = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            const { machine } = await createSessionStartMachine(owner.id);
+            const artifactId = randomUUID();
+            const header = WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: "workflow-definition.v1", definitionId: artifactId,
+                revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: "Session preparation" } });
+            const body = WorkflowDefinitionArtifactBodyV1Schema.parse({ kind: header.kind, definition: {
+                version: 1, inputs: [], defaults: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.test", localId: "test" } } },
+                blocks: [{ kind: "step", id: "prepare", document: { text: "Prepare", references: [], attachments: [] },
+                    input: [], result: { kind: "text" } }],
+            } });
+            await db.artifact.create({ data: { id: artifactId, accountId: owner.id, kind: deriveArtifactStoredKindV1(header),
+                ...header.revision, header: new Uint8Array(decodeBase64(encodePlainArtifactStoredContent(header))),
+                body: new Uint8Array(decodeBase64(encodePlainArtifactStoredContent(JSON.stringify(body)))),
+                dataEncryptionKey: new Uint8Array(decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)),
+            } });
+            const rejectEarlyWrite = async (): Promise<never> => { throw new Error("Initial Automations must be committed with Session birth"); };
+            const workflows = createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
+                randomBytes: length => new Uint8Array(length).fill(3), newId: () => randomUUID(),
+                resolveWorkflow: async ref => {
+                    expect(ref).toBe(artifactId);
+                    return { definition: body.definition, revision: header.revision, owner: { kind: "account", accountId: owner.id } };
+                },
+                resolveWorkflowTeamIds: async () => [],
+                automations: { list: rejectEarlyWrite, listDetails: rejectEarlyWrite, get: rejectEarlyWrite, create: rejectEarlyWrite,
+                    reconcile: rejectEarlyWrite, delete: rejectEarlyWrite },
+            });
+            await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async app => {
+                const start = async () => {
+                    const sessionId = randomUUID();
+                    const initialTriggers = await workflows.prepareSessionInitialTriggers({
+                        preparedFinalSessionId: sessionId, project: { machineId: machine.id, directory: "/repo" },
+                        initialTriggers: [{ target: { kind: "workflow", ref: artifactId }, executionTarget: { kind: "session" },
+                            trigger: { kind: "sessionLifecycle", enabled: true, events: ["sessionStarted"], policy: { kind: "everyMatch" } } }],
+                        caller: { surface: "cli", authority: "present_user", actionCaller: { kind: "host" },
+                            serverId: sessionStartServerId, serverIdentityId: sessionStartServerId },
+                    });
+                    const response = await app.inject({ method: "POST", url: "/v1/sessions",
+                        headers: { "x-test-user-id": owner.id, "x-happier-account-stored-content-protocol": "4" },
+                        payload: { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: "plain", preparedFinalSessionId: sessionId,
+                            sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: "plain", v: { v: 1 } },
+                            dataEncryptionKey: null, initialTriggers },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ created: true, session: { id: sessionId } });
+                    expect(await db.automationRun.findMany({ where: { causeSourceSessionId: sessionId } })).toEqual([
+                        expect.objectContaining({ state: "queued", sourceArtifactId: artifactId, causeSessionLifecycleEvent: "sessionStarted" }),
+                    ]);
+                    return sessionId;
+                };
+                await start();
+                await makeShareEligibleForTest(owner.id, reader.id);
+                expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { artifactId, actorAccountId: owner.id,
+                    principal: { kind: "account", accountId: reader.id }, accessLevel: "view" })))
+                    .toMatchObject({ ok: true, value: { changed: true } });
+                const sharedWorkflowSessionId = await start();
+                expect(await db.sessionGrant.count({ where: { sessionId: sharedWorkflowSessionId } })).toBe(0);
             });
         } finally {
             vi.unstubAllEnvs();

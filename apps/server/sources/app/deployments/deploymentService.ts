@@ -21,7 +21,10 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
-import { getActivePrismaRuntime } from '@/storage/prisma';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
+import { readArtifactAudienceForPublicationInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
+import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { storageSql } from '@/storage/storageSql';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import {
@@ -987,17 +990,40 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
                     steps: result?.steps ?? content.steps, platform: { ...content.platform, observation } }) }) };
         }
     }
-    let telemetryPublicationAccountIds: readonly string[] | undefined;
+    const settledAt = isDeploymentSettledV1(input.state) ? now : null;
+    const deploymentRevision = input.expectedRevision + 1;
+    // A Home-run platform deploy settles unverified when the provider only acknowledged it, without serving this version.
+    const completion = hosted && input.state === 'running_unverified' ? null : projectDeploymentReceiptCompletionV1(currentState,
+        { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
+        deploymentRevision, now.getTime());
+    const seoAdmission = row.operation !== 'teardown' && completion?.state === 'succeeded' && row.requestedByAccountId
+        && (!recoveringHostedObservation || input.expectedTargetLinkRevision !== undefined)
+        ? { accountId: row.requestedByAccountId, completion, service: await import('@/app/automations/automationEventAdmissionService') }
+        : null;
+    const seoTriggers = seoAdmission
+        ? await seoAdmission.service.readCloudSeoDeployTriggersInTx(tx, seoAdmission.accountId, row.environmentId) : [];
+    const fenceSeoPublication = seoAdmission !== null && seoTriggers.length > 0
+        && getDbProviderFromEnv(process.env, 'postgres') !== 'sqlite';
+    const telemetryPublicationAccountIds = contentUpdate || fenceSeoPublication
+        ? deliveredTelemetry ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : []
+        : undefined;
+    if (fenceSeoPublication) {
+        const receiptAccounts = contentUpdate
+            ? (await readArtifactAudienceForPublicationInTx(tx, nextContent.contentArtifactId, true)).accountIds : [];
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId: seoAdmission.accountId, automationIds: seoTriggers.map(trigger => trigger.automationId),
+            runWhere: queuedScopedWorkflowRunsPublicationWhere(seoAdmission.accountId,
+                seoTriggers.flatMap(trigger => trigger.automation.scopeSessionId === null ? [] : [trigger.id])),
+            additionalAccountIds: [...accountIds, ...receiptAccounts, ...(telemetryPublicationAccountIds ?? []), actorAccountId],
+        }, { intent: 'exclusive' });
+    }
     if (contentUpdate) {
-        telemetryPublicationAccountIds = deliveredTelemetry
-            ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : [];
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, nextContent, contentUpdate,
             DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, telemetryPublicationAccountIds, accountIds,
             publishesHostedObservation ? true : undefined);
         if (!updated.ok) return updated;
         nextContent = updated.reference;
     }
-    const settledAt = isDeploymentSettledV1(input.state) ? now : null;
     const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: input.expectedRevision }, data: {
         state: input.state, revision: { increment: 1 }, ...nextContent,
         ...(hosted ? { acceptedHostedOperation: hosted } : {}),
@@ -1043,17 +1069,10 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && input.expectedTargetLinkRevision === undefined && !completeTeardown) {
         await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
     }
-    const deploymentRevision = input.expectedRevision + 1;
-    // A Home-run platform deploy settles unverified when the provider only acknowledged it, without serving this version.
-    const completion = hosted && input.state === 'running_unverified' ? null : projectDeploymentReceiptCompletionV1(currentState,
-        { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
-        deploymentRevision, now.getTime());
-    if (row.operation !== 'teardown' && completion?.state === 'succeeded' && row.requestedByAccountId
-        && (!recoveringHostedObservation || input.expectedTargetLinkRevision !== undefined)) {
-        const { admitCloudSeoDeployInTx } = await import('@/app/automations/automationEventAdmissionService');
-        await admitCloudSeoDeployInTx({ tx, requesterAccountId: row.requestedByAccountId,
+    if (seoAdmission && seoTriggers.length > 0) {
+        await seoAdmission.service.admitCloudSeoDeployInTx({ tx, requesterAccountId: seoAdmission.accountId,
             environmentId: row.environmentId, deploymentId: row.id, targetLinkId: row.targetLinkId, operation: row.operation,
-            receiptRevision: completion.revision, observedAt: completion.occurredAt, now });
+            receiptRevision: seoAdmission.completion.revision, observedAt: seoAdmission.completion.occurredAt, now, triggers: seoTriggers });
     }
     await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, deploymentRevision, row.id,
         !isDeepStrictEqual(projectDeploymentReceiptActivityV1(currentState),

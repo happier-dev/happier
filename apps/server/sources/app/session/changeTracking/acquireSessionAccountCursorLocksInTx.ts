@@ -65,7 +65,7 @@ const admissionStrength: Readonly<Record<AccountAdmissionIntent, number>> = {
 
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
 
-function resolveSessionAccountAdmissionIntent(
+export function resolveSessionAccountAdmissionIntent(
   options: SessionAccountCursorLockOptions | undefined,
   audience: Readonly<{ hasLifecycleAdmissionCandidates?: boolean }>,
 ): AccountAdmissionIntent {

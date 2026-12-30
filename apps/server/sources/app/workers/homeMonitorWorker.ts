@@ -22,6 +22,7 @@ import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
+import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -280,7 +281,12 @@ export function startHomeMonitorWorker(options: Readonly<{
                 readMachinePresence: options.readMachinePresence,
                 requests: [{ automationId: trigger.automationId, requestKey: `${trigger.id}:${pending.dueMs}` }] }) : undefined;
             const tellsPerson = await inTx(async tx => {
-                await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] }, { intent: 'exclusive' });
+                await acquireWorkflowPublicationLocksInTx(tx, {
+                    accountId, automationIds: [trigger.automationId],
+                    ...(trigger.automation.scopeSessionId === null ? {} : {
+                        runWhere: queuedScopedWorkflowRunsPublicationWhere(accountId, [trigger.id]),
+                    }),
+                }, { intent: 'exclusive' });
                 const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
                 const retained = { ...state, cause, pending, consecutiveFailures: failures };
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,

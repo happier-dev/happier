@@ -7,7 +7,8 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import type { WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import { readAutomationComputerChoiceAccountIdsInTx } from '@/app/automations/automationPresetPoolSelection';
-import { getSessionReviewProjectionIdForRun } from "@/app/automations/sessionReviewProjectionInvalidation";
+import { getSessionReviewProjectionIdForRun, sessionLifecycleEventInvalidatesReview } from "@/app/automations/sessionReviewProjectionInvalidation";
+import { decodeAutomationSessionLifecycleConfiguration } from "@/app/automations/automationSessionLifecycleConfigurationCodec";
 import { automationRunCauseSelect } from "@/app/automations/automationPersistenceSelect";
 import { isAutomationCauseRow, retainedV2OriginKindForRun } from "@/app/automations/automationRunCauseCodec";
 import { resolveAutomationPendingInputSessionIdsBatchTx, type AutomationPendingInputSessionTargetRequest } from "@/app/automations/automationRunSessionTarget";
@@ -17,6 +18,7 @@ import { resolveCurrentMachinesRecipientAccountIdsInTx } from '@/app/machines/ma
 import { readManagedWakePublicationAccountIdsInTx } from "@/app/machines/managed/managedWake";
 import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import type { AutomationDefinitionCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
 import {
     resolveWorkflowRunAdmissionRecipientAccountIdsBatchInTx,
     resolveWorkflowRunAdmissionRecipientAccountIdsInTx,
@@ -93,12 +95,21 @@ export interface WorkflowPublicationAudience {
     sessionIds: string[];
 }
 
+/** The queued scoped Runs which admission can replace keep their frozen recipients. */
+export function queuedScopedWorkflowRunsPublicationWhere(accountId: string, triggerIds: readonly string[]): Prisma.AutomationRunWhereInput[] {
+    return portableQueryChunks({ values: [...new Set(triggerIds)].sort(), bindingsPerValue: 1, fixedBindings: 3 })
+        .map(ids => ({
+            accountId, triggerId: { in: [...ids] }, state: 'queued',
+            automation: { scopeSessionId: { not: null } },
+        }));
+}
+
 async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: readonly string[],
-    definitionWrite?: WorkflowPublicationScope['automationDefinitionWrite'],
+    definitionWrites: readonly Pick<AutomationDefinitionCreateRequest, 'workflowDefinitionId'>[] = [],
     options?: Readonly<{ includeMachineTargets?: boolean }>): Promise<WorkflowPublicationAudience & {
         machineTargets: { accountId: string; machineId: string }[];
     }> {
-    if (automationIds.length === 0 && !definitionWrite) return { accountIds: [], sessionIds: [], machineTargets: [] };
+    if (automationIds.length === 0 && definitionWrites.length === 0) return { accountIds: [], sessionIds: [], machineTargets: [] };
     const includeMachineTargets = options?.includeMachineTargets ?? true;
     const automations: { id: string; accountId: string; workflowDefinitionId: string | null;
         scopeSessionId: string | null; assignments?: { machineId: string;
@@ -134,7 +145,7 @@ async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: read
     // Use the Action-index publisher's Artifact audience owner, not the narrower
     // selected-Team schedule audience. Replacements clear the old readers too.
     const workflowIds = [...new Set([...automations.flatMap(row => row.workflowDefinitionId ? [row.workflowDefinitionId] : []),
-        ...(definitionWrite?.workflowDefinitionId ? [definitionWrite.workflowDefinitionId] : [])])];
+        ...definitionWrites.flatMap(row => row.workflowDefinitionId ? [row.workflowDefinitionId] : [])])];
     const artifactAccounts = workflowIds.length === 0
         ? []
         : [...(await resolveArtifactAudiencesInTx(tx, workflowIds)).values()].flat();
@@ -155,46 +166,71 @@ export async function getSessionLifecycleAutomationPublicationAudienceInTx(tx: T
         sources.push(...await readSourceChunk(ids));
     }
     const candidates = await readAutomationSessionLifecycleCandidatesInTx(tx, sources);
-    const automationIds = selectLifecycleAdmissionAutomationIds(candidates);
-    return readLifecyclePublicationAudienceInTx(tx, automationIds, sources.map(source => source.id));
+    const admissions = selectLifecycleAdmissionCandidates(candidates);
+    const reviewSessionIds = admissions.flatMap(({ source, rows }) => rows.some(row =>
+        decodeAutomationSessionLifecycleConfiguration(row).definition.events.some(sessionLifecycleEventInvalidatesReview))
+        ? [source.sessionId] : []);
+    const audience = await readLifecyclePublicationAudienceInTx(tx, admissions, reviewSessionIds);
+    return { ...audience, sessionIds: [...new Set([...sources.map(source => source.id), ...audience.sessionIds])].sort() };
 }
 
 /** Birth consumes the same lifecycle candidate and publication owners before its first Account lock. */
 export async function getNewbornSessionLifecycleAutomationPublicationAudienceInTx(
     tx: Tx,
     input: Parameters<typeof readNewbornAutomationSessionLifecycleCandidatesInTx>[1],
+    definitions: readonly SessionInitialTriggerAdmissionV1[] = [],
 ): Promise<WorkflowPublicationAudience & { hasAdmissionCandidates: boolean }> {
     const rows = await readNewbornAutomationSessionLifecycleCandidatesInTx(tx, input);
-    const automationIds = selectLifecycleAdmissionAutomationIds([{ source: { ownerAccountId: input.accountId },
+    const admissions = selectLifecycleAdmissionCandidates([{ source: { ownerAccountId: input.accountId },
         rows: rows.filter(row => selectsLifecycleEvent(row, "sessionStarted")) }]);
-    return readLifecyclePublicationAudienceInTx(tx, automationIds, []);
+    return readLifecyclePublicationAudienceInTx(tx, admissions, [], { accountId: input.accountId, definitions });
 }
 
-function selectLifecycleAdmissionAutomationIds(candidates: readonly Readonly<{
-    source: Readonly<{ ownerAccountId: string }>; rows: readonly SessionLifecycleCandidateRow[];
-}>[]): string[] {
-    return [...new Set(candidates.flatMap(({ source, rows }) => rows
-        .filter(row => row.automation.accountId === source.ownerAccountId && row.enabled && row.automation.enabled)
-        .map(row => row.automationId)))];
+type LifecycleAdmissionCandidates<T extends Readonly<{ ownerAccountId: string }> = Readonly<{ ownerAccountId: string }>> = Readonly<{
+    source: T; rows: readonly SessionLifecycleCandidateRow[];
+}>;
+
+function selectLifecycleAdmissionCandidates<T extends Readonly<{ ownerAccountId: string }>>(
+    candidates: readonly LifecycleAdmissionCandidates<T>[],
+) {
+    return candidates.map(({ source, rows }) => ({
+        source, rows: rows.filter(row => row.automation.accountId === source.ownerAccountId && row.enabled && row.automation.enabled),
+    }));
 }
 
-async function readLifecyclePublicationAudienceInTx(tx: Tx, automationIds: readonly string[], sourceSessionIds: readonly string[]): Promise<WorkflowPublicationAudience & {
-    hasAdmissionCandidates: boolean;
-}> {
-    const audience = await readAutomationPublicationAudienceInTx(tx, automationIds);
-    const computerAccounts = automationIds.length === 0 ? [] : await readAutomationComputerChoiceAccountIdsInTx(tx, { automationIds });
-    const managedAccounts = audience.machineTargets.length === 0 && audience.sessionIds.length === 0
-        ? []
-        : await readManagedWakePublicationAccountIdsInTx(tx, {
-            machineTargets: audience.machineTargets, sessionIds: audience.sessionIds,
-        });
-    return { accountIds: [...new Set([...audience.accountIds, ...computerAccounts, ...managedAccounts])].sort(),
-        sessionIds: [...new Set([...sourceSessionIds, ...audience.sessionIds])].sort(),
-        hasAdmissionCandidates: automationIds.length > 0 };
+async function readLifecyclePublicationAudienceInTx(tx: Tx, candidates: readonly LifecycleAdmissionCandidates[],
+    reviewSessionIds: readonly string[],
+    newborn?: Readonly<{ accountId: string; definitions: readonly SessionInitialTriggerAdmissionV1[] }>,
+): Promise<WorkflowPublicationAudience & { hasAdmissionCandidates: boolean }> {
+    const automationIds = new Set<string>();
+    const scopedTriggerIdsByAccount = new Map<string, Set<string>>();
+    for (const { source, rows } of candidates) {
+        for (const row of rows) {
+            automationIds.add(row.automationId);
+            if (row.automation.scopeSessionId === null) continue;
+            const triggerIds = scopedTriggerIdsByAccount.get(source.ownerAccountId) ?? new Set<string>();
+            triggerIds.add(row.id);
+            scopedTriggerIdsByAccount.set(source.ownerAccountId, triggerIds);
+        }
+    }
+    const definitions = newborn?.definitions ?? [];
+    const accountId = newborn?.accountId ?? candidates.find(({ rows }) => rows.length > 0)?.source.ownerAccountId;
+    if (accountId === undefined || (automationIds.size === 0 && definitions.length === 0)) {
+        return { accountIds: [], sessionIds: [], hasAdmissionCandidates: false };
+    }
+    const { accountIds, sessionIds } = await getWorkflowPublicationAudienceInTx(tx, {
+        accountId, automationIds: [...automationIds], sessionIds: reviewSessionIds, admitsRuns: true,
+        runWhere: [...scopedTriggerIdsByAccount].flatMap(([ownerId, triggerIds]) => queuedScopedWorkflowRunsPublicationWhere(ownerId, [...triggerIds])),
+        machineTargets: definitions.flatMap(definition =>
+            (definition.assignments ?? []).map(({ machineId }) => ({ accountId, machineId }))),
+    }, definitions);
+    return { accountIds, sessionIds, hasAdmissionCandidates: automationIds.size > 0 };
 }
 
 /** Pure census of the immediate source, watcher, review and managed-wake composition; never acquires locks. */
-export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: WorkflowPublicationScope): Promise<WorkflowPublicationAudience & Readonly<{
+export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: WorkflowPublicationScope,
+    initialSessionDefinitions: readonly SessionInitialTriggerAdmissionV1[] = [],
+): Promise<WorkflowPublicationAudience & Readonly<{
     runIds: readonly string[];
     /** This write can start a Run that waits for one of these Runs. */
     hasLifecycleAdmissionCandidates: boolean;
@@ -298,14 +334,14 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
             if (run.automationId && run.causeTriggerKind === 'schedule') automationIds.add(run.automationId);
         }
     }
-    const automationAudience = automationIds.size > 0 || scope.automationDefinitionWrite
-        ? await readAutomationPublicationAudienceInTx(tx, [...automationIds], scope.automationDefinitionWrite, {
-            includeMachineTargets: shouldIncludeManagedWakes,
-        })
-        : { accountIds: [], sessionIds: [], machineTargets: [] };
+    const definitionWrites = scope.automationDefinitionWrite
+        ? [...initialSessionDefinitions, scope.automationDefinitionWrite] : initialSessionDefinitions;
+    const automationAudience = await readAutomationPublicationAudienceInTx(tx, [...automationIds], definitionWrites, {
+        includeMachineTargets: shouldIncludeManagedWakes,
+    });
     const computerAccounts = scope.admitsRuns || hasLifecycleAdmissionCandidates
         ? await readAutomationComputerChoiceAccountIdsInTx(tx, { automationIds: [...automationIds],
-            recipe: scope.automationDefinitionWrite?.executionRecipe })
+            recipes: definitionWrites.flatMap(({ executionRecipe }) => executionRecipe ? [executionRecipe] : []) })
         : [];
     const watcherMachineIds = new Set(scope.watcherMachineIds ?? []);
     if (scope.includeSourceWatchers ?? (scope.sourceTriggerWhere !== undefined || scope.automationWhere !== undefined)) {

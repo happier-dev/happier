@@ -32,6 +32,7 @@ import type { Prisma } from "@prisma/client";
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { resolveWorkflowOverlapAdmissionV1, type WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import {
@@ -95,20 +96,26 @@ function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTrigge
 }
 
 /** Home's settled deployment receipt is the source for Cloud SEO occurrences. */
-export async function admitCloudSeoDeployInTx(params: {
-    tx: Tx; requesterAccountId: string; environmentId: string; deploymentId: string;
-    targetLinkId: string; operation: string; receiptRevision: number; observedAt: number; now: Date;
-}) {
-    const { tx, requesterAccountId: accountId, now, environmentId, deploymentId, targetLinkId, operation, receiptRevision, observedAt } = params;
+export function readCloudSeoDeployTriggersInTx(tx: Tx, accountId: string, environmentId: string) {
     const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
-    const triggers = await tx.automationTrigger.findMany({
+    return tx.automationTrigger.findMany({
         where: { enabled: true, deletedAt: null, kind: 'pluginEvent',
             eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceContractVersion: 1,
             automation: { accountId, deploymentEnvironmentId: environmentId, cloudJobKind: 'seo_crawl', enabled: true, deletedAt: null } },
         select: { id: true, automationId: true, revision: true, sourceSelectorId: true, kind: true,
-            eventPluginId: true, eventLocalId: true },
+            eventPluginId: true, eventLocalId: true, automation: { select: { scopeSessionId: true } } },
     });
+}
+
+export async function admitCloudSeoDeployInTx(params: {
+    tx: Tx; requesterAccountId: string; environmentId: string; deploymentId: string;
+    targetLinkId: string; operation: string; receiptRevision: number; observedAt: number; now: Date;
+    triggers: Awaited<ReturnType<typeof readCloudSeoDeployTriggersInTx>>;
+}) {
+    const { tx, requesterAccountId: accountId, now, environmentId, deploymentId, targetLinkId, operation, receiptRevision,
+        observedAt, triggers } = params;
     if (triggers.length === 0) return;
+    const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
     const payload = DeploymentReceiptChangedEventV1Schema.parse({
         environmentId, deploymentId, targetLinkId, receiptRevision, observedAt, state: 'succeeded', operation,
     });
@@ -877,7 +884,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         }
 
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: missing.map(({ definition }) => definition.automationId) }, { intent: "exclusive" });
+            automationIds: missing.map(({ definition }) => definition.automationId),
+            runWhere: queuedScopedWorkflowRunsPublicationWhere(params.accountId, missing.map(({ definition }) => definition.triggerId)),
+        }, { intent: "exclusive" });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
             params.accountId, "exclusive",
@@ -1288,10 +1297,13 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             deletedAt: null,
         },
     } satisfies Prisma.AutomationTriggerWhereInput;
-    const matches = await tx.automationTrigger.findMany({ where, select: { automationId: true } });
+    const matches = await tx.automationTrigger.findMany({ where, select: { id: true, automationId: true,
+        automation: { select: { scopeSessionId: true } } } });
     if (matches.length > 0) {
         await acquireWorkflowPublicationLocksInTx(tx, {
             accountId, automationIds: matches.map(trigger => trigger.automationId),
+            runWhere: queuedScopedWorkflowRunsPublicationWhere(accountId,
+                matches.flatMap(trigger => trigger.automation.scopeSessionId === null ? [] : [trigger.id])),
         }, { intent: "exclusive" });
     }
     const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
@@ -1902,7 +1914,9 @@ async function admitPlainAutomationEventV1(params: Readonly<{
         // The canonical Account transition fence serializes automatic-cause
         // capacity and supplies the one current mode/key/version witness.
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: missingGroups.map(({ definition }) => definition.automationId) }, { intent: "exclusive" });
+            automationIds: missingGroups.map(({ definition }) => definition.automationId),
+            runWhere: queuedScopedWorkflowRunsPublicationWhere(params.accountId, missingGroups.map(({ definition }) => definition.triggerId)),
+        }, { intent: "exclusive" });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
             params.accountId, "exclusive",

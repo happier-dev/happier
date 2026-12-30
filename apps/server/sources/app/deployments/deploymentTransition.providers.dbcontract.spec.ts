@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    computeDeploymentTransitionRequestDigestV1, readDeploymentAccountChangeV1, type DeploymentTransitionInputV1,
+    computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1, readDeploymentAccountChangeV1, type DeploymentTransitionInputV1,
     type DeploymentDeployAdmissionInputV1, type DeploymentRollbackAdmissionInputV1, type DeploymentPromoteAdmissionInputV1, type DeploymentTeardownAdmissionInputV1, type DeploymentEnvironmentCreateStorageInputV1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -25,6 +25,7 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { readArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { transitionDeploymentInTx } from './deploymentService';
 
 const provider = getDbProviderFromEnv(process.env, 'postgres');
@@ -392,11 +393,12 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
     });
 
     it.each([
-        { concurrentPublication: false, retainedReceipts: 0 },
-        { concurrentPublication: true, retainedReceipts: 0 },
-        { concurrentPublication: true, retainedReceipts: 999 },
-    ])('settles and replays a shared receipt with $retainedReceipts retained receipts and concurrent publication=$concurrentPublication', async ({
-        concurrentPublication, retainedReceipts,
+        { concurrentPublication: false, retainedReceipts: 0, cloudSeo: false },
+        { concurrentPublication: true, retainedReceipts: 0, cloudSeo: false },
+        { concurrentPublication: true, retainedReceipts: 999, cloudSeo: false },
+        { concurrentPublication: false, retainedReceipts: 0, cloudSeo: true },
+    ])('settles and replays a shared receipt with $retainedReceipts retained receipts, concurrent publication=$concurrentPublication, and Cloud SEO=$cloudSeo', async ({
+        concurrentPublication, retainedReceipts, cloudSeo,
     }) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -450,6 +452,22 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
             .toMatchObject({ ok: true, artifact: { access: 'view' } });
 
         if (provider !== 'postgres') return;
+        let crawlAutomationId: string | undefined;
+        if (cloudSeo) {
+            const siteId = randomUUID();
+            await expect(createHostedGrowthStore(owner.id).createPlacement(siteId, { kind: 'cloud' }))
+                .resolves.toMatchObject({ ok: true });
+            const event = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+            const crawl = await db.automation.create({ data: {
+                name: 'Crawl deployed site', accountId: owner.id, templateCiphertext: '{}',
+                deploymentEnvironmentId: environment.id, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
+                cloudGrowthTarget: { jobKind: 'seo_crawl', siteId, baseUrl: 'https://site.example', maxPages: 2 },
+                triggers: { create: { kind: 'pluginEvent', eventPluginId: event.pluginId, eventLocalId: event.localId,
+                    sourceSelectorId: randomUUID(), sourceContractVersion: 1,
+                    observationTransport: 'checkpointedPull', definitionEnvelope: '{}' } },
+            } });
+            crawlAutomationId = crawl.id;
+        }
         if (retainedReceipts > 0) {
             await db.machine.createMany({ data: Array.from({ length: 4 }, () => ({
                 id: randomUUID(), accountId: owner.id, metadata: '{}', installationId: randomUUID(),
@@ -512,6 +530,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
             const replayStatements = statements.slice();
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json()).toEqual(response.json());
+            if (crawlAutomationId) {
+                expect(await db.automationRun.count({ where: { automationId: crawlAutomationId } })).toBe(1);
+            }
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(publishedSeq);
             const failedBody = { ...settleBody, state: 'failed' as const };
             delete failedBody.expectedTargetLinkRevision;
@@ -530,7 +551,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
             console.info('SETTLEMENT_COST', { statements: settlementStatements.length, reads: settlementStatements.filter(sql => /^\s*(SELECT|WITH)\b/i.test(sql)).length,
                 replayStatements: replayStatements.length, artifactReads: artifactReads.length });
             // The deployment owner and the Artifact writer share one publication admission.
-            expect(artifactReads.length).toBeLessThan(14);
+            if (!cloudSeo) expect(artifactReads.length).toBeLessThan(14);
         });
         expect(await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } }))
             .toMatchObject({ state: 'succeeded', revision: 3, contentBodyVersion: 3 });

@@ -21,6 +21,10 @@ import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { db, initDbPostgres } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol/machines/machineStoredContent";
+import { updateAutomation } from "./automationCrudService";
 
 import { admitAutomationEventV1 } from "./automationEventAdmissionService";
 
@@ -228,6 +232,74 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
                 await db.accountChange.deleteMany({ where: { accountId: reader.id } });
                 await db.artifactGrant.deleteMany({ where: { artifactId: workflowId } });
                 await db.account.delete({ where: { id: reader.id } });
+            }
+        });
+
+        it("replaces a queued scoped webhook Run after moving its trigger to a different Machine", async () => {
+            const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+            accountId = owner.id;
+            const formerCustodian = await db.account.create({ data: { encryptionMode: "plain" } });
+            const createMachine = (ownerAccountId: string) => db.machine.create({ data: {
+                id: randomUUID(), accountId: ownerAccountId, installationId: randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: "webhook-host", platform: "linux", happyCliVersion: "test",
+                    homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
+            } });
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+            } });
+            const automationId = randomUUID();
+            try {
+                const formerMachine = await createMachine(formerCustodian.id);
+                const currentMachine = await createMachine(owner.id);
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    actorAccountId: formerCustodian.id, machineId: formerMachine.id,
+                    principal: { kind: "account", accountId: owner.id }, level: "view",
+                }))).toMatchObject({ kind: "saved" });
+                const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                    v: 2, templateVersion: 1, triggerEvidence: null,
+                    workflow: { t: "plain", v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" } } },
+                });
+                if (recipe.kind !== "available") throw new Error("Expected a Workflow execution recipe");
+                const endpointId = randomUUID();
+                const triggerId = randomUUID();
+                const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+                await db.automation.create({ data: {
+                    id: automationId, accountId: owner.id, name: "Scoped Workflow", scopeSessionId: session.id,
+                    templateCiphertext: recipe.serialized, templateVersion: 1,
+                    assignments: { create: { machineId: formerMachine.id, enabled: true } },
+                    triggers: { create: { id: triggerId, kind: "pluginEvent", enabled: true, revision: 1,
+                        eventPluginId: PLUGIN_ID, eventLocalId: EVENT_LOCAL_ID, sourceSelectorId, sourceContractVersion: 1,
+                        observationTransport: "durablePush", webhookEndpointId: endpointId, observationStartsAt: new Date(0),
+                        definitionEnvelope: triggerDefinitionEnvelope({ automationId, triggerId, triggerRevision: 1, sourceSelectorId }) } },
+                } });
+                const now = Date.now();
+                const admit = (eventId: string) => admitAutomationEventV1({ kind: "verifiedSep3415Webhook", accountId: owner.id,
+                    event: { endpointId, sourceIdentity: "webhook-source", routingSourceInstanceId: "webhook-source",
+                        eventId, occurredAt: now, observationReceivedAt: now, payload: { action: "opened" } } });
+                expect(await admit("event")).toMatchObject({ kind: "admitted", runIds: [expect.any(String)] });
+                const previous = await db.automationRun.findFirstOrThrow({
+                    where: { automationId }, select: { id: true, state: true, assignments: { select: { machineId: true } } },
+                });
+                expect(previous).toMatchObject({ state: "queued", assignments: [{ machineId: formerMachine.id }] });
+                await expect(updateAutomation({ accountId: owner.id, automationId,
+                    input: { assignments: [{ machineId: currentMachine.id }] } }))
+                    .resolves.toMatchObject({ enabled: true, assignments: [{ machineId: currentMachine.id }] });
+
+                await expect(admit("replacement")).resolves.toMatchObject({ kind: "admitted", runIds: [expect.any(String)] });
+                await expect(db.automationRun.findUniqueOrThrow({
+                    where: { id: previous.id }, select: { state: true, errorCode: true },
+                })).resolves.toEqual({ state: "skipped", errorCode: "superseded_by_newer_occurrence" });
+                await expect(db.automationRun.findMany({ where: { automationId, state: "queued" },
+                    select: { assignments: { select: { machineId: true } } },
+                })).resolves.toEqual([{ assignments: [{ machineId: currentMachine.id }] }]);
+            } finally {
+                await db.automationRun.deleteMany({ where: { automationId } });
+                await db.automation.deleteMany({ where: { id: automationId } });
+                await db.session.deleteMany({ where: { id: session.id } });
+                await db.machine.deleteMany({ where: { accountId: formerCustodian.id } });
+                await db.accountChange.deleteMany({ where: { accountId: formerCustodian.id } });
+                await db.account.delete({ where: { id: formerCustodian.id } });
             }
         });
 

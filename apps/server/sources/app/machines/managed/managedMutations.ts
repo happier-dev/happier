@@ -1303,15 +1303,16 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         return result;
     }, mayEndGuest ? {
         intent: 'content',
-        async readAdditionalAccountIdsInTx(tx, row) {
+        async readAdditionalAudienceInTx(tx, row) {
             fencedPublishers = undefined;
             const scope = readReport(row)?.scope;
-            if (!scope) return [];
+            if (!scope) return { accountIds: [] };
             const publisherAudience = await readInstalledMachinePublisherAudienceInTx(tx, scope);
             const guestAccounts = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [scope.machineId]);
             fencedPublishers = { tx, scope, publishers: publisherAudience.publishers };
             const runAccounts = await readEndedManagedMachineRunAccountIdsInTx(tx, scope);
-            return [...publisherAudience.accountIds, ...guestAccounts, ...runAccounts];
+            return { accountIds: [...publisherAudience.accountIds, ...guestAccounts, ...runAccounts],
+                accountFenceIntent: publisherAudience.accountFenceIntent };
         },
     } : undefined);
 }
@@ -1578,9 +1579,12 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
         return { machine: projectManagedMachine(updated) };
     }, scheduledRefusal ? {
         intent: 'content',
-        readAdditionalAccountIdsInTx: async (tx, row) => (await getWorkflowPublicationAudienceInTx(tx, {
-            accountId: readManagedEnrollmentAccountId(row), runIds: [canonical.requestId],
-        })).accountIds,
+        async readAdditionalAudienceInTx(tx, row) {
+            const { accountIds } = await getWorkflowPublicationAudienceInTx(tx, {
+                accountId: readManagedEnrollmentAccountId(row), runIds: [canonical.requestId],
+            });
+            return { accountIds };
+        },
     } : undefined);
 }
 

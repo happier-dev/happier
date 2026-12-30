@@ -35,6 +35,7 @@ import { canManagedControllerAcquirePresetForRequesterV1 } from '@happier-dev/pr
 import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomationMachinePoolSelection, readPresetsManagedByOtherMembersInTx, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
+import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { classifyMachinePresenceAtInstant } from "@/app/presence/machinePresenceAtInstant";
 import { resolveMachineAdmissionsInTx, type WorkflowMachineAdmission } from '@/app/machines/machineAccess';
@@ -1365,12 +1366,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
         automationIds: [...new Set(params.admissions.map(request => request.automationId))],
         machineIds,
         sessionIds,
-        ...(supersededTriggerIds.length ? { runWhere: automationPortableQueryChunks({
-            values: [...new Set(supersededTriggerIds)], bindingsPerValue: 1, fixedBindings: 3,
-        }).map(ids => ({
-            accountId: params.accountId, triggerId: { in: [...ids] }, state: 'queued',
-            automation: { scopeSessionId: { not: null } },
-        })) } : {}),
+        ...(supersededTriggerIds.length ? { runWhere: queuedScopedWorkflowRunsPublicationWhere(params.accountId, supersededTriggerIds) } : {}),
     }, { intent: "exclusive" });
     // The same trigger row also serializes claims. Lock before mutable reads
     // so concurrent admissions observe the incumbent pending reservation.

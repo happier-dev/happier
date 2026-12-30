@@ -107,10 +107,10 @@ export async function readPresetsManagedByOtherMembersInTx(tx: Tx, input: Readon
  */
 export async function readAutomationComputerChoiceAccountIdsInTx(tx: Tx, input: Readonly<{
     automationIds: readonly string[];
-    /** A definition that this transaction is about to write. */
-    recipe?: object;
+    /** Definitions that this transaction is about to write. */
+    recipes?: readonly object[];
 }>): Promise<string[]> {
-    const recipes: Partial<Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'presetTarget' | 'poolTarget'>>[] = input.recipe ? [input.recipe] : [];
+    const recipes: Partial<Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'presetTarget' | 'poolTarget'>>[] = [...(input.recipes ?? [])];
     for (const ids of portableQueryChunks({ values: [...new Set(input.automationIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
         for (const { templateCiphertext } of await tx.automation.findMany({ where: { id: { in: [...ids] } }, select: { templateCiphertext: true } })) {
             const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);

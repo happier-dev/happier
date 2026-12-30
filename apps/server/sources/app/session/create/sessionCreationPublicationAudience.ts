@@ -1,6 +1,5 @@
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { resolveDiscussionAudienceInTx } from "@/app/discussions/access";
-import { readManagedWakePublicationAccountIdsInTx } from "@/app/machines/managed/managedWake";
 import { readInitialSessionAccessFenceAccountIdsInTx } from "@/app/session/access/sessionAccessGrantService";
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { getNewbornSessionLifecycleAutomationPublicationAudienceInTx, getSessionLifecycleAutomationPublicationAudienceInTx, getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
@@ -27,11 +26,6 @@ export interface SessionCreationPublicationAudience {
 
 /** Pure census for ordinary and composed birth, before an Account or resource fence. */
 export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, input: SessionCreationPublicationInput): Promise<SessionCreationPublicationAudience> {
-    const triggerMachineTargets = (input.initialTriggers ?? []).flatMap(trigger =>
-        (trigger.assignments ?? [])
-            .filter(assignment => assignment.enabled !== false)
-            .map(assignment => ({ accountId: input.accountId, machineId: assignment.machineId })),
-    );
     const incumbent = await tx.session.findUnique({
         where: { accountId_tag: { accountId: input.accountId, tag: input.tag } }, select: { id: true, active: true, archivedAt: true },
     });
@@ -41,9 +35,6 @@ export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, in
     const discussionAccountIds = input.discussionParticipant
         ? await resolveDiscussionAudienceInTx(tx, input.discussionParticipant.discussionId)
         : [];
-    const wakeAccountIds = triggerMachineTargets.length > 0
-        ? await readManagedWakePublicationAccountIdsInTx(tx, { machineTargets: triggerMachineTargets, sessionIds: [] })
-        : [];
     // Retaining a Run's produced Session publishes to the Workflow's audience,
     // including viewers of its attached definition, without granting Session access.
     const workflow = input.originRunId
@@ -51,7 +42,7 @@ export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, in
             accountId: input.accountId, runWhere: { id: input.originRunId, accountId: input.accountId },
         })
         : { sessionIds: [] as string[], accountIds: [] as string[] };
-    const accounts = new Set([input.accountId, ...initialAccessAccountIds, ...discussionAccountIds, ...wakeAccountIds]);
+    const accounts = [input.accountId, ...initialAccessAccountIds, ...discussionAccountIds];
     const lifecycle = incumbent && (!incumbent.active || incumbent.archivedAt !== null)
         ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, [incumbent.id])
         : incumbent ? { sessionIds: [], accountIds: [], hasAdmissionCandidates: false }
@@ -82,7 +73,7 @@ export async function readNewbornSessionCreationLifecycleAudienceInTx(tx: Tx, in
         // Insertion can clear a managed directory's project, so census may include a candidate
         // it will not admit. It must not miss a candidate before the Account strength is selected.
         projectKey: input.initialProjectKey ?? null, machineIds,
-    });
+    }, input.initialTriggers);
 }
 
 async function validateCreationAudienceInTx(tx: Tx, input: SessionCreationPublicationInput, captured: SessionCreationPublicationAudience): Promise<SessionCreationPublicationAudience> {
