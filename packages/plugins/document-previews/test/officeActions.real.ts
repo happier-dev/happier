@@ -159,6 +159,25 @@ test('PRICE reports evaluated workbook consequences when the edit fills missing 
     } });
 });
 
+test('an answered change is over once somebody puts the original back', async ({ onTestFinished }) => {
+    const book = await fixture('sheet-plain.xlsx', onTestFinished);
+    const id = randomUUID();
+    await book.edit(id);
+    const prepared = await readFile(book.path);
+    await writeFile(book.path, book.original);
+    expect(await book.reopen(sha256(book.original))).toEqual({ kind: 'no_review' });
+    // Undo is refused because the original is already there: the change stays over.
+    await expect(book.follow(id, 'undo')).rejects.toMatchObject({ code: 'hash_mismatch' });
+    expect(await book.reopen(sha256(book.original))).toEqual({ kind: 'no_review' });
+    // Applying it again opens it again, so a write that never arrived is offered once more.
+    book.loseReply('before');
+    await expect(book.follow(id, 'applyAgain')).rejects.toMatchObject({ code: 'reply_lost' });
+    expect(await book.reopen(sha256(book.original))).toMatchObject({ state: 'original', change: { changeId: id } });
+    book.loseReply();
+    await writeFile(book.path, prepared);
+    expect(await book.reopen(sha256(prepared))).toMatchObject({ state: 'prepared', change: { changeId: id } });
+});
+
 test('lost replies are resolved by hashes and stale Undo preserves another writer', async ({ onTestFinished }) => {
     const book = await fixture('sheet-plain.xlsx', onTestFinished);
     const id = randomUUID();

@@ -301,6 +301,9 @@ function reviewState(change: OfficeChange, hash: string): 'prepared' | 'original
     return hash === change.before.sha256 ? 'original' : 'changed';
 }
 
+/** Stands beside a change once its write was answered. Without it, an original in place can mean that the write never arrived. */
+const ANSWERED = 'answered';
+
 async function findReview(base: string, source: OfficeSource, observedSha256: string | undefined, signal: AbortSignal, marker?: unknown) {
     const entries = await readdir(base, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'ENOENT') return [];
@@ -321,6 +324,9 @@ async function findReview(base: string, source: OfficeSource, observedSha256: st
                 if (!change.after.revision && state === 'changed') continue;
                 prepared = state === 'prepared';
             }
+            // The write had arrived and somebody put the original back since: that change is over.
+            if (source.kind === 'workspaceFile' && observedSha256 && reviewState(change, observedSha256) === 'original'
+                && (await readdir(path)).includes(ANSWERED)) continue;
             // Prefer a change that produced the edition currently on the screen. Otherwise
             // use the most recently prepared review for this file, including a lost reply.
             if (newest?.prepared && !prepared) continue;
@@ -458,8 +464,15 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
         const undo = kind === 'undo';
         const format = change.changes[0]?.place.format ?? 'xlsx';
         const bytes = await readFile(join(directory, `${undo ? 'before' : 'after'}.${format}`));
-        await replace(checkout, source.path, bytes, undo ? change.after.sha256 : change.before.sha256);
+        const answered = join(directory, ANSWERED);
+        // Until this write is answered the change is open again; a refused write leaves it as it was.
+        const wasAnswered = (await readdir(directory)).includes(ANSWERED);
+        await rm(answered, { force: true });
+        await replace(checkout, source.path, bytes, undo ? change.after.sha256 : change.before.sha256, async () => {
+            if (wasAnswered) await writeFile(answered, '', { mode: 0o600 });
+        });
         if (undo) await discardStage(context, directory);
+        else await writeFile(answered, '', { mode: 0o600 }).catch(() => undefined);
         return { kind: undo ? 'undone' : 'edited', change };
     }
 
@@ -507,6 +520,8 @@ export async function editOffice(input: OfficeEditInput, context: PluginInvocati
         await replace(checkout, source.path, prepared.bytes, address.sha256, async () => {
             await discardStage(context, review);
         });
+        // The file is written: without this mark the page only asks once more about a change somebody took back.
+        await writeFile(join(review, ANSWERED), '', { mode: 0o600 }).catch(() => undefined);
         return { kind: 'edited', change };
     } finally {
         if (!retained) await discardStage(context, directory);
