@@ -321,7 +321,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 ...(subject?.designSourceArtifactId ? { designSourceArtifactId: subject.designSourceArtifactId } : {}) },
         { confirmed: true }).catch(async (error: unknown) => {
             const code = parseActionExecuteFailure(error)?.errorCode;
-            if (cloudDestination && current() && (code === 'cloud_link_destination_outcome_unknown' || code === 'conflict')) {
+            if (cloudDestination && current() && (code === 'cloud_link_destination_outcome_unknown'
+                || code === 'conflict' || code === 'invalid_action_output')) {
                 await refreshRef.current();
             }
             throw error;

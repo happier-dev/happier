@@ -2987,9 +2987,10 @@ describe('DocumentShareSheet', () => {
     });
 
     it.each([
-        { reason: 'a lost confirmed reply', retry: false },
-        { reason: 'a retry conflict', retry: true },
-    ])('shows the committed Cloud publication after $reason in the open Share card', async ({ retry }) => {
+        { reason: 'a lost confirmed reply', retry: false, malformed: false },
+        { reason: 'a retry conflict', retry: true, malformed: false },
+        { reason: 'a malformed successful reply', retry: false, malformed: true },
+    ])('shows the committed Cloud publication after $reason in the open Share card', async ({ retry, malformed }) => {
         vi.useRealTimers();
         const disconnect = await connectCloudAccount();
         const recoverySecret = new Uint8Array(32).fill(23);
@@ -3043,6 +3044,7 @@ describe('DocumentShareSheet', () => {
                 sealedDiscussionKey: null, discussionDataEncryptionKey: null,
             };
             if (postCount > 1) return Response.json(host.cloudPublication);
+            if (malformed) return Response.json({ publicShare: {} }, { status: 201 });
             // The retry scenario also loses the first opportunity to read the committed publication.
             host.cloudUnreachable = retry;
             return new Response(new ReadableStream({
