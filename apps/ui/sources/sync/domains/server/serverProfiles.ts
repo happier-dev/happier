@@ -2143,7 +2143,7 @@ export function getSavedHomeConnectionAddress(target: SavedHomeConnectionTarget,
     return profile ? resolveSavedProfileConnectionAddress(profile) : fallbackAddress;
 }
 
-function resolveSavedProfileConnectionAddress(profile: ServerProfile): string {
+export function resolveSavedProfileConnectionAddress(profile: ServerProfile): string {
     return readChosenHomeRuntimeOrigin(profile) ?? resolveLinkedHomeApplicationOrigin(profile)
         ?? resolveHomeConnectionAddress(profile);
 }

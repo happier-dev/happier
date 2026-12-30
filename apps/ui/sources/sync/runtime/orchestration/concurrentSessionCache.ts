@@ -46,6 +46,7 @@ import {
     captureServerProfileScopeResolver,
     getServerProfileById,
     listServerProfiles,
+    resolveSavedProfileConnectionAddress,
     resolveServerProfileScopeId,
     resolveServerProfileScopeIdForIdentifier,
     subscribeServerProfiles,
@@ -69,7 +70,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { resolveWarmCacheAccountScope } from '@/sync/domains/state/warmCachePersistence';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
-import { canonicalizeServerUrl, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { invalidateCachedTransferRoutesForServer } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import type { ConcurrentSessionListCacheEntry } from '@/sync/domains/session/listing/concurrentSessionListCache';
 import { classifySessionListFailure } from '@/sync/domains/session/listing/sessionListFailure';
@@ -167,7 +168,7 @@ type ConcurrentTarget = Readonly<{
     serverUrl: string;
     serverName: string;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
-    irohConfigKey?: string;
+    transportConfigKey?: string;
     canonicalServerUrl?: string;
 }>;
 
@@ -209,7 +210,7 @@ type ManagedConcurrentServer = {
     irohLease: ResolvedServerScopedTransport | null;
     /** This managed Home owns its cold retry and any terminal result until its target changes. */
     carrierRecovery: AbortController | null;
-    irohConfigKey: string | null;
+    transportConfigKey: string | null;
     refreshQueued: ConcurrentRefreshIntent | null;
     refreshInFlight: Promise<void> | null;
     refreshAbortController: AbortController | null;
@@ -386,6 +387,7 @@ export function resolveConcurrentTargets(params: Readonly<{
         legacyServerIds?: readonly string[];
         homeConnectionDescriptor?: HomeConnectionDescriptorV1;
         canonicalServerUrl?: string;
+        savedAddressKey?: string;
     }>>;
     settings: ConcurrentSelectionSettings;
     observedServerIds?: readonly string[];
@@ -433,10 +435,12 @@ export function resolveConcurrentTargets(params: Readonly<{
             serverUrl,
             serverName: resolveHomeListDisplayLabel(profile, scopeId),
             ...(profile.canonicalServerUrl ? { canonicalServerUrl: serverUrl } : {}),
+            ...(profile.homeConnectionDescriptor || profile.savedAddressKey
+                ? { transportConfigKey: JSON.stringify([profile.homeConnectionDescriptor, profile.savedAddressKey]) }
+                : {}),
             ...(profile.homeConnectionDescriptor
                 ? {
                     homeConnectionDescriptor: profile.homeConnectionDescriptor,
-                    irohConfigKey: JSON.stringify(profile.homeConnectionDescriptor),
                     canonicalServerUrl: serverUrl,
                 }
                 : {}),
@@ -1459,7 +1463,7 @@ function createManagedServer(
         machineDataKeys: new Map<string, MachineDataKeyCacheEntry>(),
         irohLease: null,
         carrierRecovery: null,
-        irohConfigKey: target.irohConfigKey ?? null,
+        transportConfigKey: target.transportConfigKey ?? null,
         refreshQueued: null,
         machineRefreshIds: null,
         refreshInFlight: null,
@@ -2110,6 +2114,7 @@ function resolveDesiredConcurrentTargets(): ConcurrentTarget[] {
             legacyServerIds: profile.legacyServerIds,
             homeConnectionDescriptor: profile.homeConnectionDescriptor,
             canonicalServerUrl: profile.canonicalServerUrl,
+            savedAddressKey: createServerUrlComparableKey(resolveSavedProfileConnectionAddress(profile)),
         })),
         settings: selectionSettings,
         observedServerIds: getHomeAccountChangeDemandedServerIds(),
@@ -2177,7 +2182,7 @@ async function reconcileConcurrentHome(
         && !reconnecting
         && existing.serverUrl === target.serverUrl
         && areAuthCredentialsEquivalent(existing.credentials, credentials)
-        && existing.irohConfigKey === (target.irohConfigKey ?? null)
+        && existing.transportConfigKey === (target.transportConfigKey ?? null)
         && (existing.irohLease !== null || existing.carrierRecovery !== null)
     ) {
         const snapshotDemanded = target.observationOnly !== true;
@@ -2271,7 +2276,7 @@ async function reconcileConcurrentHome(
                 const current = isManagedServerActive(next) && !recovery.signal.aborted
                     ? resolveDesiredConcurrentTargets().find(candidate => (
                         candidate.id === next.id && candidate.serverUrl === next.serverUrl
-                        && (candidate.irohConfigKey ?? null) === next.irohConfigKey
+                        && (candidate.transportConfigKey ?? null) === next.transportConfigKey
                     ))
                     : undefined;
                 if (!current) {

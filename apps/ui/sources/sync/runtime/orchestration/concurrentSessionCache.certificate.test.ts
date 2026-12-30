@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { answerDesktopHttpFetch, createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -61,12 +62,13 @@ afterEach(async () => { try { await cleanup(); } finally { vi.unstubAllGlobals()
 it.each([
     { name: 'first added', bindingId: null, expired: false, removed: false },
     { name: 'replaced', bindingId: 'approved', expired: false, removed: false },
+    { name: 'kept at a new address', bindingId: 'approved', expired: false, removed: false, changeAddress: true },
     { name: 'expired then replaced', bindingId: 'approved', expired: true, removed: false },
     { name: 'held then refused by a gateway requiring a certificate', bindingId: 'approved', expired: false, removed: false, refusal: 'The SSL certificate error' },
     { name: 'held then refused by a gateway returning a bare 400', bindingId: 'approved', expired: false, removed: false, refusal: 'Bad Request' },
     { name: 'removed', bindingId: 'approved', expired: false, removed: true },
     { name: 'renewed under the same desktop reference before automatic reconnect', bindingId: 'approved', expired: false, removed: false, desktop: true },
-])('reopens both HTTPS Homes behind one gateway when a certificate is $name', async ({ bindingId, expired, removed, desktop = false, refusal }) => {
+])('maintains the connections for HTTPS Homes when a certificate is $name', async ({ bindingId, expired, removed, desktop = false, refusal, changeAddress = false }) => {
     process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
     Object.assign(device, { bindingId, expired, desktop, unchanged: refusal !== undefined, certificate: 'approved' });
     device.lanes.clear();
@@ -120,7 +122,8 @@ it.each([
             return new Response('No required SSL certificate was sent', { status: 400 });
         }
         if (path.startsWith('/v1/features')) {
-            const serverIdentityId = url.origin === GATEWAY ? `srv_${url.pathname[1]}` : undefined;
+            const serverIdentityId = url.origin === GATEWAY ? `srv_${url.pathname[1]}`
+                : url.origin === 'https://a.example.test' ? 'srv_a' : undefined;
             return Response.json(createRootLayoutFeaturesResponse(serverIdentityId ? { capabilities: { serverIdentity: { serverIdentityId } } } : {}));
         }
         if (gatewayRefuses && address === first.address && path === '/v1/auth/ping' && certificate === 'approved') {
@@ -130,6 +133,12 @@ it.each([
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (path === '/v1/machines') return Response.json([]);
+        if (path === '/v2/sessions/read-batch') return null;
+        if (address === 'https://a.example.test' && path === '/v2/sessions/new-address-session') {
+            return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({
+                id: 'new-address-session', seq: 1, updatedAt: 2,
+            }) });
+        }
         if (path === '/v2/sessions' || path === '/v2/sessions/active') {
             return Response.json({ sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
         }
@@ -215,6 +224,50 @@ it.each([
         await vi.waitFor(() => {
             for (const { address } of [first, second]) expectConversation(address, bindingId, requests, sockets);
         }, { timeout: 5_000 });
+    }
+    if (changeAddress) {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const canonical = 'https://a.example.test';
+        const descriptor = { serverUrl: canonical, canonicalServerUrl: canonical, homeServerIdentityId: 'srv_a' };
+        const selection = { enteredUrl: first.address, canonicalServerUrl: canonical, serverIdentityId: 'srv_a', useCanonical: true };
+        const initial = sockets.slice();
+        const oldSocket = initial.find(socket => socket.address === first.address)!;
+        expect(oldSocket.connected()).toBe(true);
+        await adoptHomeProfile({ descriptor, addressSelection: selection, source: 'manual' });
+        expect(profiles.getSavedHomeConnectionAddress({ canonicalServerUrl: canonical, serverIdentityId: 'srv_a' })).toBe(canonical);
+        const replacement = await vi.waitFor(() => {
+            const socket = sockets.slice(initial.length).find(dial => dial.address === canonical);
+            expect(socket?.connected(), 'the secondary Home connects at its saved address').toBe(true);
+            return socket!;
+        }, { timeout: 5_000 });
+        expect(oldSocket.connected()).toBe(false);
+        await vi.waitFor(() => {
+            expect(online(first)).toBe(true);
+            expect(requests).toContainEqual({ address: canonical, path: '/v2/sessions', certificate: null });
+        });
+        replacement.trigger('update', { id: 'from-new-address', seq: 2, createdAt: 2, body: {
+            t: 'new-session', id: 'new-address-session', seq: 1,
+            metadata: JSON.stringify({ path: '/work', host: 'test' }), metadataVersion: 1,
+            agentState: JSON.stringify({}), agentStateVersion: 1, encryptionMode: 'plain', dataEncryptionKey: null,
+            active: true, activeAt: 2, createdAt: 1, updatedAt: 2,
+        } });
+        await vi.waitFor(() => {
+            expect(requests.map(({ address, path }) => address + path)).toContain(canonical + '/v2/sessions/new-address-session');
+            expect(storage.getState().sessionListRowsByServerId[first.id]?.['new-address-session']).toBeDefined();
+        });
+
+        await adoptHomeProfile({ descriptor, addressSelection: { ...selection }, source: 'manual' });
+        await adoptHomeProfile({ descriptor, suggestedName: 'Renamed Home', source: 'manual' });
+        await vi.waitFor(() => expect(
+            storage.getState().concurrentSessionListCacheByServerId?.[first.id]?.serverName,
+        ).toBe('Renamed Home'));
+        expect(sockets.slice(initial.length).map(socket => socket.address)).toEqual([canonical]);
+        for (const socket of initial.filter(socket => socket !== oldSocket)) {
+            expect(socket.disconnect).not.toHaveBeenCalled();
+            expect(socket.connected()).toBe(true);
+        }
+        expect(replacement.disconnect).not.toHaveBeenCalled();
+        return;
     }
     if (refusal !== undefined) {
         const [heldLane] = device.lanes.keys();
