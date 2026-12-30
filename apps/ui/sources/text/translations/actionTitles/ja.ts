@@ -2237,6 +2237,7 @@ export const jaApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "チェックアウト：{checkout}（Home {home}）。",
     "Directory {cwd}.": "作業フォルダー：{cwd}。",
     "Env keys: {keys}.": "環境変数名：{keys}。",
+    "Start {memberName} from {crewName}": "{crewName} の {memberName} を起動する",
     "Start {service} from {project}.": "プロジェクト {project} から {service} を起動する。",
     "Start {service}.": "{service} を起動する。",
     "Open a terminal in “{folder}”.": "「{folder}」でターミナルを開く。",

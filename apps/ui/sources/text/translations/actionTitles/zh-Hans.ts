@@ -2237,6 +2237,7 @@ export const zhHansApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "检出目录：{checkout}（Home {home}）。",
     "Directory {cwd}.": "工作目录：{cwd}。",
     "Env keys: {keys}.": "环境变量名：{keys}。",
+    "Start {memberName} from {crewName}": "启动 {crewName} 中的 {memberName}",
     "Start {service} from {project}.": "从项目 {project} 启动 {service}。",
     "Start {service}.": "启动 {service}。",
     "Open a terminal in “{folder}”.": "在“{folder}”中打开终端。",

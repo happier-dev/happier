@@ -2236,6 +2236,7 @@ export const ptApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "Cópia de trabalho {checkout} (Home {home}).",
     "Directory {cwd}.": "Pasta {cwd}.",
     "Env keys: {keys}.": "Nomes das variáveis de ambiente: {keys}.",
+    "Start {memberName} from {crewName}": "Iniciar {memberName} de {crewName}",
     "Start {service} from {project}.": "Iniciar {service} a partir do projeto {project}.",
     "Start {service}.": "Iniciar {service}.",
     "Open a terminal in “{folder}”.": "Abrir um terminal em “{folder}”.",

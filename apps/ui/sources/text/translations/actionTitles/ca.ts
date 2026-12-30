@@ -2236,6 +2236,7 @@ export const caApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "Còpia de treball {checkout} (Home {home}).",
     "Directory {cwd}.": "Carpeta {cwd}.",
     "Env keys: {keys}.": "Noms de les variables d’entorn: {keys}.",
+    "Start {memberName} from {crewName}": "Inicia {memberName} de {crewName}",
     "Start {service} from {project}.": "Inicia {service} des del projecte {project}.",
     "Start {service}.": "Inicia {service}.",
     "Open a terminal in “{folder}”.": "Obre un terminal a «{folder}».",

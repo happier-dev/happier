@@ -2237,6 +2237,7 @@ export const zhHantApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "簽出目錄：{checkout}（Home {home}）。",
     "Directory {cwd}.": "工作目錄：{cwd}。",
     "Env keys: {keys}.": "環境變數名稱：{keys}。",
+    "Start {memberName} from {crewName}": "啟動 {crewName} 中的 {memberName}",
     "Start {service} from {project}.": "從專案 {project} 啟動 {service}。",
     "Start {service}.": "啟動 {service}。",
     "Open a terminal in “{folder}”.": "在「{folder}」中開啟終端機。",

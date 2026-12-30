@@ -2236,6 +2236,7 @@ export const ruApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "Рабочая копия {checkout} (Home {home}).",
     "Directory {cwd}.": "Папка {cwd}.",
     "Env keys: {keys}.": "Имена переменных окружения: {keys}.",
+    "Start {memberName} from {crewName}": "Запустить {memberName} из {crewName}",
     "Start {service} from {project}.": "Запустить {service} из проекта {project}.",
     "Start {service}.": "Запустить {service}.",
     "Open a terminal in “{folder}”.": "Открыть терминал в папке «{folder}».",

@@ -2236,6 +2236,7 @@ export const frApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "Copie de travail {checkout} (Home {home}).",
     "Directory {cwd}.": "Dossier {cwd}.",
     "Env keys: {keys}.": "Noms des variables d’environnement : {keys}.",
+    "Start {memberName} from {crewName}": "Démarrer {memberName} de {crewName}",
     "Start {service} from {project}.": "Démarrer {service} depuis le projet {project}.",
     "Start {service}.": "Démarrer {service}.",
     "Open a terminal in “{folder}”.": "Ouvrir un terminal dans « {folder} ».",

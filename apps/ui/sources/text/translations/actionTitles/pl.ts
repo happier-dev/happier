@@ -2236,6 +2236,7 @@ export const plApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "Kopia robocza {checkout} (Home {home}).",
     "Directory {cwd}.": "Folder {cwd}.",
     "Env keys: {keys}.": "Nazwy zmiennych środowiskowych: {keys}.",
+    "Start {memberName} from {crewName}": "Uruchom {memberName} z {crewName}",
     "Start {service} from {project}.": "Uruchom {service} z projektu {project}.",
     "Start {service}.": "Uruchom {service}.",
     "Open a terminal in “{folder}”.": "Otwórz terminal w folderze „{folder}”.",

@@ -2236,6 +2236,7 @@ export const deApprovalSummaries = {
     "Checkout {checkout} (Home {home}).": "Checkout {checkout} (Home {home}).",
     "Directory {cwd}.": "Ordner {cwd}.",
     "Env keys: {keys}.": "Namen der Umgebungsvariablen: {keys}.",
+    "Start {memberName} from {crewName}": "{memberName} aus {crewName} starten",
     "Start {service} from {project}.": "{service} aus dem Projekt {project} starten.",
     "Start {service}.": "{service} starten.",
     "Open a terminal in “{folder}”.": "Ein Terminal in „{folder}“ öffnen.",
