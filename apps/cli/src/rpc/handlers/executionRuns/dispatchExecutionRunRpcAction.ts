@@ -456,8 +456,9 @@ async function qualifyAttachedRunRequester(
     else if (readRetainedVerifiedExternalActionRequester(caller?.callerInputAuthorization)) {
       return { ok: false, errorCode: identity.reason, error: identity.reason };
     }
-  } else if (!receiver && carriedRequester && host.sessionId === sessionId) {
-    // A local Session hop can carry attribution without a Machine receipt.
+  }
+  if (nativeRequester === null && (!receiver || receiver === binding) && carriedRequester && host.sessionId === sessionId) {
+    // A local Session hop, or a start the Home signed for this Session, comes without a Machine receipt.
     // Reuse Session qualification only for its own authenticated principal.
     const sessionRequester = await host.readRequesterWorkAttributionV1?.();
     if (sessionRequester && sameStrictJsonValue(sessionRequester, carriedRequester)) nativeRequester = undefined;

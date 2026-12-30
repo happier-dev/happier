@@ -27,7 +27,7 @@ import { encodeRequesterCredentials, type StoredCredentials } from '@/persistenc
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
-import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandler, RpcRequest } from '@/api/rpc/types';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -393,11 +393,20 @@ async function startReview(request: ReviewRequest = {}) {
     // Validate the actual sender-produced payload, including the sealed context, at the wire schema.
     expect(ExternalActionExecutionAuthorizationV1Schema.parse(authorization)).toEqual(authorization);
     const artifacts = new Map<string, Record<string, unknown> & { seq: number; headerVersion: number; bodyVersion: number }>();
+    const enforcePlainAccounts = request.attachedEngine && !request.encrypted;
+    const artifactAccount = (headers: Readonly<Record<string, unknown>> | undefined) => {
+      if (!enforcePlainAccounts) return requesterId;
+      if (headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === authorization.token
+        && typeof headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] === 'string') return requesterId;
+      if (headers?.Authorization === `Bearer ${token}`) return requesterId;
+      if (headers?.Authorization === `Bearer ${installed.token}`) return custodianAccountId;
+      return undefined;
+    };
     const readWith = (artifactId: string, held: StoredCredentials) => runWithServerHttpBaseUrl(homeUrl, () => createAccountArtifactStore({
-      accountContent: { accountId: requesterId, encryption: held.encryption }, serverIdentityId: homeId,
+      accountContent: { accountId: held.token === token ? requesterId : custodianAccountId, encryption: held.encryption }, serverIdentityId: homeId,
       getAccountEncryptionMode: async () => mode,
     }).read(artifactId, { prepareRecipients: false, includeSharedAudience: false,
-      authorizationHeaders: async () => ({ Authorization: `Bearer ${token}` }) }));
+      authorizationHeaders: async () => ({ Authorization: `Bearer ${held.token}` }) }));
     const sessionRow = (id: string) => ({ id, machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
       seq: 0, createdAt: 1, updatedAt: 1, active: request.attachedEngine === true, activeAt: 1, encryptionMode: 'plain',
       metadata: JSON.stringify({ machineId: request.session === 'another Machine' ? 'another-machine' : machineId,
@@ -444,6 +453,9 @@ async function startReview(request: ReviewRequest = {}) {
       if (path === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false,
         coverage: { status: 'complete', unclassifiedCount: 0 } } };
       const artifact = artifacts.get(path.split('/')[3] ?? '');
+      if (path.startsWith('/v1/artifacts/') && artifact?.ownerAccountId !== artifactAccount(config?.headers)) {
+        return { status: 404, data: {} };
+      }
       if (path.endsWith('/access/recipients') && artifact) return { status: 200, data: {
         artifactId: artifact.id, ownerAccountId: requesterId, access: 'owner', encryptionMode: mode,
         dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
@@ -520,10 +532,12 @@ async function startReview(request: ReviewRequest = {}) {
       const mutation = readCarrierMutation(body);
       const id = String(mutation.id ?? path.split('/')[3]);
       const previous = artifacts.get(id);
+      const accountId = artifactAccount(config?.headers);
+      if (!accountId || previous && previous.ownerAccountId !== accountId) return { status: 404, data: {} };
       const version = (previous?.seq ?? 0) + 1;
       const writesHeader = mutation.header !== undefined;
       const writesBody = mutation.body !== undefined;
-      const row = { ...previous, ...mutation, id, ownerAccountId: requesterId, access: 'owner', encryptionMode: mode,
+      const row = { ...previous, ...mutation, id, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
         publicAudience: 'none', seq: version, createdAt: 1, updatedAt: version,
         headerVersion: previous ? previous.headerVersion + Number(writesHeader) : 1,
         bodyVersion: previous ? previous.bodyVersion + Number(writesBody) : 1,
@@ -652,7 +666,10 @@ async function startReview(request: ReviewRequest = {}) {
         defaultSessionId: sessionId, machineId, serverId: homeId, runtimeAccountId: requesterId,
         executor: createExecutionRunRpcActionExecutor({ manager: executionRuns,
           context: { sessionId, cwd, machineId, serverId: homeId, runtimeAccountId: requesterId,
-            readHomeServerIdentityId: () => homeId },
+            readHomeServerIdentityId: () => homeId,
+            // A Restricted Session holds no sign-in of its person, so it can't name them.
+            readRequesterWorkAttributionV1: async () => restrictedAttachedReview ? null
+              : { serverId: homeId, accountId: requesterId, machineId, installationId: installation.installationId } },
           policy: resolveExecutionRunPolicy({ defaults: {
             boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
           } }), isExecutionRunsEnabled: () => true }),
@@ -837,6 +854,8 @@ async function startReview(request: ReviewRequest = {}) {
       const run = executionRuns?.listPublic()[0];
       if (!run || !executionRuns || !turn) throw new Error('Expected the attached Review Run');
       expect(executionRuns.get(run.runId)?.sessionId).toBe(sessionId);
+      // Null refuses every program of the Run. The guest's own Session supplies the identity its reviewer runs under.
+      if (!request.restrictedInstallation) expect(executionRuns.get(run.runId)?.nativeRequester).toBeUndefined();
       if (restrictedAttachedReview) {
         expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
         if (!receivedReviewAdmission) throw new Error('Review admission did not cross the daemon channel');
@@ -904,6 +923,9 @@ async function startReview(request: ReviewRequest = {}) {
         expect(findingPrepares).toHaveLength(1);
       }
       expect(await readWith(reviewId, credentials)).toMatchObject({ artifactId: reviewId });
+      if (enforcePlainAccounts && custodianAccountId !== requesterId) {
+        expect(await readWith(reviewId, installed)).toBeNull();
+      }
       if (restrictedAttachedReview && request.stopAttached) {
         const reviewHost = { runId: run.runId, sessionId, hostPid: process.pid, requesterAccountId: requesterId };
         expect(Boolean(readPendingRunReviewSignIns(reviewHost)?.signIns)).toBe(true);

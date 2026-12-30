@@ -7840,7 +7840,8 @@ describe("external Action execution authorization", () => {
         it.each([
             ['first', 'the round ends'], ['new', 'the round ends'], ['new', 'the Review is deleted'],
             ['new', 'the Account is closed'], ['plain first', 'the round ends'],
-        ] as const)('saves a detached Review finding through its %s round request until %s', async (round, ending) => {
+            ['attached first', 'the round ends'], ['plain attached first', 'the round ends'],
+        ] as const)('saves a Review finding through its %s round request until %s', async (round, ending) => {
             const { registerReviewCommentRoutes } = await import('@/app/reviews/comments/routes');
             const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
             const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
@@ -7880,14 +7881,27 @@ describe("external Action execution authorization", () => {
                     }) };
                 };
                 const otherReviewId = crypto.randomUUID();
-                const plain = round === 'plain first';
+                const plain = round === 'plain first' || round === 'plain attached first';
+                const attached = round === 'attached first' || round === 'plain attached first';
                 const accountId = plain ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id : shared.requester.accountId;
                 if (plain) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
                     actorAccountId: shared.fixture.account.id, machineId: shared.machineId,
                     principal: { kind: 'account', accountId }, level: 'view', accessClass: 'full',
                 }))).toMatchObject({ kind: 'saved' });
                 const workspace = { machineId: shared.machineId, path: '/repo' };
-                const actor = { kind: 'executionRun', runId: 'review-run', agentId: 'codex' } as const;
+                const runId = 'review-run';
+                const createSession = async (ownerId: string) => {
+                    const sessionId = crypto.randomUUID();
+                    await db.session.create({ data: { id: sessionId, accountId: ownerId, tag: sessionId, metadata: '{}',
+                        encryptionMode: 'plain', runtimeMachineTarget: { homeId: shared.homeId, accountId: ownerId, sessionId,
+                            machineId: shared.machineId, installationId: shared.installationId } } });
+                    await db.accessKey.create({ data: { accountId: ownerId, machineId: shared.machineId, sessionId, data: 'opaque-session-key' } });
+                    return sessionId;
+                };
+                // A Run attached to a Session writes its findings as that Session's Agent.
+                const sessionId = attached ? await createSession(accountId) : undefined;
+                const actor = sessionId ? { kind: 'agent' as const, agentId: 'codex', sessionId }
+                    : { kind: 'executionRun' as const, runId, agentId: 'codex' };
                 const createReview = async (id: string) => {
                     const key = randomBytes(32);
                     await db.artifact.create({ data: { id, accountId,
@@ -7934,9 +7948,9 @@ describe("external Action execution authorization", () => {
                 if (reviewNewRoundId) expect(minted.binding).toMatchObject({ reviewNewRound: { reviewId: reviewNewRoundId, roundOrdinal: ordinal } });
                 const reviewId = reviewNewRoundId ?? deriveAdmittedDetachedReviewIdV1(minted.binding);
                 const [context, otherContext] = await Promise.all([existingReview ?? createReview(reviewId), createReview(otherReviewId)]);
-                const finding = { workspace, reviewId, runId: actor.runId, engineId: actor.agentId,
+                const finding = { workspace, reviewId, ...(sessionId ? { sessionId } : {}), runId, engineId: actor.agentId,
                     findingId: 'finding-1', findingIdentity: createHash('sha256').update('finding-1').digest('hex'),
-                    anchor: { kind: 'finding', runId: actor.runId, findingId: 'finding-1' },
+                    anchor: { kind: 'finding', runId, findingId: 'finding-1' },
                     snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the failure path.',
                     authorIntent: 'propose', clientMutationId: crypto.randomUUID() };
                 const asMachine = (authorization: typeof minted, path: string, body: unknown,
@@ -7975,26 +7989,27 @@ describe("external Action execution authorization", () => {
                 await expect(executeReviewCommentCreateBatchTransportV1({
                     items: [{ actor, input: finding, context }], randomBytes,
                     request: async batch => {
-                        const items = batch.items.map(item => {
+                        const sign = (signer: typeof actor) => batch.items.map(item => {
                             const currentIntent = { v: 1 as const, kind: 'review_findings_materialization' as const,
-                                actionId: 'reviews.comments.create' as const, workspace, runId: actor.runId, callId: 'finding-call',
-                                agentId: actor.agentId, effectBodySha256Base64Url: item.contentCommitment! };
+                                actionId: 'reviews.comments.create' as const, workspace, runId, callId: 'finding-call',
+                                ...(signer.kind === 'agent' ? { sessionId: signer.sessionId } : {}), agentId: signer.agentId, effectBodySha256Base64Url: item.contentCommitment! };
                             const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
                                 machineId: shared.machineId, installationId: shared.installationId, issuedAt: Date.now(),
                                 nonce: crypto.randomUUID(), method: 'POST' as const, path: item.path,
                                 bodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(item.body)).digest('base64url') };
                             const signatureBase64Url = Buffer.from(tweetnacl.sign.detached(
-                                createReviewCommentPrincipalSigningInputV1({ actor, currentIntent, proof }), shared.fixture.keyPair.secretKey,
+                                createReviewCommentPrincipalSigningInputV1({ actor: signer, currentIntent, proof }), shared.fixture.keyPair.secretKey,
                             )).toString('base64url');
-                            const principalHeader = Buffer.from(JSON.stringify({ actor, currentIntent, proof: { ...proof, signatureBase64Url } })).toString('base64url');
+                            const principalHeader = Buffer.from(JSON.stringify({ actor: signer, currentIntent, proof: { ...proof, signatureBase64Url } })).toString('base64url');
                             return { input: item.body, principalHeader };
                         });
+                        const items = sign(actor);
                         const body = { items };
                         if (round === 'new' && batch.path.endsWith('/prepareBatch')) {
                             expect((await send(batch.path, body)).statusCode).toBe(401);
                             await startRound(ordinal);
                         }
-                        if (plain && batch.path.endsWith('/prepareBatch')) {
+                        if (plain && !attached && batch.path.endsWith('/prepareBatch')) {
                             const ordinary = await app.inject({ method: 'POST', url: batch.path, payload: body,
                                 headers: { authorization: `Bearer ${bearer}` } });
                             expect(ordinary.json()).toMatchObject({ items: [{
@@ -8025,6 +8040,11 @@ describe("external Action execution authorization", () => {
                             expect((await send(batch.path, body, shared.requesterFixture.machine.installationId!)).statusCode).toBe(401);
                             const withoutRun = await send(batch.path, { items: [{ input: item.input }] });
                             expect(JSON.stringify(withoutRun.json())).toContain('review_comment_permission_denied');
+                            if (attached) {
+                                const othersSession = await createSession(shared.fixture.account.id);
+                                const foreign = await send(batch.path, { items: sign({ kind: 'agent', agentId: actor.agentId, sessionId: othersSession }) });
+                                expect(foreign.json()).toMatchObject({ items: [{ ok: false, errorCode: 'review_comment_permission_denied' }] });
+                            }
                         }
                         return applied.json();
                     },

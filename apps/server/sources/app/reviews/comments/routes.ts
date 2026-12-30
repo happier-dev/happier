@@ -209,16 +209,16 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
     const answersAsReviewer = answersInReview && actor.kind === "executionRun";
     const findingsInstallation = params.findingsInstallation;
-    if (findingsInstallation && (actor.kind !== "executionRun" || currentIntent?.kind !== "review_findings_materialization"
+    if (findingsInstallation && (actor.kind !== "executionRun" && actor.kind !== "agent" || currentIntent?.kind !== "review_findings_materialization"
         || proof.machineId !== findingsInstallation.machineId || proof.installationId !== findingsInstallation.installationId)) {
         throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its original Run and host");
     }
     let machine = await params.reads.machine(params.accountId, proof.machineId,
-        usesAssignedInstallation || answersAsReviewer || findingsInstallation !== undefined);
+        usesAssignedInstallation || answersAsReviewer || (findingsInstallation !== undefined && actor.kind === "executionRun"));
     if (!machine && actor.kind === "agent") {
         const usesSessionInstallation = currentIntent?.kind === "review_findings_materialization"
             || ((await params.reviewAccess)?.ownerAccountId ?? params.accountId) === params.accountId;
-        // A Session on a shared Machine signs with its committed installation.
+        // A Session on a shared Machine signs with its committed installation, also for a Run attached to it.
         const placement = usesSessionInstallation ? await params.reads.sessionPlacement(actor.sessionId) : undefined;
         if (placement?.accountId === params.accountId && placement.machineId === proof.machineId
             && placement.installationId === proof.installationId) {
