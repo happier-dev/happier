@@ -14,6 +14,7 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { DiscussionDetailsView, DiscussionPhoneChrome } from '@/components/discussions/DiscussionDetailsView';
 import { DiscussionsColumn } from './DiscussionsColumn';
 import { DiscussionPaneHost } from './DiscussionRightSidebar';
+import { readDiscussionListFailureLine } from './discussionListFailureLine';
 import { useOpenDiscussion } from './useOpenDiscussion';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { UnavailableDestinationPage } from '@/components/navigation/UnavailableDestinationPage';
@@ -180,7 +181,8 @@ export function DiscussionRouteScreen(props: Readonly<{
 
 /**
  * `/discussions` beside the column (lab T2-E): with none yet, the page invites the first one; otherwise
- * it asks which to open. It never opens one by itself, because opening a Discussion reads it.
+ * it asks which to open. It never opens one by itself, because opening a Discussion reads it. A list that
+ * could not be read says so: with nothing known, neither sentence is true.
  */
 function DiscussionsIndexPage(props: Readonly<{ address: Readonly<{ serverId: string }>; binding: ServerCredentialAccountScopeBinding }>) {
     const { scope } = props.binding;
@@ -197,7 +199,12 @@ function DiscussionsIndexPage(props: Readonly<{ address: Readonly<{ serverId: st
     }, [repository]);
     const { openNewDiscussion } = useOpenDiscussion({ address: props.address, sourceSurface: 'discussions', observeActiveKey: false });
     if (active.items.length === 0 && (active.status === 'idle' || active.status === 'loading')) return null;
-    const none = active.items.length === 0 && active.status === 'ready';
+    const none = active.items.length === 0;
+    if (none && active.status !== 'ready') return (
+        <SurfaceStateCard testID="discussions-index-error" kind="error" title={readDiscussionListFailureLine(active.status, active.errorCode)}
+            action={{ label: t('session.collaboration.discussion.retry'), testID: 'discussions-index-error-action',
+                onPress: () => { void repository.refreshList('active'); } }} />
+    );
     return (
         <View style={styles.indexPage}>
         <EmptyState

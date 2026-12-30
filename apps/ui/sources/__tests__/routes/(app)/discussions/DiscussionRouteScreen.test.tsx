@@ -169,6 +169,45 @@ describe('DiscussionRouteScreen', () => {
         }
     });
 
+    it('says that the Discussions could not be read, and reads them again from there', async () => {
+        Object.assign(viewport, { width: 1440, height: 940 });
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        const list = 'GET /v1/discussions';
+        homes.answer(serverId, list, { status: 500, body: { error: 'internal' } });
+        routeParams = { serverId } as typeof routeParams;
+        const screen = await renderDiscussionRoute('list', true);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('discussions-index-error')).not.toBeNull());
+            // Nothing is known to open yet, and nothing says that there is none.
+            expect(screen.findByTestId('discussions-index-idle')).toBeNull();
+            expect(screen.findByTestId('discussions-index-invite')).toBeNull();
+            homes.answer(serverId, list, { body: { discussions: [], nextCursor: null } });
+            await screen.pressByTestIdAsync('discussions-index-error-action');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('discussions-index-invite')).not.toBeNull());
+
+            answerDiscussionThreadForTests(homes, serverId, { accountId: 'account-a', loseCreate: false, loseFirstRejoin: false });
+            const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+            const created = await createDiscussionClient({ scope: runtime.accountScope!, availability: 'available' }).create({
+                creationLocalId: 'index-create', messageLocalId: 'index-first-message',
+                title: 'Known conversation', content: { v: 1, parts: [{ t: 'text', text: 'Something to open' }] } });
+            expect(created.kind).toBe('succeeded');
+            const { readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
+            const repository = readRegisteredDiscussionRepository(runtime.accountScope!, { serverId: runtime.accountScope!.serverId })!;
+            await act(async () => { await repository.refreshList('active'); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('discussions-index-idle')).not.toBeNull());
+            // A failed refresh keeps what is known: there still is one to open.
+            homes.answer(serverId, list, { status: 500, body: { error: 'internal' } });
+            await act(async () => { await repository.refreshList('active'); });
+            expect(repository.getListSnapshot().lists.active.status).not.toBe('ready');
+            expect(screen.findByTestId('discussions-index-idle')).not.toBeNull();
+            expect(screen.findByTestId('discussions-index-error')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('leads to the Team\'s sign-in when only that keeps this person from the conversation', async () => {
         const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
