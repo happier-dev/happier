@@ -14835,6 +14835,11 @@ body. A `404` from the exact retained revision endpoint means that version is
 unavailable, including on an older Home without the endpoint. Explicit History
 still uses its own endpoint.
 
+In unreleased 0.3, `session.open` and desktop Session addresses accept the
+closed destination `{ kind: 'work' }`. It opens the Session's Work surface
+using the existing Session route. Earlier strict readers reject this
+destination. Senders and readers need matching 0.3 development builds.
+
 In unreleased 0.3, the mounted Current UI Agent edit publication can include
 `observedSessionId` when Studio receives a save with attributed Session
 metadata. The App scopes the existing Undo offer to that Session. Publications

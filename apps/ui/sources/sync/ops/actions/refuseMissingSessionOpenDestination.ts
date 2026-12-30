@@ -17,7 +17,7 @@ export async function refuseMissingSessionOpenDestination(request: Readonly<{
     account: LazyActionAccountContext | undefined; context: ActionExecutorContext; signal?: AbortSignal;
 }>): Promise<Refusal | null> {
     const { destination, sessionId, serverId, context, signal } = request;
-    if (!destination || destination.kind === 'scmReview') return null;
+    if (!destination || destination.kind === 'scmReview' || destination.kind === 'work') return null;
     const captured = request.account ? undefined : await captureLazyActionAccountContext(serverId, signal);
     try {
         const account = request.account ?? captured!;
