@@ -10,14 +10,22 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountGroupV4Schema,
   QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
+import { openAutomationKeptStartMaterialV1, prepareAutomationKeptStartGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
+import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readKeptSignInsForStart } from '../connectedServices/sessionGrants/lendConnectedAccounts';
+import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { createWorkflowDetachedExecutionRunStepExecutor } from '../workflows/executionRunStepExecutor';
+import { bindKeptStartToCredentials, bindPressedRestrictedStartToCredentials, openClaimedPlainWorkflowSignIns } from '../workflows/restrictedWorkflowRunClaimPlaintext';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 
-import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { releaseRetainedExecutionRunHost, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { ApiClient } from '@/api/api';
 import { listQualifiedConnectedAccountGroupsV4, listQualifiedConnectedAccountsV4, readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -119,11 +127,73 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
     dispose: async () => { await prepared.cleanupOnFailure(); await opened.dispose(); } };
 }
 
+type WorkflowStart = Readonly<{ kind: 'kept' | 'pressed'; empty?: true; reopened?: true }>;
+const workflowRunId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+const agentTarget = { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'claude' } } as const;
+
+async function prepareWorkflowStart(start: WorkflowStart, installation: Parameters<typeof readOwnInstallationRecipient>[0]) {
+  const homeId = `srv_${'r'.repeat(32)}`;
+  const accountId = 'guest';
+  const installed = { homeId, machineId, installationId: installation.installationId };
+  const credentials = signIn('owner');
+  const signIns = start.empty ? undefined : WorkflowRunSignInsV1Schema.parse({
+    defaultsByAgentTargetKey: {},
+    pools: [{ service, groupId: 'main', accountId: 'backup' }],
+    accounts: [{ account: { service, accountId: 'backup' }, content: {
+      kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: revision,
+      payload: { v: 1, values: { token: 'lent-fixture-key' } },
+    } }],
+  });
+  if (start.kind === 'kept') {
+    const automationId = 'saved-workflow';
+    const holder = { ...installed, accountId, automationId };
+    const grant = await prepareAutomationKeptStartGrantV1({
+      mode: 'plain', computer: holder, armingGrantId: randomUUID(), keepStartContent: false,
+      settings: AccountSettingsSchema.parse({}), start: { automationId, templateVersion: 1,
+        content: AutomationStoredWorkflowDefinitionV2Schema.parse({ inlineDefinition: {
+          version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'approval', execution: {},
+            document: { text: 'Work', references: [], attachments: [] } }],
+        }, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } }),
+        workflowCopy: { children: {} }, signIns },
+    });
+    const keptMaterial = grant.keptMaterial;
+    if (keptMaterial.mode !== 'plain' || keptMaterial.partB === 'keep_saved') throw new Error('Expected the saved start material');
+    return async () => {
+      const opened = await openAutomationKeptStartMaterialV1({ keptMaterial, holder });
+      if (opened?.mode !== 'plain') throw new Error('Expected the kept plain start');
+      const { launchFacts, signIns } = opened.material;
+      return bindKeptStartToCredentials(credentials, workflowRunId, accountId, { mode: 'plain', launchFacts,
+        signIns: signIns && readKeptSignInsForStart(signIns, Date.now(), false) });
+    };
+  }
+  if (!signIns) return async () => bindPressedRestrictedStartToCredentials(credentials, workflowRunId, accountId, null);
+  const authorization = sealManagedControllerActionCodecV1({
+    authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
+      accountId, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', admittedMachineRole: 'use', serverIdentityId: homeId, machineId,
+      installationId: installation.installationId, actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: 'start',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, restrictedTarget: true,
+      restrictedWorkflowStart: true, workflowRequesterConfirmation: { runId: workflowRunId, inputDigest: 'a'.repeat(43),
+        requesterDisclosure: { custodianAccountId: 'owner', effectiveAccessClass: 'restricted' } },
+    } }),
+    backgroundStartMode: 'plain', runSignIns: signIns,
+    material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+    ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes,
+  });
+  return async () => {
+    const opened = await openClaimedPlainWorkflowSignIns({ authorization, machineId, installationId: installation.installationId,
+      serverIdentityId: homeId, loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation) });
+    if (!opened) throw new Error('Expected the claimed plain start');
+    return bindPressedRestrictedStartToCredentials(credentials, workflowRunId, accountId, null, undefined, opened);
+  };
+}
+
 /** Owner and guest each have a login group "main"; a guest's background Run meets a short limit on theirs. */
 async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'standard' | 'off'>>,
-  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true; subscription?: true }>) {
+  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true; subscription?: true }>, workflowStart?: WorkflowStart) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-guest-run-choice-'));
   const groupReads: string[] = [];
+  const liveCredentialReads: string[] = [];
   const accountOf = (authorization: unknown) => String(authorization) === `Bearer ${signIn('guest').token}` ? 'guest' as const : 'owner' as const;
   // Each person's Home answers their own sign-in with their own group.
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -144,7 +214,9 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
           incarnation: `${account}-main`, displayName: 'Main', policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, resumePromptMode: choices[account] },
           activeConnectedAccountId: 'work', generation: 7, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
           members: ['work', 'backup'].map((connectedAccountId, index) => ({ v: 1, connectedAccountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })) }) } };
-      case '/v4/connect/qualified/credential': return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      case '/v4/connect/qualified/credential':
+        liveCredentialReads.push(account);
+        return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
         ref: { service, accountId: requestUrl.searchParams.get('accountId') ?? 'work' }, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
         credentialRevision: revision, configurationRevision: null, metadata: { scopes: [] },
         content: { t: 'plain', v: { v: 1, values: { token: `${account}-api-key` } } } }) };
@@ -177,6 +249,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
     return lost !== 'withdrawn' && lost !== 'not found';
   };
   let bootstrap: AdmittedRequesterSessionBootstrap | null = null;
+  let replacementOccurrence: string | undefined;
   let encryptedRun: Awaited<ReturnType<typeof admitEncryptedGuestStart>> | null = null;
   const fixture = await createRequesterSessionControlRuntimeFixture({
     happyHomeDir: join(directory, 'home'), activeServerDir: join(directory, 'home', 'servers', serverId), serverId,
@@ -186,8 +259,9 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
     // The Machine connection only hands on what the Run host holds.
     getApiMachineForSessions: () => ({ ...createApiMachineTransportFixture(), registerMachineAccessLossReceiver: () => () => {},
       registerLocalServicesRoutes: () => {}, captureExecutionRunRequester: async () => lost === 'not found' || lost === 'not known' ? null
-        : bootstrap && { bootstrap, ...(encryptedRun ? { runSignIns: encryptedRun.runSignIns } : {}), isCurrent: () => true },
-      captureExecutionRunResumeMaterialization: () => null }) as never,
+        : bootstrap && { bootstrap, ...(workflowStart ? { workflowRunId } : {}), ...(encryptedRun ? { runSignIns: encryptedRun.runSignIns } : {}), isCurrent: () => true },
+      captureExecutionRunResumeMaterialization: (id: string, occurrence: string) =>
+        id === runId && occurrence === replacementOccurrence ? { isCurrent: () => true } : null }) as never,
     startup: {
       resolveSessionSpawnDirectTargetTransport: async () => null as never, resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),
       pluginRuntimeController: pluginReloadController,
@@ -210,10 +284,72 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       encryptedRun = await admitEncryptedGuestStart({ installation: fixture.installation!, happyHomeDir: join(directory, 'home'), team: encryptedStart.team, subscription: encryptedStart.subscription });
       bootstrap = encryptedRun.bootstrap;
     }
-    await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'agent',
+    const state = { runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'agent',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: 'Repair the build', permissionMode: 'default',
-      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 }, undefined, attribution);
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 } as const;
     const routes = listener.routes as Routes;
+    if (workflowStart) {
+      const openStart = await prepareWorkflowStart(workflowStart, fixture.installation!);
+      const credentials = await openStart();
+      bootstrap = { ...bootstrap, credentials };
+      let usedLentAccount: boolean | undefined;
+      let localInputId = '';
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        workDepth: 0,
+        startHost: { machineId, installation: fixture.installation!, serverHttpBaseUrl: homeUrl, credentials },
+        buildActionContext: () => ({ surface: 'agent', authority: 'account_automation', callerPermissionMode: 'workspace_write',
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'workspace_write' }, machineAdmission: {
+          actorAccountId: 'guest', custodianAccountId: 'owner', machineId, installationId: attribution.installationId,
+          role: 'use', encryptionMode: 'plain',
+        } }),
+        resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+        // The Agent launch is the boundary. Its materialization route is the daemon's real route.
+        actionExecutor: { execute: async (actionId, input, context) => {
+          if (actionId === EXECUTION_RUN_GET_ACTION_ID_V1) {
+            return { ok: true, result: { run: { runId, callId: state.callId, sidechainId: state.sidechainId,
+              intent: state.intent, backendTarget: state.backendTarget, permissionMode: state.permissionMode,
+              retentionPolicy: state.retentionPolicy, runClass: state.runClass, ioMode: state.ioMode,
+              status: state.status, startedAtMs: state.startedAtMs,
+              inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'turn', inputIds: [localInputId],
+                state: 'completed', result: { kind: 'text', value: 'Done' } } },
+            } } };
+          }
+          if (actionId !== EXECUTION_RUN_START_ACTION_ID_V1) throw new Error('Expected the Agent launch');
+          const start = ExecutionRunStartInputSchema.parse(input);
+          localInputId = start.localInputId ?? '';
+          const checkpoint = { ...state, originWorkflowRunId: context?.executionRunWorkflowRunId };
+          await retainExecutionRunState(checkpoint, undefined, attribution);
+          if (workflowStart.reopened) {
+            await releaseRetainedExecutionRunHost(checkpoint);
+            replacementOccurrence = 'replacement-controller';
+            bootstrap = { ...bootstrap!, credentials: await openStart() };
+          }
+          const materialized = await routes.materializeConnectedServicesForExecutionRun!({
+            activationId: randomUUID(), runId, runnerPid: process.pid, agentId: 'claude', cwd: directory,
+            controllerOccurrenceId: replacementOccurrence, connectedServices: start.connectedServices,
+          });
+          if (!materialized.ok) return { ok: false, errorCode: materialized.failureCause?.code ?? 'account_unavailable',
+            error: materialized.errorMessage ?? 'Account unavailable', details: { runCreation: 'noRunCreated' } };
+          usedLentAccount = materialized.env?.ANTHROPIC_API_KEY === 'lent-fixture-key';
+          return { ok: true, result: { runId, callId: state.callId, sidechainId: state.sidechainId } };
+        } },
+      });
+      const result = await execute({
+        runId: workflowRunId, step: { kind: 'step', id: 'step', document: { text: 'Work', references: [], attachments: [] }, input: [] },
+        invocation: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'step', scope: [] },
+          blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'invocation' },
+        input: { text: 'Work', references: [], attachments: [], values: [] }, executionTarget: { kind: 'detached_run' },
+        execution: { agentTarget, permissionMode: 'safe-yolo', conversation: { kind: 'fresh' }, connectedServices: { v: 2, bindingsByServiceId: {
+          [serviceId]: { source: 'connected', selection: 'group', groupId: 'main' },
+        } } },
+        workspace: { machineId, directory, checkoutRootPath: directory },
+        authorization: { admittedPermissionCeiling: 'workspace_write', principal: { kind: 'host' } },
+        beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
+      });
+      return { result, usedLentAccount, groupReads, liveCredentialReads };
+    }
+    await retainExecutionRunState(state, undefined, attribution);
     const materialized = await routes.materializeConnectedServicesForExecutionRun!({ activationId: randomUUID(), runId, runnerPid: process.pid,
       agentId: 'claude', cwd: directory, connectedServices: { v: 2, bindingsByServiceId: {
         ...(encryptedStart?.team ? {
@@ -275,4 +411,20 @@ it("materializes the Team account an encrypted guest lent to their detached Run"
     { chooses, team: true })).result;
   expect(await materialize(teamSelection.use.resourceId)).toMatchObject({ ok: true, env: { ANTHROPIC_API_KEY: 'synthetic-team-key' } });
   expect(await materialize('unselected-credential')).toMatchObject({ ok: false, failureCause: { code: 'connected_account_not_lent' } });
+}, 120_000);
+
+it.each(['kept', 'pressed'] as const)("uses the account brought by a plaintext guest's %s Workflow start", async kind => {
+  const outcome = await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, undefined, { kind });
+  expect(outcome).toMatchObject({ result: { kind: 'completed', result: 'Done' }, usedLentAccount: true, groupReads: [], liveCredentialReads: [] });
+}, 120_000);
+
+it.each(['kept', 'pressed'] as const)("reopens the accounts brought by a plaintext guest's %s Workflow start", async kind => {
+  const outcome = await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, undefined, { kind, reopened: true });
+  expect(outcome).toMatchObject({ result: { kind: 'completed', result: 'Done' }, usedLentAccount: true, groupReads: [], liveCredentialReads: [] });
+}, 120_000);
+
+it.each(['kept', 'pressed'] as const)("refuses an account missing from a plaintext guest's %s Workflow start", async kind => {
+  const outcome = await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, undefined, { kind, empty: true });
+  expect(outcome).toMatchObject({ result: { kind: 'failed', code: 'connected_account_not_lendable',
+    message: 'connected_account_not_lendable' }, groupReads: [], liveCredentialReads: [] });
 }, 120_000);

@@ -506,12 +506,16 @@ function validateConversation(
   }
 }
 
-/** An encrypted guest's step starts only with accounts and Provider connections their Run holds. The recorded selection keeps what the Workflow said. */
-function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string):
+/** A guest's step starts only with accounts and Provider connections their Run holds. The recorded selection keeps what the Workflow said. */
+function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, context: RpcActionExecutorContext,
+  chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string):
   Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1 }> | Readonly<{ ok: false; code: string; message: string }> {
   const credentials = deps.startHost?.credentials;
-  if (!credentials?.heldWorkflowRun) return { ok: true, selection: chosen };
-  const { signIns } = credentials.heldWorkflowRun.birth;
+  const admission = context.machineAdmission ?? context.admittedHostWorkflowRequester;
+  const pressed = admission && admission.actorAccountId !== admission.custodianAccountId ? credentials?.pressedWorkflowRun : undefined;
+  const start = credentials?.heldWorkflowRun?.birth ?? pressed;
+  if (!credentials || !start) return { ok: true, selection: chosen };
+  const { signIns } = start;
   const provider = selectHeldWorkflowStepProvider(credentials, chosen.modelSelection, machineId);
   if (provider && !provider.ok) return { ok: false, code: provider.code, message: describeWorkflowStepProviderRefusalV1(provider) };
   const named = readHeldWorkflowStepAccounts(credentials, chosen);
@@ -956,7 +960,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           }
           return failure;
         }
-        const lent = readStepAccounts(deps, runtimeSelection, params.workspace.machineId);
+        const lent = readStepAccounts(deps, context, runtimeSelection, params.workspace.machineId);
         if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
         const { selection } = lent;
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
@@ -998,7 +1002,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         acceptedProviderResumeIdentity = providerResumeIdentity;
       }
     } else {
-      const lent = readStepAccounts(deps, runtimeSelection, params.workspace.machineId);
+      const lent = readStepAccounts(deps, context, runtimeSelection, params.workspace.machineId);
       if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
       const { selection } = lent;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
