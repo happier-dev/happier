@@ -12423,6 +12423,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         askUserQuestion: {
             attachedTerminalNotice: {
+                openInHerdr: 'Obre aquesta sessió a Herdr per fer servir el seu terminal.',
                 header: 'Diàleg del terminal',
                 question: 'L’agent mostra un diàleg. Obre el terminal adjunt per revisar-lo i triar com continuar.',
                 openTerminal: 'Obre el terminal adjunt',

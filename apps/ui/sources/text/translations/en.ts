@@ -14010,6 +14010,7 @@ const enTools = {
   },
   askUserQuestion: {
     attachedTerminalNotice: {
+      openInHerdr: 'Open this session in Herdr to use its terminal.',
       header: 'Terminal dialog',
       question:
         'The agent is showing a dialog. Open the attached terminal to review it and choose how to continue.',

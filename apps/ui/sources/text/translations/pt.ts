@@ -13239,6 +13239,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     },
     askUserQuestion: {
       attachedTerminalNotice: {
+        openInHerdr: "Abra esta sessão no Herdr para usar o terminal dela.",
         header: 'Diálogo do terminal',
         question: 'O agente está mostrando um diálogo. Abra o terminal anexado para revisá-lo e escolher como continuar.',
         openTerminal: 'Abrir terminal anexado',

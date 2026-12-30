@@ -10976,6 +10976,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             sendAnswer: '傳送答案',
             anotherAnswerFirst: '另一個回答先到了',
             attachedTerminalNotice: {
+                openInHerdr: '請在 Herdr 中開啟此工作階段以使用其終端機。',
                 header: '終端機對話框',
                 question: '代理正在顯示對話框。請開啟已連接的終端機查看並選擇如何繼續。',
                 openTerminal: '開啟已連接的終端機',

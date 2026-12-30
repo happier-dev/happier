@@ -13296,6 +13296,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     askUserQuestion: {
       attachedTerminalNotice: {
+        openInHerdr: "Apri questa sessione in Herdr per usare il suo terminale.",
         header: 'Finestra di dialogo del terminale',
         question: 'L’agente mostra una finestra di dialogo. Apri il terminale collegato per esaminarla e scegliere come continuare.',
         openTerminal: 'Apri terminale collegato',

@@ -10896,7 +10896,9 @@ presentation. Managed Session targets cannot use the daemon machine's external
 terminal host. Herdr Core attach and control use the recorded socket and terminal
 address. The managed runner's command and session label distinguish it from a
 replacement shell at that address. Confirmed-dead retirement removes a finished
-owned terminal and leaves a live replacement shell available.
+owned terminal and leaves a live replacement shell available. Borrowed Herdr Core
+terminals recorded by 0.2 must be opened in Herdr. The app preserves any Claude
+dialog choices it can apply and directs people to the terminal for the rest.
 
 Initial native configuration options combine persisted metadata and launch preferences
 through the canonical configuration-intent writer and snapshot reader, preserving

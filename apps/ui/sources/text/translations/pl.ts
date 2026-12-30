@@ -12968,6 +12968,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     askUserQuestion: {
       attachedTerminalNotice: {
+        openInHerdr: "Otwórz tę sesję w Herdr, aby użyć jej terminala.",
         header: 'Okno dialogowe terminala',
         question: 'Agent wyświetla okno dialogowe. Otwórz dołączony terminal, aby je sprawdzić i wybrać sposób kontynuacji.',
         openTerminal: 'Otwórz dołączony terminal',

@@ -12965,6 +12965,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     askUserQuestion: {
       attachedTerminalNotice: {
+        openInHerdr: 'Ouvre cette session dans Herdr pour utiliser son terminal.',
         header: 'Dialogue du terminal',
         question: 'L’agent affiche un dialogue. Ouvre le terminal joint pour le consulter et choisir la suite.',
         openTerminal: 'Ouvrir le terminal joint',

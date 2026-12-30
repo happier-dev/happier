@@ -94,6 +94,13 @@ export function normalizeHerdrTerminalIdentity(
 
 export const normalizeHerdrCoreTerminalIdentity = normalizeHerdrTerminalIdentity;
 
+/** A 0.2 borrowed Core terminal has a process-qualified identity and cannot be attached by Happier. */
+export function isLegacyAdoptedHerdrCoreTerminal(terminal: SessionTerminalMetadata | null | undefined): boolean {
+  if (terminal?.mode !== 'herdr_core') return false;
+  const identity = normalizeHerdrCoreTerminalIdentity(terminal.herdrCore);
+  return identity !== null && /^adopted-(.+)-(\d+)-(\d+)$/.test(identity.sessionName);
+}
+
 export function readZellijTerminalIdentity(identity: unknown) {
   if (!isRecord(identity) || typeof identity.sessionName !== 'string') return null;
   const sessionName = identity.sessionName.trim();

@@ -499,58 +499,61 @@ function normalizeChoiceToken(value: string): string {
  * app presentation boundary can localize labels without text-matching the English strings, and the
  * submitted answer is a stable `option.choice` token rather than a translated label.
  */
-export function buildClaudeUnifiedDialogQuestionInput(
-  dialog: ClaudeUnifiedVisibleDialog,
-): Readonly<Record<string, unknown>> {
+export function buildClaudeUnifiedDialogQuestion(dialog: ClaudeUnifiedVisibleDialog): Readonly<{
+  input: Readonly<Record<string, unknown>>;
+  options: readonly ClaudeUnifiedDialogOption[];
+  terminalOnly: boolean;
+}> {
+  const options = dialog.kind === 'recognized'
+    ? dialog.options.filter((entry) => entry.answer.kind !== 'unavailable')
+    : dialog.options;
+  if (dialog.kind === 'recognized' && options.length === 0) {
+    return buildClaudeUnifiedDialogQuestion(createClaudeUnifiedUnrecognizedDialogNotice());
+  }
   if (dialog.kind === 'native' && dialog.dialogId === 'ask_user_question') {
     return {
-      happierDialog: { kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal' },
-      questions: dialog.questions,
+      input: {
+        happierDialog: { kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal' },
+        questions: dialog.questions,
+      },
+      options,
+      terminalOnly: false,
     };
   }
   const feedback = dialog.kind === 'native' ? dialog.permissionPresentation?.feedback : undefined;
-  if (dialog.kind === 'unrecognized') {
-    return {
-      happierDialog: dialog.mode === 'generic'
-        ? {
-          kind: 'unrecognized',
-          mode: 'generic',
-          dialogId: dialog.dialogId,
-          signature: dialog.signature,
-          secondaryAction: 'open_terminal',
-        }
-        : {
-          kind: 'unrecognized', mode: 'notice', dialogId: dialog.dialogId, action: 'open_terminal',
-          ...(dialog.notice ? { notice: dialog.notice } : {}),
-        },
+  const happierDialog = dialog.kind === 'unrecognized'
+    ? dialog.mode === 'generic'
+      ? {
+        kind: 'unrecognized', mode: 'generic', dialogId: dialog.dialogId,
+        signature: dialog.signature, secondaryAction: 'open_terminal',
+      }
+      : {
+        kind: 'unrecognized', mode: 'notice', dialogId: dialog.dialogId, action: 'open_terminal',
+        ...(dialog.notice ? { notice: dialog.notice } : {}),
+      }
+    : {
+      kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal',
+      ...(options.length < dialog.options.length ? { hasTerminalOnlyOptions: true } : {}),
+    };
+  return {
+    input: {
+      happierDialog,
       questions: [{
         id: dialog.questionId,
         header: dialog.header,
         question: dialog.question,
         multiSelect: false,
-        options: dialog.options.map((entryOption) => ({
-          choice: entryOption.choice,
-          label: entryOption.label,
-          description: entryOption.description,
+        ...(feedback ? { freeform: { multiline: true } } : {}),
+        options: options.filter((_, index) => index !== feedback?.optionIndex).map((entry) => ({
+          choice: entry.choice,
+          label: entry.label,
+          description: entry.description,
+          ...(entry.settingMutation ? { settingMutation: entry.settingMutation } : {}),
         })),
       }],
-    };
-  }
-  return {
-    happierDialog: { kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal' },
-    questions: [{
-      id: dialog.questionId,
-      header: dialog.header,
-      question: dialog.question,
-      multiSelect: false,
-      ...(feedback ? { freeform: { multiline: true } } : {}),
-      options: dialog.options.filter((_, index) => index !== feedback?.optionIndex).map((entryOption) => ({
-        choice: entryOption.choice,
-        label: entryOption.label,
-        description: entryOption.description,
-        ...(entryOption.settingMutation ? { settingMutation: entryOption.settingMutation } : {}),
-      })),
-    }],
+    },
+    options,
+    terminalOnly: dialog.kind === 'unrecognized' && dialog.mode === 'notice',
   };
 }
 

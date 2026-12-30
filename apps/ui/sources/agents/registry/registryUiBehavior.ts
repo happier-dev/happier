@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { isLegacyAdoptedHerdrCoreTerminal } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionOwnerAgentRuntimeCapabilitiesV1';
 import { isProviderAttachTerminalHost } from '@happier-dev/agents/runtime/terminal/inputInjection';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents';
@@ -651,7 +652,7 @@ export function resolvePendingDeliveryTransientActionForSession(ctx: Readonly<{
     };
 }
 
-export type AttachedSessionTerminalRefusal = 'session_inactive' | 'session_not_attachable' | 'terminal_host_unavailable';
+export type AttachedSessionTerminalRefusal = 'session_inactive' | 'session_not_attachable' | 'terminal_host_unavailable' | 'open_in_herdr';
 
 /** The runner can publish a live provider presentation before it has an attachment ID. */
 export function resolveAttachedSessionTerminalRefusal(session: Session): AttachedSessionTerminalRefusal | null {
@@ -659,6 +660,7 @@ export function resolveAttachedSessionTerminalRefusal(session: Session): Attache
     if (resolveSessionAgentUiBehavior(session)?.attachedSessionTerminal?.supported !== true) return 'session_not_attachable';
     const metadata = readSessionOwnerMetadataView(session);
     const terminal = metadata?.terminal;
+    if (isLegacyAdoptedHerdrCoreTerminal(terminal)) return 'open_in_herdr';
     const serviceability = terminal?.controlServiceabilityV1;
     const hosted = terminal?.mode !== undefined && terminal.mode !== 'plain';
     if (hosted && serviceability?.v === 1 && serviceability.state === 'servable' && serviceability.retired !== true

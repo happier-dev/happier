@@ -33,7 +33,7 @@ import { isClaudeScreenReadyForInput, type ClaudeScreenState } from '../screenSt
 import { answerClaudeUnifiedRegisteredDialog } from '../tuiControls/dialogAnswer.js';
 import { captureScreenState } from '../tuiControls/controlRuntime.js';
 import {
-  buildClaudeUnifiedDialogQuestionInput,
+  buildClaudeUnifiedDialogQuestion,
   buildClaudeUnifiedDialogTraceSummary,
   getClaudeUnifiedDialogIdentity,
   getClaudeUnifiedRecognizedDialogRegistryEntry,
@@ -516,6 +516,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       ? dialog.occurrenceId : `${params.sessionId}:claude-dialog:${digest}`;
     const nativePermission = dialog.kind === 'native' && dialog.dialogId === 'tool_permission' ? dialog : null;
     const nativeChoices = nativePermission?.nativeChoices;
+    const question = buildClaudeUnifiedDialogQuestion(dialog);
     const abort = new AbortController();
     pendingAbort = abort;
     pendingIdentity = identity;
@@ -555,7 +556,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         });
         return applied.status === 'answered';
       }
-      const dialogOption = resolveClaudeUnifiedDialogSelectedOption(readDecisionAnswers(result), dialog.options);
+      const dialogOption = resolveClaudeUnifiedDialogSelectedOption(readDecisionAnswers(result), question.options);
       return dialogOption && dialog.kind === 'recognized'
         ? await answerVia(dialog.dialogId, identity, dialogOption)
         : dialogOption && dialog.kind === 'unrecognized'
@@ -578,7 +579,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       input: nativePermission ? {
         ...readObject(nativePermission.toolInput),
         ...(!CLAUDE_NATIVE_EDIT_TOOLS.includes(nativePermission.toolName) ? { description: nativePermission.question } : {}),
-      } : buildClaudeUnifiedDialogQuestionInput(dialog),
+      } : question.input,
       ...(nativeChoices ? { nativeChoices } : {}),
       traceSummary: buildClaudeUnifiedDialogTraceSummary(dialog),
       reason: dialog.requestReason,
@@ -588,7 +589,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         if (!nativePermission && (result.decision === 'denied' || result.decision === 'abort')) return;
         // Cancellation without a selected native option must not write terminal bytes.
         if (nativePermission && !result.nativeChoice) return;
-        if (dialog.kind === 'unrecognized' && dialog.mode === 'notice') return;
+        if (question.terminalOnly) return;
         if (disposed || abort.signal.aborted || pendingAbort !== abort || pendingIdentity !== identity) {
           throw new Error('claude_unified_dialog_request_retired');
         }
@@ -610,7 +611,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
         && nativePrompt === requestedNativePrompt) nativePrompt = null;
       // An incomplete/ambiguous prompt is navigation-only. A returned UI value can never become
       // terminal input; the exact episode remains closed until the visible identity changes.
-      if (dialog.kind === 'unrecognized' && dialog.mode === 'notice') {
+      if (question.terminalOnly) {
         closedIdentity = identity;
         return;
       }

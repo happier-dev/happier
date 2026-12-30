@@ -1350,7 +1350,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             <Text style={styles.optionDescription}>{t(attachedTerminalSecondaryAction.descriptionKey)}</Text>
                         </View>
                     </TouchableOpacity>
-                ) : attachedTerminalSecondaryAction && isRunning && canApprovePermissions && attachedTerminalUnavailableMessage ? (
+                ) : attachedTerminalSecondaryAction && isRunning && canApprovePermissions
+                    && (attachedSessionTerminal.unavailableReason !== 'open_in_herdr'
+                        || (isRecord(input?.happierDialog) && input.happierDialog.hasTerminalOnlyOptions === true))
+                    && attachedTerminalUnavailableMessage ? (
                     <Text
                         testID="ask-user-question.attached-terminal-unavailable"
                         style={styles.optionDescription}

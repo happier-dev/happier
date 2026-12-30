@@ -1,4 +1,5 @@
 import {
+    isLegacyAdoptedHerdrCoreTerminal,
     isSessionTerminalPermanentlyAbsent,
     normalizeHerdrTerminalIdentity,
     readZellijTerminalIdentity,
@@ -12,7 +13,7 @@ export function getAttachCommandForSession(params: {
     terminal: Metadata['terminal'] | null | undefined;
 }): string | null {
     const { sessionId, terminal } = params;
-    if (!terminal) return null;
+    if (!terminal || isLegacyAdoptedHerdrCoreTerminal(terminal)) return null;
     if (terminal.mode === 'tmux') {
         if (!terminal.tmux?.target) return null;
     } else if (terminal.mode === 'agent_manager') {

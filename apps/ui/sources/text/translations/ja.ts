@@ -13379,6 +13379,7 @@ localTailscale: {
     },
     askUserQuestion: {
       attachedTerminalNotice: {
+        openInHerdr: "このセッションのターミナルを使うには、Herdr で開いてください。",
         header: 'ターミナルのダイアログ',
         question: 'エージェントがダイアログを表示しています。接続されたターミナルを開いて内容を確認し、続行方法を選択してください。',
         openTerminal: '接続されたターミナルを開く',

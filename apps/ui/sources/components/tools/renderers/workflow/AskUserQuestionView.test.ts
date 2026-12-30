@@ -1568,6 +1568,35 @@ describe('AskUserQuestionView', () => {
         expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
     });
 
+    it.each([false, true])('shows Herdr guidance for a borrowed terminal only if choices require it (%s)', async (hasTerminalOnlyOptions) => {
+        askUserQuestionSessionState.current = {
+            metadata: {
+                ...readSessionFixture().metadata,
+                terminal: {
+                    mode: 'herdr_core',
+                    herdrCore: { sessionName: 'adopted-0-42-42', socketPath: '/tmp/core.sock', terminalId: 't7' },
+                },
+            },
+        };
+        const screen = await renderView(makeTool({
+            input: {
+                happierDialog: {
+                    kind: 'recognized', dialogId: 'effort_change', secondaryAction: 'open_terminal',
+                    ...(hasTerminalOnlyOptions ? { hasTerminalOnlyOptions: true } : {}),
+                },
+                questions: [{
+                    header: 'Claude effort', question: 'Change effort level?', multiSelect: false,
+                    options: [{ choice: 'cancel', label: 'Keep current effort', description: '' }],
+                }],
+            },
+        }));
+
+        expect(screen.findByProps({ testID: 'ask-user-question.submit' })).toBeTruthy();
+        expect(screen.findAllByProps({ testID: 'ask-user-question.open-attached-terminal' })).toHaveLength(0);
+        expect(Boolean(findTestInstanceByTypeContainingText(screen, 'Text', 'tools.askUserQuestion.attachedTerminalNotice.openInHerdr')))
+            .toBe(hasTerminalOnlyOptions);
+    });
+
     it('keeps recognized choices answerable while explaining that the attached terminal is unavailable', async () => {
         daemonSessionAttachSupported = false;
         const screen = await renderView(makeTool({

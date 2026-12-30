@@ -33,6 +33,8 @@ export function resolveAttachedTerminalUnavailableMessage(
     options?: Readonly<{ includeNotAttachable?: boolean }>,
 ): string | null {
     switch (reason) {
+        case 'open_in_herdr':
+            return t('tools.askUserQuestion.attachedTerminalNotice.openInHerdr');
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
         case 'terminal_disabled_local':

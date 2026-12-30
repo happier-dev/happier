@@ -12796,6 +12796,7 @@ export const zhHans: TranslationStructure = {
     },
     askUserQuestion: {
       attachedTerminalNotice: {
+        openInHerdr: "请在 Herdr 中打开此会话以使用其终端。",
         header: '终端对话框',
         question: '智能体正在显示对话框。请打开已连接的终端查看并选择如何继续。',
         openTerminal: '打开已连接的终端',

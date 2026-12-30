@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { parseClaudeScreenState } from '../screenState.js';
 import {
-  buildClaudeUnifiedDialogQuestionInput,
+  buildClaudeUnifiedDialogQuestion,
   buildClaudeUnifiedDialogTraceSummary,
   CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY,
   getClaudeUnifiedDialogIdentity,
@@ -144,6 +144,28 @@ describe('Claude unified recognized dialog registry', () => {
     });
   });
 
+  it('publishes the verified choice when the other effort action requires the terminal', () => {
+    const screen = EFFORT_DEFAULT_NUDGE_DIALOG.replace('Switch Fable 5.1 to high effort', 'Use the new default');
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(screen))!;
+
+    const input = buildClaudeUnifiedDialogQuestion(dialog).input;
+    expect(input).toMatchObject({
+      happierDialog: { kind: 'recognized', dialogId: 'effort_change', hasTerminalOnlyOptions: true },
+    });
+    expect(input).toMatchObject({ questions: [{ options: [{ choice: 'cancel' }] }] });
+  });
+
+  it('publishes a terminal-only notice when no effort choice can be verified', () => {
+    const screen = EFFORT_DEFAULT_NUDGE_DIALOG.replace('Switch Fable 5.1 to high effort', 'Use the new default')
+      .replace('Keep xhigh', 'Something else');
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(screen))!;
+
+    expect(buildClaudeUnifiedDialogQuestion(dialog).input).toMatchObject({
+      happierDialog: { kind: 'unrecognized', mode: 'notice', action: 'open_terminal' },
+      questions: [{ options: [] }],
+    });
+  });
+
   it('uses the same registry entry for the safeguard chooser', () => {
     const visible = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(SAFEGUARD_DIALOG));
 
@@ -171,7 +193,7 @@ describe('Claude unified recognized dialog registry', () => {
         { choice: '2', label: 'Continue anyway', answer: { kind: 'literal', text: '2' } },
       ],
     });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
       happierDialog: { kind: 'unrecognized', mode: 'generic' },
       questions: [{
         question: 'This session is 18h 2m old and 560.4k tokens.',
@@ -227,7 +249,7 @@ describe('Claude unified recognized dialog registry', () => {
     const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(ambiguous));
 
     expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
       happierDialog: { kind: 'unrecognized', mode: 'notice', action: 'open_terminal' },
       questions: [{ options: [] }],
     });
@@ -339,7 +361,7 @@ describe('Claude unified recognized dialog registry', () => {
     expect(state.inputBoxInteractive).toBe(false);
     const dialog = resolveClaudeUnifiedVisibleDialog(state);
     expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
       happierDialog: { action: 'open_terminal' },
     });
   });
@@ -376,7 +398,7 @@ describe('Claude unified recognized dialog registry', () => {
     ].join('\n')));
 
     expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
-    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
       happierDialog: { action: 'open_terminal' },
     });
   });

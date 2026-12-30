@@ -13099,6 +13099,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         },
         askUserQuestion: {
             attachedTerminalNotice: {
+                openInHerdr: 'Öffne diese Sitzung in Herdr, um ihr Terminal zu nutzen.',
                 header: 'Terminal-Dialog',
                 question: 'Der Agent zeigt einen Dialog. Öffne das verbundene Terminal, um ihn anzusehen und zu entscheiden, wie es weitergeht.',
                 openTerminal: 'Verbundenes Terminal öffnen',
