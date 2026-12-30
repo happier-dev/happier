@@ -83,10 +83,12 @@ const variableReadSchemas = {
 
 const derivedMaxima = deriveMaximumEncodedBytesByLabel(measuredSchemas);
 
-function reachableStringFields(): ReadonlyMap<string, PluginJsonSchema> {
-    const fields = new Map<string, PluginJsonSchema>();
+function reachableStringFields(): ReadonlyArray<readonly [string, PluginJsonSchema]> {
+    const fields: Array<readonly [string, PluginJsonSchema]> = [];
     for (const schema of Object.values<MeasurableSchemaV1>({ ...measuredSchemas, ...variableReadSchemas })) {
-        collectSchemaStringFields(schema.jsonSchema, '(root)', fields);
+        collectSchemaStringFields(schema.jsonSchema, '(root)', {
+            set(name, field) { fields.push([name, field]); },
+        });
     }
     return fields;
 }
@@ -111,27 +113,17 @@ describe('worst-case JSON escaping', () => {
     });
 
     it('names every bounded field whose grammar admits the sixfold escape', () => {
-        const boundedFields = [...reachableStringFields()]
+        const boundedFields = reachableStringFields()
             // Provider-native strings without a finite bound are governed by
             // the Action envelope, so they have no maximum fill to inventory.
             .filter(([_name, fragment]) => fragment.maxLength !== undefined
                 || fragment['x-happier-max-utf8-bytes'] !== undefined);
-        // One evaluation shares work across equal grammars, just like a real
-        // operation value containing these fields.
-        const fills = buildMaximalSchemaValue({
-            type: 'object',
-            properties: Object.fromEntries(boundedFields),
-            additionalProperties: false,
-        }, 'bounded fields');
-        if (fills === null || typeof fills !== 'object') throw new Error('Expected string-field inventory');
-        const sixfold = Object.entries(fills)
-            .filter(([name, fill]) => {
-                if (typeof fill !== 'string') throw new Error(`${name}: expected string fill`);
-                return codePointsOf(fill)
-                    .some((character) => jsonEscapedByteCost(character) === WORST_CASE_JSON_ESCAPE_BYTES);
-            })
-            .map(([name]) => name)
-            .sort();
+        // Inspect each occurrence before deduplicating. The same field name
+        // can carry a different bound.
+        const sixfold = new Set(boundedFields.filter(([name, fragment]) =>
+            codePointsOf(buildMaximalSchemaString(fragment, name))
+                .some((character) => jsonEscapedByteCost(character) === WORST_CASE_JSON_ESCAPE_BYTES),
+        ).map(([name]) => name));
 
         // Two are the V1 composite identifiers, which admit exactly one
         // separator between two single-line components. The others are
@@ -144,7 +136,7 @@ describe('worst-case JSON escaping', () => {
         // address, which now lives only in Triage's own closed private launch
         // input (PEP `03d1` §17.8). The
         // remaining `sessionId` is the linked-Session projection's own.
-        expect(sixfold).toEqual([
+        expect([...sixfold].sort()).toEqual([
             'accountId',
             'collisionScope',
             'localInstanceKey',
@@ -155,7 +147,7 @@ describe('worst-case JSON escaping', () => {
     it('confines each composite identifier to a single separator', () => {
         const separator = String.fromCharCode(0x1f);
         for (const name of ['collisionScope', 'localInstanceKey']) {
-            const fragment = reachableStringFields().get(name);
+            const fragment = reachableStringFields().find(([field]) => field === name)?.[1];
             if (fragment === undefined) throw new Error(`${name} is no longer a reachable string`);
             const fill = buildMaximalSchemaString(fragment, name);
             const bound = fragment['x-happier-max-utf8-bytes'];
